@@ -103,7 +103,7 @@ std::int32_t Particles<T>::append(std::size_t n)
   const std::size_t first = _particle_to_cell.size();
   check_num_particles(first + n);
   _x.resize(first + n);
-  for (auto& [name, f] : _fields)
+  for (Field<T>& f : _fields)
     f.resize(first + n);
   _global_ids.resize(first + n);
   _particle_to_cell.resize(first + n, 0);
@@ -150,16 +150,19 @@ void Particles<T>::delete_particles(std::span<const std::int32_t> pidxs)
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-void Particles<T>::add_field(
+std::int32_t Particles<T>::add_field(
   std::string name, const std::vector<std::size_t>& shape)
 {
-  if (_fields.find(name) != _fields.end())
-    throw std::runtime_error("Field name \"" + name + "\" already in use");
+  if (field_exists(name))
+    throw std::invalid_argument(
+      "Field name \"" + name + "\" already in use");
+  if (_fields.size()
+      >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+    throw std::overflow_error("Too many fields");
 
-  // Give the field the same number of entries as _posname
-  // (which must exist)
-  Field<T> f(name, shape, _x.size());
-  _fields.emplace(std::make_pair(name, std::move(f)));
+  // One entry per particle, as for the positions
+  _fields.emplace_back(std::move(name), shape, _x.size());
+  return static_cast<std::int32_t>(_fields.size() - 1);
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
@@ -203,7 +206,7 @@ void Particles<T>::sort_by_cell(std::int32_t num_cells)
   if (!identity)
   {
     _x.gather(src);
-    for (auto& [name, f] : _fields)
+    for (Field<T>& f : _fields)
       f.gather(src);
     _global_ids.gather(src);
   }
@@ -334,11 +337,11 @@ void Particles<T>::relocate_bbox(
                 x_data.begin() + p_new * xdim);
     _particle_to_cell[p_new] = dest_cells[i];
     gids[p_new] = dest_global_ids[i];
-    for (const auto& [field_name, field_data] : dest_data)
+    for (std::size_t h = 0; h < _fields.size(); ++h)
     {
-      Field<T>& f = field(field_name);
+      Field<T>& f = _fields[h];
       const std::size_t field_vs = f.value_size();
-      std::copy_n(field_data.begin() + i * field_vs, field_vs,
+      std::copy_n(dest_data[h].begin() + i * field_vs, field_vs,
                   f.data(p_new).begin());
     }
     ++p_new;
@@ -369,7 +372,7 @@ void Particles<T>::relocate_bbox(
 /// @note Only looks through cells owned by the process
 template <std::floating_point T>
 std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>, std::vector<T>,
-           std::vector<std::int32_t>, std::map<std::string, std::vector<T>>,
+           std::vector<std::int32_t>, std::vector<std::vector<T>>,
            std::vector<std::int64_t>>
 Particles<T>::determine_point_ownership(
   const dolfinx::mesh::Mesh<T>& mesh,
@@ -539,10 +542,11 @@ Particles<T>::determine_point_ownership(
       MPI_INT64_T, forward_comm);
   }
 
-  std::map<std::string, const forward_comm_result> field_comm_data;
-  for (const auto& [field_name, field] : _fields)
+  // Indexed by field handle
+  std::vector<forward_comm_result> field_comm_data;
+  field_comm_data.reserve(_fields.size());
+  for (const Field<T>& field : _fields)
   {
-    std::span<const T> field_data = field.data();
     const std::size_t field_vs = field.value_size();
 
     std::vector<T> field_sub_data(pidxs.size() * field_vs, 0.0);
@@ -550,9 +554,7 @@ Particles<T>::determine_point_ownership(
       std::copy_n(field.data(pidxs[i]).begin(), field_vs,
                   field_sub_data.begin() + i * field_vs);
     
-    const forward_comm_result res = send_data_foward(
-      field_sub_data, field_vs);
-    field_comm_data.emplace(field_name, std::move(res));
+    field_comm_data.push_back(send_data_foward(field_sub_data, field_vs));
   }
 
   timer2.stop();
@@ -781,7 +783,8 @@ Particles<T>::determine_point_ownership(
   std::vector<T> owned_recv_points;
   std::vector<std::int32_t> owned_recv_cells;
 
-  std::map<std::string, std::vector<T>> owned_recv_data;
+  // Indexed by field handle
+  std::vector<std::vector<T>> owned_recv_data(_fields.size());
   std::vector<std::int64_t> owned_recv_ids;
 
   for (std::size_t i = 0; i < in_ranks.size(); i++)
@@ -797,10 +800,11 @@ Particles<T>::determine_point_ownership(
         owned_recv_cells.push_back(closest_cells[j]);
         owned_recv_ids.push_back(received_ids[j]);
 
-        for (const auto& [field_name, field_comm_res] : field_comm_data)
+        for (std::size_t h = 0; h < field_comm_data.size(); ++h)
         {
+          const forward_comm_result& field_comm_res = field_comm_data[h];
           const std::vector<T>& field_data = field_comm_res.received_data;
-          std::vector<T>& recv_data = owned_recv_data[field_name];
+          std::vector<T>& recv_data = owned_recv_data[h];
           recv_data.insert(recv_data.end(),
             std::next(field_data.cbegin(), field_comm_res.value_size * j),
             std::next(field_data.cbegin(), field_comm_res.value_size * (j + 1)));

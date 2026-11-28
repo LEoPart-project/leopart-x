@@ -9,10 +9,11 @@
 #include <algorithm>
 #include <concepts>
 #include <cstdint>
-#include <map>
+#include <deque>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -50,6 +51,13 @@ namespace leopart
 /// of process 0 in the order given, then those of process 1, and so on,
 /// continuing from the largest ID previously assigned. IDs of deleted
 /// particles are not reused.
+///
+/// Fields are addressed by name or by handle, the std::int32_t returned
+/// by add_field(). Handles are 0, 1, 2, ... in the order the fields were
+/// added, and stay valid for the lifetime of the particles. Resolve a
+/// name to a handle once, with field_handle(), outside loops. References
+/// to a Field also stay valid when fields are added, although spans of
+/// its data do not survive changes to the particles.
 template <std::floating_point T>
 class Particles
 {
@@ -80,7 +88,10 @@ public:
 
   /// Add a field to the particles, with name and value shape. Its
   /// values are zero.
-  void add_field(std::string name, const std::vector<std::size_t>& shape);
+  /// @return The field's handle
+  /// @throws std::invalid_argument if a field with the name exists
+  std::int32_t add_field(
+    std::string name, const std::vector<std::size_t>& shape);
 
   /// Number of particles on this process
   std::int32_t num_particles() const
@@ -133,22 +144,54 @@ public:
   /// @note Changes particle indices (see the class description).
   void delete_particles(std::span<const std::int32_t> pidxs);
 
-  /// Access field by name (convenience)
-  /// Used in Python wrapper
-  Field<T>& field(const std::string w)
+  /// Number of fields, excluding the positions x()
+  std::int32_t num_fields() const
   {
-    return _fields.at(w);
+    return static_cast<std::int32_t>(_fields.size());
   }
 
-  // Const versions for internal use
-  const Field<T>& field(const std::string w) const
+  /// Handle of the field with the given name
+  /// @throws std::out_of_range if there is no such field
+  std::int32_t field_handle(std::string_view name) const
   {
-    return _fields.at(w);
+    for (std::size_t h = 0; h < _fields.size(); ++h)
+    {
+      if (_fields[h].name == name)
+        return static_cast<std::int32_t>(h);
+    }
+    throw std::out_of_range("No field named \"" + std::string(name) + "\"");
   }
 
-  bool field_exists(const std::string w) const
+  /// Whether a field with the given name exists
+  bool field_exists(std::string_view name) const
   {
-    return _fields.contains(w);
+    return std::ranges::any_of(
+      _fields, [name](const Field<T>& f) { return f.name == name; });
+  }
+
+  /// Field with the given handle
+  /// @throws std::out_of_range if no field has the handle
+  Field<T>& field(std::int32_t handle) { return _fields.at(handle); }
+
+  /// Field with the given handle
+  /// @throws std::out_of_range if no field has the handle
+  const Field<T>& field(std::int32_t handle) const
+  {
+    return _fields.at(handle);
+  }
+
+  /// Field with the given name. Looks the name up on each call, so in
+  /// loops use field_handle() and field(std::int32_t) instead.
+  /// @throws std::out_of_range if there is no such field
+  Field<T>& field(std::string_view name)
+  {
+    return _fields[field_handle(name)];
+  }
+
+  /// Field with the given name, as field(std::string_view)
+  const Field<T>& field(std::string_view name) const
+  {
+    return _fields[field_handle(name)];
   }
 
   /// Particle positions field (non-const)
@@ -216,15 +259,16 @@ public:
   /// each input point is initialised. dest_owner is a list of ranks found to own
   /// the input ranks. dest_points is the original point data communicated to 
   /// the dest_owner rank. dest_cells contains the corresponding cell owning each
-  /// point entry in dest_points. dest_data is any corresponding data from
-  /// the particles' fields, and dest_global_ids the particles' global IDs.
+  /// point entry in dest_points. dest_data[h] is the corresponding data of
+  /// the field with handle h, and dest_global_ids the particles' global
+  /// IDs.
   ///
   /// @note dest_owner is sorted
   /// @note Returns -1 if no colliding process is found
   /// @note dest_points is flattened row-major, shape (dest_owner.size(), 3)
   /// @note Only looks through cells owned by the process
   std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>, std::vector<T>,
-            std::vector<std::int32_t>, std::map<std::string, std::vector<T>>,
+            std::vector<std::int32_t>, std::vector<std::vector<T>>,
             std::vector<std::int64_t>>
   determine_point_ownership(
     const dolfinx::mesh::Mesh<T>& mesh,
@@ -287,7 +331,11 @@ private:
 
   // Data in fields over particles
   Field<T> _x;
-  std::map<std::string, Field<T>> _fields;
+
+  // Fields, indexed by handle. A std::deque, unlike a std::vector, keeps
+  // references to its elements valid when one is appended, so a Field
+  // held by a caller (e.g. from Python) survives add_field().
+  std::deque<Field<T>> _fields;
 
   // Global ID of each particle, permuted with the fields
   Field<std::int64_t> _global_ids;

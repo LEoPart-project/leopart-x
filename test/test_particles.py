@@ -85,6 +85,24 @@ def test_add_field():
     assert u.value_size == 6
     with pytest.raises(IndexError):
         p.field("r")
+    with pytest.raises(ValueError, match="already in use"):
+        p.add_field("w", [1])
+
+
+def test_field_survives_adding_fields():
+    n = 20
+    x = np.random.default_rng().random((n, 3))
+    p = pyleopart.Particles(MPI.COMM_SELF, x, [0] * n)
+    p.add_field("a", [2])
+    a = p.field("a")
+    for i in range(50):
+        p.add_field(f"b{i}", [i % 3 + 1])
+    assert a.name == "a"
+    assert a.value_shape == [2]
+    a.data()[:] = 3.0
+    assert np.array_equal(p.field("a").data(), np.full((n, 2), 3.0))
+    for i in range(50):
+        assert p.field(f"b{i}").data().shape == (n, i % 3 + 1)
 
 
 def test_add_particles():

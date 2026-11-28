@@ -151,8 +151,15 @@ NB_MODULE(cpp, m)
                    "The communicator over which global IDs are unique")
       .def("x", nb::overload_cast<>(&Particles<dtype>::x),
            nb::rv_policy::reference_internal)
-      .def("add_field", &Particles<dtype>::add_field,
-           nb::arg("name"), nb::arg("shape"))
+      .def("add_field",
+           [](Particles<dtype>& self, std::string name,
+              const std::vector<std::size_t>& shape)
+           {
+             self.add_field(std::move(name), shape);
+           },
+           nb::arg("name"), nb::arg("shape"),
+           "Add a field with the given name and value shape. Its values "
+           "are zero.")
       .def("add_particles",
           [](Particles<dtype>& self,
              nb::ndarray<const dtype, nb::ndim<2>, nb::c_contig> px,
@@ -181,8 +188,12 @@ NB_MODULE(cpp, m)
            "Delete particles. Changes the indices of the remaining "
            "particles.")
       .def("field",
-           nb::overload_cast<std::string>(&Particles<dtype>::field),
-           nb::rv_policy::reference_internal, nb::arg("name"))
+           [](Particles<dtype>& self, const std::string& name)
+             -> Field<dtype>& { return self.field(name); },
+           nb::rv_policy::reference_internal, nb::arg("name"),
+           "The field with the given name. Stays valid when fields are "
+           "added, but views of its data do not survive adding, deleting "
+           "or relocating particles.")
       .def("num_particles", &Particles<dtype>::num_particles)
       .def("num_cells", &Particles<dtype>::num_cells)
       .def("cell_offsets",
@@ -249,7 +260,10 @@ NB_MODULE(cpp, m)
              self.generate_minimum_particles_per_cell(mesh, np_per_cell);
            },
            nb::arg("mesh"), nb::arg("np_per_cell"))
-      .def("field_exists", &Particles<dtype>::field_exists, nb::arg("name"));
+      .def("field_exists",
+           [](const Particles<dtype>& self, const std::string& name)
+           { return self.field_exists(name); },
+           nb::arg("name"));
 
   // Generation functions
   m.def("random_reference_tetrahedron",
