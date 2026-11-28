@@ -17,7 +17,7 @@ mesh = dolfinx.mesh.create_rectangle(
     cell_type=dolfinx.mesh.CellType.triangle)
 x, p2c = pyleopart.mesh_fill(mesh._cpp_object, 25)
 x = np.c_[x, np.zeros_like(x[:, 0])]
-ptcls = pyleopart.Particles(x, p2c)
+ptcls = pyleopart.Particles(mesh.comm, x, p2c)
 
 xp = ptcls.x().data()
 

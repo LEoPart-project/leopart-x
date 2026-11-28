@@ -40,7 +40,7 @@ def test_find_deficient_cells(k, dtype, cell_type, shape):
     x, c = pyleopart.mesh_fill(mesh._cpp_object, npart, seed=1)
     if mesh.geometry.dim == 2:
         x = np.c_[x, np.zeros_like(x[:, 0])]
-    ptcls = pyleopart.Particles(x, c)
+    ptcls = pyleopart.Particles(mesh.comm, x, c)
 
     num_cells = mesh.topology.index_map(mesh.topology.dim).size_local
     cells_to_cull = [0, num_cells - 1]
@@ -79,7 +79,7 @@ def test_transfer_to_particles(k, dtype, cell_type, shape):
     x, c = pyleopart.mesh_fill(mesh._cpp_object, npart, seed=1)
     if mesh.geometry.dim == 2:
         x = np.c_[x, np.zeros_like(x[:, 0])]
-    p = pyleopart.Particles(x, c)
+    p = pyleopart.Particles(mesh.comm, x, c)
 
     # Function is exactly represented in FE space
     def sq_val(x):
@@ -116,7 +116,7 @@ def test_transfer_to_function(k, dtype, cell_type, shape):
     x, c = pyleopart.mesh_fill(mesh._cpp_object, npart, seed=1)
     if mesh.geometry.dim == 2:
         x = np.c_[x, np.zeros_like(x[:, 0])]
-    p = pyleopart.Particles(x, c)
+    p = pyleopart.Particles(mesh.comm, x, c)
 
     # Function is exactly represented in FE space
     def sq_val(x):
@@ -155,7 +155,7 @@ def test_constrained_transfer_to_function(k, dtype, cell_type):
     Q = dolfinx.fem.functionspace(mesh, ("DG", k))
 
     x, c = pyleopart.generate_at_dof_coords(Q._cpp_object)
-    p = pyleopart.Particles(x, c)
+    p = pyleopart.Particles(mesh.comm, x, c)
 
     # Function is exactly represented in FE space
     def unconstrained_func(x):
@@ -211,7 +211,7 @@ def test_transfer_to_function_convergence(k, dtype, cell_type):
         x, c = pyleopart.mesh_fill(mesh._cpp_object, npart, seed=1)
         if mesh.geometry.dim == 2:
             x = np.c_[x, np.zeros_like(x[:, 0])]
-        p = pyleopart.Particles(x, c)
+        p = pyleopart.Particles(mesh.comm, x, c)
 
         # Function is exactly represented in FE space
         def func(x, gdim=mesh.geometry.dim):
@@ -249,7 +249,7 @@ def particles_for_projection(Q, field_shape):
     x, c = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
     if mesh.geometry.dim == 2:
         x = np.c_[x, np.zeros_like(x[:, 0])]
-    p = pyleopart.Particles(x, c)
+    p = pyleopart.Particles(mesh.comm, x, c)
     p.add_field("v", list(field_shape))
     p.field("v").data()[:] = 1.0
     return p

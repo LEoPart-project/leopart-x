@@ -37,7 +37,7 @@ def test_relocate_single_particle_per_process(cell_type, dtype):
     xp = np.array(np.meshgrid(*xp_pts), dtype=np.double).T.reshape((-1, 3))
 
     bad_cells = np.zeros(xp.shape[0], dtype=np.int32)
-    ptcls = pyleopart.Particles(xp, bad_cells)
+    ptcls = pyleopart.Particles(mesh.comm, xp, bad_cells)
 
     ptcls.relocate_bbox(mesh._cpp_object, np.arange(xp.shape[0]))
 

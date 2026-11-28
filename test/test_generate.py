@@ -32,6 +32,6 @@ def test_simple_mesh_fill(dtype, cell_type):
     num_p = 10
     mesh = create_mesh(cell_type, dtype, n=2)
     x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p)
-    p = pyleopart.Particles(x, c)
+    p = pyleopart.Particles(mesh.comm, x, c)
     assert p.x().data().shape[1] == mesh.geometry.dim
     assert np.all(p.x().data() == x)

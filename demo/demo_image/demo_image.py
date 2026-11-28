@@ -33,7 +33,7 @@ else:
     data = np.zeros((0, 0, 3), dtype=np.double)
 
 p2c = [0] * xp.shape[0]
-ptcls = pyleopart.Particles(xp, p2c)
+ptcls = pyleopart.Particles(mesh.comm, xp, p2c)
 ptcls.add_field("data", [3])
 ptcls.add_field("r", [1])
 ptcls.add_field("c", [1])

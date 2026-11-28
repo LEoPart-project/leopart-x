@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <dolfinx.h>
+#include <dolfinx_wrappers/caster_mpi.h>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
@@ -99,11 +100,16 @@ NB_MODULE(cpp, m)
 
   // Class Particles
   nb::class_<Particles<dtype>>(m, "Particles")
-      .def(nb::init<const std::vector<dtype>&, const std::vector<std::int32_t>&,
-           const std::size_t>(),
-           nb::arg("x"), nb::arg("cells"), nb::arg("gdim"))
       .def("__init__",
-           [](Particles<dtype>* self,
+           [](Particles<dtype>* self, dolfinx_wrappers::MPICommWrapper comm,
+              const std::vector<dtype>& x,
+              const std::vector<std::int32_t>& cells, std::size_t gdim)
+           {
+             new (self) Particles<dtype>(comm.get(), x, cells, gdim);
+           },
+           nb::arg("comm"), nb::arg("x"), nb::arg("cells"), nb::arg("gdim"))
+      .def("__init__",
+           [](Particles<dtype>* self, dolfinx_wrappers::MPICommWrapper comm,
               nb::ndarray<const dtype, nb::c_contig> px,
               const std::vector<std::int32_t>& p_cells)
            {
@@ -116,7 +122,7 @@ NB_MODULE(cpp, m)
                  throw std::invalid_argument(
                    "Number of particles and particle cells should be "
                    "equivalent");
-               new (self) Particles<dtype>({}, {}, xdim);
+               new (self) Particles<dtype>(comm.get(), {}, {}, xdim);
                return;
              }
 
@@ -132,9 +138,17 @@ NB_MODULE(cpp, m)
                  "Particle position value size expected to be 2 or 3");
 
              std::vector<dtype> p_data(px.data(), px.data() + px.size());
-             new (self) Particles<dtype>(p_data, p_cells, xdim);
+             new (self) Particles<dtype>(comm.get(), p_data, p_cells, xdim);
            },
-           nb::arg("x"), nb::arg("cells"))
+           nb::arg("comm"), nb::arg("x"), nb::arg("cells"),
+           "Particles at positions x, shape (num_particles, 2 or 3), in "
+           "the given cells. Collective over comm, over which the "
+           "particles' global IDs are unique.")
+      .def_prop_ro("comm",
+                   [](const Particles<dtype>& self)
+                   { return dolfinx_wrappers::MPICommWrapper(self.comm()); },
+                   nb::keep_alive<0, 1>(),
+                   "The communicator over which global IDs are unique")
       .def("x", nb::overload_cast<>(&Particles<dtype>::x),
            nb::rv_policy::reference_internal)
       .def("add_field", &Particles<dtype>::add_field,
@@ -156,7 +170,8 @@ NB_MODULE(cpp, m)
           },
           nb::arg("x"), nb::arg("cells"),
           "Add particles, every field zero, and return their indices. "
-          "Changes the indices of existing particles.")
+          "Changes the indices of existing particles. Collective: every "
+          "process calls it, possibly with no particles.")
       .def("delete_particles",
            [](Particles<dtype>& self, const std::vector<std::int32_t>& pidxs)
            {
@@ -191,6 +206,18 @@ NB_MODULE(cpp, m)
            nb::rv_policy::reference_internal,
            "Read-only view of the cell of each particle. Invalidated when "
            "particles are added, deleted or relocated.")
+      .def("global_ids",
+           [](const Particles<dtype>& self)
+           {
+             std::span<const std::int64_t> ids = self.global_ids();
+             return nb::ndarray<const std::int64_t, nb::numpy>(
+               ids.data(), {ids.size()});
+           },
+           nb::rv_policy::reference_internal,
+           "Read-only int64 view of the global ID of each particle, unique "
+           "over comm and kept by the particle when it is sorted or sent "
+           "to another process. Invalidated when particles are added, "
+           "deleted or relocated.")
       .def("relocate_bbox",
            [](Particles<dtype>& self,
               const dolfinx::mesh::Mesh<dtype_geom>& mesh)

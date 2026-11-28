@@ -109,7 +109,7 @@ def create_tagged_particles(mesh, np_per_cell):
     """
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
     x = pad_to_3d(x)
-    ptcls = pyleopart.Particles(x, cells)
+    ptcls = pyleopart.Particles(mesh.comm, x, cells)
 
     comm = mesh.comm
     n_local = x.shape[0]
@@ -191,6 +191,12 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
     # Every particle exists exactly once across all ranks
     all_gid = np.sort(np.concatenate(comm.allgather(gid)))
     assert np.array_equal(all_gid, np.arange(n_global, dtype=np.float64))
+
+    # Each particle kept its global ID, which create_tagged_particles
+    # numbered in the same order as the particles' own
+    assert_on_all_ranks(
+        comm, np.array_equal(ptcls.global_ids()[pidxs], gid),
+        "Particle global ID changed by relocation")
 
     # Each particle kept its position and its data
     assert_on_all_ranks(
@@ -274,7 +280,7 @@ def test_new_particles_start_with_zero_data(cell_type):
     mesh = create_mesh(cell_type)
     comm = mesh.comm
     np_per_cell = 4
-    ptcls, _ = create_tagged_particles(mesh, np_per_cell)
+    ptcls, n_global = create_tagged_particles(mesh, np_per_cell)
     ptcls.field("w").data()[:] = 7.0
 
     emptied_cell = 0
@@ -288,6 +294,16 @@ def test_new_particles_start_with_zero_data(cell_type):
     assert_on_all_ranks(
         comm, np.count_nonzero(new) == np_per_cell,
         "Emptied cell not refilled")
+
+    # New particles get new global IDs, following those already assigned
+    # and not reusing the deleted particles' IDs
+    gids = ptcls.global_ids()[pidxs]
+    assert_on_all_ranks(
+        comm, np.array_equal(gids[~new], ptcls.field("gid").data()[~new, 0]),
+        "Existing particles' global IDs changed")
+    new_gids = np.sort(np.concatenate(comm.allgather(gids[new])))
+    assert np.array_equal(
+        new_gids, np.arange(n_global, n_global + new_gids.size))
     # Exact comparisons: the data is zeroed or left untouched, not computed
     assert_on_all_ranks(
         comm, not np.any(w[new]),
@@ -332,7 +348,7 @@ def test_projection_reproduces_polynomials(cell_type, k, shape):
     # squares problem is overdetermined
     np_per_cell = 2 * Q.dofmap.dof_layout.num_dofs
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
-    ptcls = pyleopart.Particles(pad_to_3d(x), cells)
+    ptcls = pyleopart.Particles(mesh.comm, pad_to_3d(x), cells)
     ptcls.add_field("v", list(shape))
     ptcls.field("v").data()[:] = f(ptcls.x().data().T).T
 
@@ -362,8 +378,9 @@ def test_transfer_independent_of_particle_order(cell_type, k):
     # Same particles, given in a different order. Storage is sorted by
     # cell, so this changes the order of the particles within each cell.
     perm = np.random.default_rng(seed=0).permutation(x.shape[0])
-    ptcls_a = pyleopart.Particles(x, cells)
-    ptcls_b = pyleopart.Particles(np.ascontiguousarray(x[perm]), cells[perm])
+    ptcls_a = pyleopart.Particles(mesh.comm, x, cells)
+    ptcls_b = pyleopart.Particles(
+        mesh.comm, np.ascontiguousarray(x[perm]), cells[perm])
 
     # Data not representable in the space, so that the projection is a
     # genuine least squares fit

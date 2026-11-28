@@ -32,6 +32,21 @@ find_package(Basix REQUIRED CONFIG HINTS ${BASIX_PY_DIR})
 find_package(DOLFINX 0.11 REQUIRED CONFIG)
 message(STATUS "Found DOLFINx at ${DOLFINX_DIR} (version ${DOLFINX_VERSION})")
 
+# DOLFINx's nanobind caster for mpi4py communicators, and the mpi4py C
+# API it uses
+execute_process(
+  COMMAND ${Python_EXECUTABLE} -c
+    "import os, sys, dolfinx; sys.stdout.write(os.path.join(os.path.dirname(dolfinx.__file__), 'wrappers'))"
+  OUTPUT_VARIABLE DOLFINX_WRAPPERS_INCLUDE_DIR
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  COMMAND_ERROR_IS_FATAL ANY)
+execute_process(
+  COMMAND ${Python_EXECUTABLE} -c
+    "import sys, mpi4py; sys.stdout.write(mpi4py.get_include())"
+  OUTPUT_VARIABLE MPI4PY_INCLUDE_DIR
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  COMMAND_ERROR_IS_FATAL ANY)
+
 # Detect the installed nanobind package and import it into CMake.
 # nanobind must match the version DOLFINx's Python interface was built
 # with, so that DOLFINx objects can be passed to LEoPart-x.
@@ -55,6 +70,9 @@ if(DOLFINX_VERSION VERSION_GREATER_EQUAL "0.12.0.0")
 else()
   target_link_libraries(cpp PRIVATE dolfinx)
 endif()
+
+target_include_directories(
+  cpp SYSTEM PRIVATE ${DOLFINX_WRAPPERS_INCLUDE_DIR} ${MPI4PY_INCLUDE_DIR})
 
 # Note: leopart/cpp is deliberately *not* added as an include directory.
 # Its headers are included with quotes relative to each other, and adding it

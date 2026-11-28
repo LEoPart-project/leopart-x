@@ -69,7 +69,7 @@ meshx[:, 1] += meshx[:, 1] * (H - meshx[:, 1]) / S \
 xp, p2cell = pyleopart.mesh_fill(mesh._cpp_object, 25)
 xp = np.c_[xp, np.zeros_like(xp[:, 0])]
 pprint(f"num paticles: {xp.shape[0]}")
-ptcls = pyleopart.Particles(xp, p2cell)
+ptcls = pyleopart.Particles(mesh.comm, xp, p2cell)
 tableau.check_and_create_fields(ptcls)
 chem_label = "C"
 ptcls.add_field(chem_label, [1])

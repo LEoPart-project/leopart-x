@@ -163,7 +163,7 @@ def default_np_per_cell(args, default):
 def fill_mesh(mesh, np_per_cell):
     """Particles filling the mesh, with gdim position components."""
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
-    return pyleopart.Particles(np.ascontiguousarray(x), cells)
+    return pyleopart.Particles(mesh.comm, np.ascontiguousarray(x), cells)
 
 
 def cellular_flow(x, gdim):

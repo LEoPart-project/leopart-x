@@ -28,12 +28,12 @@ def check_sorted_and_compact(p):
     assert np.array_equal(p2c, np.repeat(cells, np.diff(offsets)))
 
 
-def tagged_particles(cells):
+def tagged_particles(cells, comm=MPI.COMM_SELF):
     """Particles in the given cells, with positions and a field "tag"
     recording the order in which they were given."""
     cells = np.asarray(cells, dtype=np.int32)
     x = np.arange(cells.size * 3, dtype=np.float64).reshape((-1, 3))
-    p = pyleopart.Particles(x, cells)
+    p = pyleopart.Particles(comm, x, cells)
     p.add_field("tag", [1])
     p.field("tag").data()[:, 0] = p.x().data()[:, 0] / 3
     return p
@@ -45,16 +45,17 @@ def tags(p):
 
 def test_empty_create():
     x = np.array([], dtype=np.float64)
-    p = pyleopart.Particles(x, [])
+    p = pyleopart.Particles(MPI.COMM_SELF, x, [])
     assert p.num_particles() == 0
     assert p.num_cells() == 0
     assert np.array_equal(p.cell_offsets(), [0])
     assert len(p.particle_to_cell()) == 0
+    assert len(p.global_ids()) == 0
 
 
 def test_simple_create():
     x = np.array([[1, 2, 3]], dtype=np.float64)
-    p = pyleopart.Particles(x, [0])
+    p = pyleopart.Particles(MPI.COMM_SELF, x, [0])
     assert np.array_equal(p.cell_offsets(), [0, 1])
     assert np.all(p.x().data(0) == [1, 2, 3])
 
@@ -64,7 +65,7 @@ def test_create_sorts_by_cell():
     # with a negative cell are dropped.
     cells = np.array([2, 0, 1, -1, 0, 2, 1], dtype=np.int32)
     x = np.arange(cells.size * 3, dtype=np.float64).reshape((-1, 3))
-    p = pyleopart.Particles(x, cells)
+    p = pyleopart.Particles(MPI.COMM_SELF, x, cells)
     check_sorted_and_compact(p)
     assert np.array_equal(p.cell_offsets(), [0, 2, 4, 6])
     assert np.array_equal(p.x().data(), x[[1, 4, 2, 6, 0, 5]])
@@ -73,7 +74,7 @@ def test_create_sorts_by_cell():
 def test_add_field():
     n = 20
     x = np.random.default_rng().random((n, 3))
-    p = pyleopart.Particles(x, [0] * n)
+    p = pyleopart.Particles(MPI.COMM_SELF, x, [0] * n)
     assert np.array_equal(p.cell_offsets(), [0, n])
     p.add_field("w", [3])
     assert p.field("w").value_shape == [3]
@@ -192,14 +193,17 @@ def test_relocation_sorts_by_cell(cell_type):
     # moves nearly all of them, and tag each with its position to check
     # its data follows it
     x = np.ascontiguousarray(x[::-1])
-    p = pyleopart.Particles(x, np.zeros(x.shape[0], dtype=np.int32))
+    p = pyleopart.Particles(comm, x, np.zeros(x.shape[0], dtype=np.int32))
     p.add_field("tag", [3])
     p.field("tag").data()[:] = p.x().data()
+    p.add_field("id", [1])
+    p.field("id").data()[:, 0] = p.global_ids()
 
     # Delete one
     if p.num_particles() > 0:
         p.delete_particles([0])
     n_global = comm.allreduce(p.num_particles(), op=MPI.SUM)
+    ids_before = np.sort(np.concatenate(comm.allgather(p.global_ids())))
 
     p.relocate_bbox(mesh._cpp_object)
 
@@ -209,13 +213,18 @@ def test_relocation_sorts_by_cell(cell_type):
     assert comm.allreduce(p.num_particles(), op=MPI.SUM) == n_global
     assert np.array_equal(p.field("tag").data(), p.x().data())
 
+    # Global IDs are sorted and sent with the particles' data
+    assert np.array_equal(p.field("id").data()[:, 0], p.global_ids())
+    ids_after = np.sort(np.concatenate(comm.allgather(p.global_ids())))
+    assert np.array_equal(ids_after, ids_before)
+
 
 def test_relocate_rejects_invalid_indices():
     comm = MPI.COMM_WORLD
     mesh = dolfinx.mesh.create_unit_square(comm, 4, 4)
     x, c = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
     x = np.c_[x, np.zeros_like(x[:, 0])]
-    p = pyleopart.Particles(x, c)
+    p = pyleopart.Particles(comm, x, c)
     n = p.num_particles()
 
     # Every rank throws before any communication, so none is left waiting
@@ -226,3 +235,68 @@ def test_relocate_rejects_invalid_indices():
             p.relocate_bbox_on_proc(mesh._cpp_object, pidxs)
     assert p.num_particles() == n
     check_sorted_and_compact(p)
+
+
+def test_global_ids_numbered_in_order():
+    # Rank r gives r + 2 particles, in decreasing cell order, the first
+    # of which is dropped. Each rank's kept particles are numbered in the
+    # order given, after those of lower ranks.
+    comm = MPI.COMM_WORLD
+    n = comm.rank + 2
+    cells = np.arange(n, dtype=np.int32)[::-1].copy()
+    cells[0] = -1
+    p = tagged_particles(cells, comm)
+    assert p.global_ids().dtype == np.int64
+    assert MPI.Comm.Compare(p.comm, comm) in (MPI.IDENT, MPI.CONGRUENT)
+
+    # The tag is the position in the order given; the kept particles are
+    # tagged 1, ..., n - 1
+    offset = sum(r + 1 for r in range(comm.rank))
+    assert np.array_equal(p.global_ids(), offset + tags(p) - 1)
+
+    # Each global ID stays with its particle when the storage is sorted
+    # again
+    p.delete_particles([0])
+    assert np.array_equal(p.global_ids(), offset + tags(p) - 1)
+
+
+def test_add_particles_assigns_new_global_ids():
+    # add_particles is collective. Rank r adds r particles, so rank 0
+    # adds none; IDs continue from the largest assigned, in rank order,
+    # and IDs of deleted particles are not reused.
+    comm = MPI.COMM_WORLD
+    p = tagged_particles([0, 1], comm)
+    n_global = 2 * comm.size
+    p.delete_particles([0])
+
+    k = comm.rank
+    new = p.add_particles(np.zeros((k, 3)), [1] * k)
+    offset = sum(range(comm.rank))
+    assert np.array_equal(
+        p.global_ids()[new],
+        np.arange(n_global + offset, n_global + offset + k))
+
+    all_ids = np.concatenate(comm.allgather(p.global_ids()))
+    assert np.unique(all_ids).size == all_ids.size
+
+
+def test_global_ids_are_read_only():
+    p = tagged_particles([1, 0, 1])
+    ids = p.global_ids()
+    assert np.shares_memory(ids, p.global_ids())
+    with pytest.raises(ValueError, match="read-only"):
+        ids[0] = 1
+
+
+def test_relocate_rejects_other_communicator():
+    comm = MPI.COMM_WORLD
+    if comm.size == 1:
+        pytest.skip("Every communicator of one process is congruent")
+    mesh = dolfinx.mesh.create_unit_square(comm, 4, 4)
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
+    x = np.c_[x, np.zeros_like(x[:, 0])]
+    p = pyleopart.Particles(MPI.COMM_SELF, x, c)
+
+    # Every rank throws before any communication
+    with pytest.raises(ValueError, match="communicator"):
+        p.relocate_bbox(mesh._cpp_object)
