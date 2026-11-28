@@ -101,6 +101,22 @@ def payload(gid):
     return np.c_[np.sin(gid), np.cos(3.0 * gid)]
 
 
+def payload32(gid):
+    """float32 data a particle carries, recomputable from its global ID."""
+    return np.c_[np.sin(gid), np.cos(5.0 * gid), gid].astype(np.float32)
+
+
+def int_payload(gid):
+    """int32 data a particle carries, recomputable from its global ID."""
+    return np.c_[gid % 7, gid % 11, -gid, gid].astype(np.int32)
+
+
+def int8_payload(gid):
+    """int8 data a particle carries, recomputable from its global ID."""
+    return np.c_[gid % 3, gid % 5, gid % 128, -(gid % 129), gid % 2 - 1
+                 ].astype(np.int8)
+
+
 def create_tagged_particles(mesh, np_per_cell):
     """Fill the mesh with particles, each tagged with a global ID, its
     initial position and a payload derived from the ID.
@@ -117,14 +133,22 @@ def create_tagged_particles(mesh, np_per_cell):
     offset = comm.exscan(n_local)
     if comm.rank == 0:
         offset = 0
-    gid = np.arange(offset, offset + n_local, dtype=np.float64)
+    gid = np.arange(offset, offset + n_local, dtype=np.int64)
 
-    ptcls.add_field("gid", [1])
+    # Fields of every value type and of several value sizes, so that
+    # data sent to the wrong field cannot go unnoticed
+    ptcls.add_field("gid", [1], np.int64)
     ptcls.add_field("x0", [3])
     ptcls.add_field("w", [2])
+    ptcls.add_field("w32", [3], np.float32)
+    ptcls.add_field("iw", [4], np.int32)
+    ptcls.add_field("i8", [5], np.int8)
     ptcls.field("gid").data()[:, 0] = gid
     ptcls.field("x0").data()[:] = x
     ptcls.field("w").data()[:] = payload(gid)
+    ptcls.field("w32").data()[:] = payload32(gid)
+    ptcls.field("iw").data()[:] = int_payload(gid)
+    ptcls.field("i8").data()[:] = int8_payload(gid)
 
     return ptcls, comm.allreduce(n_local, op=MPI.SUM)
 
@@ -187,10 +211,13 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
     x = ptcls.x().data()[pidxs]
     x0 = ptcls.field("x0").data()[pidxs]
     w = ptcls.field("w").data()[pidxs]
+    w32 = ptcls.field("w32").data()[pidxs]
+    iw = ptcls.field("iw").data()[pidxs]
+    i8 = ptcls.field("i8").data()[pidxs]
 
     # Every particle exists exactly once across all ranks
     all_gid = np.sort(np.concatenate(comm.allgather(gid)))
-    assert np.array_equal(all_gid, np.arange(n_global, dtype=np.float64))
+    assert np.array_equal(all_gid, np.arange(n_global))
 
     # Each particle kept its global ID, which create_tagged_particles
     # numbered in the same order as the particles' own
@@ -205,6 +232,15 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
     assert_on_all_ranks(
         comm, np.allclose(w, payload(gid), rtol=0.0, atol=1e-14),
         "Particle field data lost or mixed up by relocation")
+    assert_on_all_ranks(
+        comm, np.array_equal(w32, payload32(gid)),
+        "Particle float32 field data lost or mixed up by relocation")
+    assert_on_all_ranks(
+        comm, np.array_equal(iw, int_payload(gid)),
+        "Particle int32 field data lost or mixed up by relocation")
+    assert_on_all_ranks(
+        comm, np.array_equal(i8, int8_payload(gid)),
+        "Particle int8 field data lost or mixed up by relocation")
 
     # Each particle is assigned to a local cell that contains it, up to
     # the tolerance of DOLFINx's compute_colliding_cells, which serial

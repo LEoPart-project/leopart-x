@@ -6,10 +6,13 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
 #include <cstdint>
 #include <vector>
 #include <string>
 #include <span>
+#include <string_view>
+#include <variant>
 
 
 namespace leopart
@@ -99,4 +102,46 @@ private:
   // Storage, using vector because it is easier to resize.
   std::vector<T> _data;
 };
+
+/// The value types of the fields particles carry
+template <class T>
+concept particle_value_type
+  = std::same_as<T, double> || std::same_as<T, float>
+    || std::same_as<T, std::int8_t> || std::same_as<T, std::int32_t>
+    || std::same_as<T, std::int64_t>;
+
+/// A field of any particle_value_type
+using AnyField
+  = std::variant<Field<double>, Field<float>, Field<std::int8_t>,
+                 Field<std::int32_t>, Field<std::int64_t>>;
+
+/// Name of a value type, as NumPy names it
+template <particle_value_type T>
+constexpr std::string_view value_type_name()
+{
+  if constexpr (std::same_as<T, double>)
+    return "float64";
+  else if constexpr (std::same_as<T, float>)
+    return "float32";
+  else if constexpr (std::same_as<T, std::int8_t>)
+    return "int8";
+  else if constexpr (std::same_as<T, std::int32_t>)
+    return "int32";
+  else
+    return "int64";
+}
+
+/// Name of the field
+inline const std::string& name(const AnyField& f)
+{
+  return std::visit([](const auto& g) -> const std::string& { return g.name; },
+                    f);
+}
+
+/// Name of the field's value type, as NumPy names it
+inline std::string_view value_type_name(const AnyField& f)
+{
+  return std::visit(
+    []<class T>(const Field<T>&) { return value_type_name<T>(); }, f);
+}
 } // namespace leopart

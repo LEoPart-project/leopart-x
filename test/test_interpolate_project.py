@@ -293,6 +293,16 @@ def test_transfer_to_function_rejects_field_size_mismatch(
         pyleopart.transfer_to_function(u._cpp_object, p, p.field("v"))
 
 
+def test_transfer_to_function_rejects_integer_field():
+    mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
+    Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
+    p = particles_for_projection(Q, (1,))
+    p.add_field("n", [1], np.int32)
+    u = dolfinx.fem.Function(Q)
+    with pytest.raises(TypeError):
+        pyleopart.transfer_to_function(u._cpp_object, p, p.field("n"))
+
+
 def test_constrained_transfer_rejects_blocked_space():
     # Only the first component would be projected
     mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
