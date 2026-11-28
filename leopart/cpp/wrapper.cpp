@@ -149,17 +149,16 @@ NB_MODULE(cpp, m)
               throw std::invalid_argument(
                 "Particle positions must have shape (len(cells), "
                 "x().value_size)");
-            const std::vector<std::size_t> pidxs = self.add_particles(
+            std::vector<std::int32_t> pidxs = self.add_particles(
               std::span<const dtype>(px.data(), px.size()), cells);
-            std::vector<std::int64_t> pidxs_i64(pidxs.begin(), pidxs.end());
-            const std::size_t n = pidxs_i64.size();
-            return as_nbarray(std::move(pidxs_i64), {n});
+            const std::size_t n = pidxs.size();
+            return as_nbarray(std::move(pidxs), {n});
           },
           nb::arg("x"), nb::arg("cells"),
           "Add particles, every field zero, and return their indices. "
           "Changes the indices of existing particles.")
       .def("delete_particles",
-           [](Particles<dtype>& self, const std::vector<std::size_t>& pidxs)
+           [](Particles<dtype>& self, const std::vector<std::int32_t>& pidxs)
            {
              self.delete_particles(pidxs);
            },
@@ -174,17 +173,12 @@ NB_MODULE(cpp, m)
       .def("cell_offsets",
            [](const Particles<dtype>& self)
            {
-             // Exposed as signed integers, as NumPy promotes mixed
-             // signed and unsigned 64-bit arithmetic to floating point.
-             // The signed and unsigned types of a size may alias.
-             static_assert(sizeof(std::size_t) == sizeof(std::int64_t));
-             std::span<const std::size_t> offsets = self.cell_offsets();
-             return nb::ndarray<const std::int64_t, nb::numpy>(
-               reinterpret_cast<const std::int64_t*>(offsets.data()),
-               {offsets.size()});
+             std::span<const std::int32_t> offsets = self.cell_offsets();
+             return nb::ndarray<const std::int32_t, nb::numpy>(
+               offsets.data(), {offsets.size()});
            },
            nb::rv_policy::reference_internal,
-           "Read-only int64 view: the particles of cell c are "
+           "Read-only int32 view: the particles of cell c are "
            "offsets[c]:offsets[c + 1]. Invalidated when particles are "
            "added, deleted or relocated.")
       .def("particle_to_cell",
@@ -207,7 +201,7 @@ NB_MODULE(cpp, m)
       .def("relocate_bbox",
            [](Particles<dtype>& self,
               const dolfinx::mesh::Mesh<dtype_geom>& mesh,
-              const std::vector<std::size_t>& pidxs)
+              const std::vector<std::int32_t>& pidxs)
            {
              self.relocate_bbox(mesh, pidxs);
            },
@@ -215,7 +209,7 @@ NB_MODULE(cpp, m)
       .def("relocate_bbox_on_proc",
            [](Particles<dtype>& self,
               const dolfinx::mesh::Mesh<dtype_geom>& mesh,
-              const std::vector<std::size_t>& pidxs)
+              const std::vector<std::int32_t>& pidxs)
            {
              self.relocate_bbox_on_proc(mesh, pidxs);
            },

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cassert>
 #include <dolfinx.h>
+#include <limits>
 #include <numeric>
 #include <ranges>
 
@@ -13,6 +14,18 @@
 #include "Particles.h"
 
 using namespace leopart;
+
+namespace
+{
+/// Throw unless n particles can be indexed by std::int32_t
+void check_num_particles(std::size_t n)
+{
+  if (n > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+    throw std::overflow_error(
+      "Number of particles on a process would exceed the largest "
+      "std::int32_t");
+}
+} // namespace
 
 template <std::floating_point T>
 Particles<T>::Particles(const std::vector<T>& x,
@@ -24,6 +37,7 @@ Particles<T>::Particles(const std::vector<T>& x,
   if (x.size() != cells.size() * gdim)
     throw std::invalid_argument(
       "Number of particle positions and cells differ");
+  check_num_particles(cells.size());
   std::copy(x.cbegin(), x.cend(), _x.data().begin());
 
   // Negative cells, conventionally -1, mark particles to drop
@@ -33,20 +47,29 @@ Particles<T>::Particles(const std::vector<T>& x,
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-std::size_t Particles<T>::append(std::size_t n)
+void Particles<T>::check_indices(std::span<const std::int32_t> pidxs) const
+{
+  if (std::ranges::any_of(pidxs, [n = num_particles()](std::int32_t p)
+                          { return p < 0 or p >= n; }))
+    throw std::out_of_range("Particle index out of range");
+}
+//------------------------------------------------------------------------
+template <std::floating_point T>
+std::int32_t Particles<T>::append(std::size_t n)
 {
   // Growing a std::vector value-initialises the new entries, so every
   // field of a new particle is zero
-  const std::size_t first = num_particles();
+  const std::size_t first = _particle_to_cell.size();
+  check_num_particles(first + n);
   _x.resize(first + n);
   for (auto& [name, f] : _fields)
     f.resize(first + n);
   _particle_to_cell.resize(first + n, 0);
-  return first;
+  return static_cast<std::int32_t>(first);
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-std::vector<std::size_t> Particles<T>::add_particles(
+std::vector<std::int32_t> Particles<T>::add_particles(
   std::span<const T> x, std::span<const std::int32_t> cells)
 {
   const std::size_t xdim = _x.value_size();
@@ -56,31 +79,29 @@ std::vector<std::size_t> Particles<T>::add_particles(
   if (std::ranges::any_of(cells, [](std::int32_t c) { return c < 0; }))
     throw std::invalid_argument("Particle cells must be non-negative");
 
-  const std::size_t first = append(cells.size());
+  const std::int32_t first = append(cells.size());
   std::copy(x.begin(), x.end(), _x.data().begin() + first * xdim);
   std::copy(cells.begin(), cells.end(), _particle_to_cell.begin() + first);
   sort_by_cell(num_cells());
 
   // The sort is stable and the new particles were appended, so in each
   // cell they are the last particles, in the order given
-  std::vector<std::size_t> next(num_cells(), 0);
+  std::vector<std::int32_t> next(num_cells(), 0);
   for (const std::int32_t c : cells)
     ++next[c];
-  for (std::size_t c = 0; c < next.size(); ++c)
+  for (std::int32_t c = 0; c < num_cells(); ++c)
     next[c] = _cell_offsets[c + 1] - next[c];
-  std::vector<std::size_t> pidxs(cells.size());
+  std::vector<std::int32_t> pidxs(cells.size());
   for (std::size_t i = 0; i < cells.size(); ++i)
     pidxs[i] = next[cells[i]]++;
   return pidxs;
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-void Particles<T>::delete_particles(std::span<const std::size_t> pidxs)
+void Particles<T>::delete_particles(std::span<const std::int32_t> pidxs)
 {
-  if (std::ranges::any_of(pidxs, [n = num_particles()](std::size_t p)
-                          { return p >= n; }))
-    throw std::out_of_range("Particle index out of range");
-  for (const std::size_t p : pidxs)
+  check_indices(pidxs);
+  for (const std::int32_t p : pidxs)
     _particle_to_cell[p] = INVALID_CELL;
   sort_by_cell(num_cells());
 }
@@ -99,31 +120,33 @@ void Particles<T>::add_field(
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-void Particles<T>::sort_by_cell(std::size_t num_cells)
+void Particles<T>::sort_by_cell(std::int32_t num_cells)
 {
   dolfinx::common::Timer timer("leopart::Particles::sort_by_cell");
 
-  const std::size_t num_slots = _particle_to_cell.size();
+  // Includes particles marked INVALID_CELL. append() and the constructor
+  // keep this within std::int32_t.
+  const std::int32_t num_slots = this->num_particles();
   for (const std::int32_t c : _particle_to_cell)
-    num_cells = std::max<std::size_t>(num_cells, c + 1);
+    num_cells = std::max(num_cells, c + 1);
 
   // Count the particles in each cell, then offsets[c] is the new index
   // of the first particle in cell c
-  std::vector<std::size_t> offsets(num_cells + 1, 0);
+  std::vector<std::int32_t> offsets(num_cells + 1, 0);
   for (const std::int32_t c : _particle_to_cell)
   {
     if (c != INVALID_CELL)
       ++offsets[c + 1];
   }
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
-  const std::size_t num_particles = offsets.back();
+  const std::int32_t num_particles = offsets.back();
 
   // src[i] is the current index of the particle that moves to index i.
   // Visiting particles in index order makes the sort stable.
-  std::vector<std::size_t> src(num_particles);
+  std::vector<std::int32_t> src(num_particles);
   {
-    std::vector<std::size_t> next(offsets.begin(), offsets.end() - 1);
-    for (std::size_t p = 0; p < num_slots; ++p)
+    std::vector<std::int32_t> next(offsets.begin(), offsets.end() - 1);
+    for (std::int32_t p = 0; p < num_slots; ++p)
     {
       const std::int32_t c = _particle_to_cell[p];
       if (c != INVALID_CELL)
@@ -133,7 +156,7 @@ void Particles<T>::sort_by_cell(std::size_t num_cells)
 
   // Move the particle data, unless it is already in place
   const bool identity = num_particles == num_slots
-    and std::ranges::equal(src, std::views::iota(std::size_t(0), num_slots));
+    and std::ranges::equal(src, std::views::iota(std::int32_t(0), num_slots));
   if (!identity)
   {
     _x.gather(src);
@@ -142,26 +165,26 @@ void Particles<T>::sort_by_cell(std::size_t num_cells)
   }
 
   _particle_to_cell.resize(num_particles);
-  for (std::size_t c = 0; c < num_cells; ++c)
+  for (std::int32_t c = 0; c < num_cells; ++c)
   {
     std::fill(_particle_to_cell.begin() + offsets[c],
-              _particle_to_cell.begin() + offsets[c + 1],
-              static_cast<std::int32_t>(c));
+              _particle_to_cell.begin() + offsets[c + 1], c);
   }
   _cell_offsets = std::move(offsets);
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
 void Particles<T>::relocate_bbox_on_proc(
-  const dolfinx::mesh::Mesh<T>& mesh, std::span<const std::size_t> pidxs)
+  const dolfinx::mesh::Mesh<T>& mesh, std::span<const std::int32_t> pidxs)
 {
   dolfinx::common::Timer timer("leopart::Particles::relocate_bbox_on_proc");
+  check_indices(pidxs);
 
   // TODO: Handle ghosts
   const int tdim = mesh.topology()->dim();
   std::shared_ptr<const dolfinx::common::IndexMap> map =
     mesh.topology()->index_map(tdim);
-  const std::size_t total_cells = map->size_local();
+  const std::int32_t total_cells = map->size_local();
 
   // Create bbox tree for mesh
   std::vector<std::int32_t> cells(total_cells);
@@ -198,16 +221,17 @@ void Particles<T>::relocate_bbox_on_proc(
 template <std::floating_point T>
 void Particles<T>::relocate_bbox(const dolfinx::mesh::Mesh<T>& mesh)
 {
-  std::vector<std::size_t> pidxs(num_particles());
+  std::vector<std::int32_t> pidxs(num_particles());
   std::iota(pidxs.begin(), pidxs.end(), 0);
   relocate_bbox(mesh, pidxs);
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
 void Particles<T>::relocate_bbox(
-  const dolfinx::mesh::Mesh<T>& mesh, std::span<const std::size_t> pidxs)
+  const dolfinx::mesh::Mesh<T>& mesh, std::span<const std::int32_t> pidxs)
 {
   dolfinx::common::Timer timer("leopart::Particles::relocate_bbox");
+  check_indices(pidxs);
 
   if (dolfinx::MPI::size(mesh.comm()) == 1)
   {
@@ -220,7 +244,7 @@ void Particles<T>::relocate_bbox(
   // TODO: Handle ghosts
   std::shared_ptr<const dolfinx::common::IndexMap> map =
     mesh.topology()->index_map(mesh.topology()->dim());
-  const std::size_t total_cells = map->size_local();
+  const std::int32_t total_cells = map->size_local();
 
   // Find ownership of the geometry points
   const auto [src_owner, dest_owner, dest_points, dest_cells, dest_data] =
@@ -229,7 +253,7 @@ void Particles<T>::relocate_bbox(
 
   // Particles leaving this process, to another process or out of the
   // mesh, are dropped by the sort
-  std::vector<std::size_t> pidxs_on_proc;
+  std::vector<std::int32_t> pidxs_on_proc;
   for (std::size_t i = 0; i < src_owner.size(); ++i)
   {
     if (src_owner[i] == rank)
@@ -254,7 +278,7 @@ void Particles<T>::relocate_bbox(
 
   // Append the arriving particles. Communicated points are padded to 3
   // components.
-  std::size_t p_new = append(num_incoming);
+  std::int32_t p_new = append(num_incoming);
   std::span<T> x_data = _x.data();
   for (std::size_t i = 0; i < dest_owner.size(); ++i)
   {
@@ -301,7 +325,7 @@ std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>, std::vector<T>,
            std::vector<std::int32_t>, std::map<std::string, std::vector<T>>>
 Particles<T>::determine_point_ownership(
   const dolfinx::mesh::Mesh<T>& mesh,
-  std::span<const std::size_t> pidxs,
+  std::span<const std::int32_t> pidxs,
   T padding)
 {
   using namespace dolfinx;
@@ -730,7 +754,7 @@ void Particles<T>::generate_minimum_particles_per_cell(
   std::vector<std::size_t> np_per_cell_vec;
   for (std::int32_t c = 0; c < num_cells; ++c)
   {
-    const std::size_t np_cell = (static_cast<std::size_t>(c) < this->num_cells())
+    const std::size_t np_cell = (c < this->num_cells())
       ? _cell_offsets[c + 1] - _cell_offsets[c] : 0;
     if (np_cell >= np_per_cell)
       continue;
@@ -747,7 +771,7 @@ void Particles<T>::generate_minimum_particles_per_cell(
   const std::size_t gdim = mesh.geometry().dim();
   const std::size_t xdim = _x.value_size();
   const std::size_t ncopy = std::min(gdim, xdim);
-  const std::size_t first = append(p2cell_new.size());
+  const std::int32_t first = append(p2cell_new.size());
   std::span<T> x_data = _x.data();
   for (std::size_t i = 0; i < p2cell_new.size(); ++i)
   {

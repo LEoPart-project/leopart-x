@@ -82,13 +82,13 @@ std::vector<std::int32_t> find_deficient_cells(
   const int tdim = mesh->topology()->dim();
   std::int32_t ncells = mesh->topology()->index_map(tdim)->size_local();
 
-  std::span<const std::size_t> offsets = pax.cell_offsets();
+  std::span<const std::int32_t> offsets = pax.cell_offsets();
 
   std::vector<std::int32_t> deficient_cells;
   for (std::int32_t c = 0; c < ncells; ++c)
   {
     const std::size_t ncdof = V->dofmap()->cell_dofs(c).size();
-    const std::size_t ncp = (static_cast<std::size_t>(c) < pax.num_cells())
+    const std::size_t ncp = (c < pax.num_cells())
       ? offsets[c + 1] - offsets[c] : 0;
     if (ncp < ncdof)
       deficient_cells.push_back(c);
@@ -214,7 +214,7 @@ void transfer_to_function_l2_callback(
 
   // Vector of expansion_coefficients to be set
   std::span<T> expansion_coefficients = f->x()->array();
-  std::span<const std::size_t> offsets = pax.cell_offsets();
+  std::span<const std::int32_t> offsets = pax.cell_offsets();
 
   // Basis evaluations, shape (np, space_dimension, value_size)
   const auto [basis_evals, basis_shape]
@@ -236,8 +236,8 @@ void transfer_to_function_l2_callback(
   for (std::int32_t c = 0; c < ncells; ++c)
   {
     // The cell's particles are [p0, p0 + cell_np)
-    const bool indexed = static_cast<std::size_t>(c) < pax.num_cells();
-    const std::size_t p0 = indexed ? offsets[c] : 0;
+    const bool indexed = c < pax.num_cells();
+    const std::int32_t p0 = indexed ? offsets[c] : 0;
     const std::size_t cell_np = indexed ? offsets[c + 1] - p0 : 0;
 
     // Assemble Q

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <vector>
 #include <string>
 #include <span>
@@ -78,7 +79,7 @@ public:
   /// that order. Particles not listed in src are dropped.
   /// @note Reallocates storage, so spans and views of the data are
   /// invalidated.
-  void gather(std::span<const std::size_t> src)
+  void gather(std::span<const std::int32_t> src)
   {
     std::vector<T> gathered(src.size() * _value_size);
     for (std::size_t i = 0; i < src.size(); ++i)

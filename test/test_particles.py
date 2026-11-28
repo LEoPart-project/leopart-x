@@ -99,7 +99,7 @@ def test_add_particles():
 
     # New particles follow the existing particles of their cell, in the
     # order given, and are returned in the order given
-    assert new.dtype == np.int64
+    assert new.dtype == np.int32
     assert np.array_equal(new, [14, 4, 15])
     assert np.array_equal(p.x().data()[new], x_new)
     assert np.array_equal(p.particle_to_cell()[new], [12, 3, 12])
@@ -137,6 +137,10 @@ def test_delete_particles():
 
     with pytest.raises(IndexError):
         p.delete_particles([4])
+    with pytest.raises(IndexError):
+        p.delete_particles([-1])
+    check_sorted_and_compact(p)
+    assert p.num_particles() == 4
 
     # Emptying a cell keeps it, with no particles
     p.delete_particles([0])
@@ -156,7 +160,7 @@ def test_views_share_storage():
     # The cell maps are read-only views
     offsets = p.cell_offsets()
     p2c = p.particle_to_cell()
-    assert offsets.dtype == np.int64
+    assert offsets.dtype == np.int32
     assert p2c.dtype == np.int32
     assert np.shares_memory(offsets, p.cell_offsets())
     assert np.shares_memory(p2c, p.particle_to_cell())
@@ -204,3 +208,21 @@ def test_relocation_sorts_by_cell(cell_type):
     assert p.num_cells() == num_cells
     assert comm.allreduce(p.num_particles(), op=MPI.SUM) == n_global
     assert np.array_equal(p.field("tag").data(), p.x().data())
+
+
+def test_relocate_rejects_invalid_indices():
+    comm = MPI.COMM_WORLD
+    mesh = dolfinx.mesh.create_unit_square(comm, 4, 4)
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
+    x = np.c_[x, np.zeros_like(x[:, 0])]
+    p = pyleopart.Particles(x, c)
+    n = p.num_particles()
+
+    # Every rank throws before any communication, so none is left waiting
+    for pidxs in ([n], [-1]):
+        with pytest.raises(IndexError):
+            p.relocate_bbox(mesh._cpp_object, pidxs)
+        with pytest.raises(IndexError):
+            p.relocate_bbox_on_proc(mesh._cpp_object, pidxs)
+    assert p.num_particles() == n
+    check_sorted_and_compact(p)
