@@ -60,9 +60,9 @@ namespace leopart
 /// to a Field also stay valid when fields are added, although spans of
 /// its data do not survive changes to the particles.
 ///
-/// Each field has its own value type, any particle_value_type (double,
-/// float, std::int8_t, std::int32_t or std::int64_t), independent of T. The type is
-/// given to add_field() and to field(), and defaults to T.
+/// Each field has its own value type, any of particle_value_types,
+/// independent of T. The type is given to add_field() and to field(),
+/// and defaults to T.
 template <std::floating_point T>
 class Particles
 {

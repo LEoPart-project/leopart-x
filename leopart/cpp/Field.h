@@ -12,17 +12,68 @@
 #include <string>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <variant>
 
 
 namespace leopart
 {
 
-template <class T>
-concept field_dtype
-  = std::is_floating_point_v<T> || std::is_integral_v<T>;
+/// A list of types
+template <class... U>
+struct type_list
+{
+};
 
-template <field_dtype T>
+/// The value types of the fields particles carry. The only list of
+/// them: everything else, including the Python bindings, follows it.
+using particle_value_types
+  = type_list<double, float, std::int8_t, std::int32_t, std::int64_t>;
+
+namespace impl
+{
+template <class T, class L>
+struct contains;
+
+template <class T, class... U>
+struct contains<T, type_list<U...>>
+  : std::bool_constant<(std::same_as<T, U> || ...)>
+{
+};
+} // namespace impl
+
+/// One of particle_value_types
+template <class T>
+concept particle_value_type = impl::contains<T, particle_value_types>::value;
+
+/// Call f.template operator()<U>() for each U of particle_value_types,
+/// in order
+template <class F>
+constexpr void for_each_value_type(F&& f)
+{
+  [&f]<class... U>(type_list<U...>)
+  { (f.template operator()<U>(), ...); }(particle_value_types{});
+}
+
+/// Name of a value type, as NumPy names it
+template <particle_value_type T>
+constexpr std::string_view value_type_name()
+{
+  if constexpr (std::same_as<T, double>)
+    return "float64";
+  else if constexpr (std::same_as<T, float>)
+    return "float32";
+  else if constexpr (std::same_as<T, std::int8_t>)
+    return "int8";
+  else if constexpr (std::same_as<T, std::int32_t>)
+    return "int32";
+  else if constexpr (std::same_as<T, std::int64_t>)
+    return "int64";
+  else
+    static_assert(sizeof(T) == 0, "No name for this value type");
+}
+
+template <particle_value_type T>
 class Field
 {
 public:
@@ -103,33 +154,20 @@ private:
   std::vector<T> _data;
 };
 
-/// The value types of the fields particles carry
-template <class T>
-concept particle_value_type
-  = std::same_as<T, double> || std::same_as<T, float>
-    || std::same_as<T, std::int8_t> || std::same_as<T, std::int32_t>
-    || std::same_as<T, std::int64_t>;
-
-/// A field of any particle_value_type
-using AnyField
-  = std::variant<Field<double>, Field<float>, Field<std::int8_t>,
-                 Field<std::int32_t>, Field<std::int64_t>>;
-
-/// Name of a value type, as NumPy names it
-template <particle_value_type T>
-constexpr std::string_view value_type_name()
+namespace impl
 {
-  if constexpr (std::same_as<T, double>)
-    return "float64";
-  else if constexpr (std::same_as<T, float>)
-    return "float32";
-  else if constexpr (std::same_as<T, std::int8_t>)
-    return "int8";
-  else if constexpr (std::same_as<T, std::int32_t>)
-    return "int32";
-  else
-    return "int64";
-}
+template <class L>
+struct any_field;
+
+template <class... U>
+struct any_field<type_list<U...>>
+{
+  using type = std::variant<Field<U>...>;
+};
+} // namespace impl
+
+/// A field of any of particle_value_types
+using AnyField = impl::any_field<particle_value_types>::type;
 
 /// Name of the field
 inline const std::string& name(const AnyField& f)
