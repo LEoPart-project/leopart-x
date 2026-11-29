@@ -9,7 +9,7 @@ show its gain, or at least no loss, here.
 | `bench_generate.py` | `mesh_fill` plus constructing `Particles` |
 | `bench_interpolate.py` | `transfer_to_particles` from a vector CG function |
 | `bench_project.py` | `transfer_to_function` onto a scalar DG function |
-| `bench_relocate.py` | moving particles, then `relocate_bbox` (`--motion small` or `reflect`) |
+| `bench_relocate.py` | moving particles, then `relocate` (`--method walk`) or `relocate_bbox` (`--method bbox`), with `--motion small` or `reflect` |
 | `bench_rk.py` | one explicit Runge–Kutta step (`--rk-order 1` to `4`) |
 
 ## Running

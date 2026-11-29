@@ -64,6 +64,8 @@ SIZES = {
 _OWNERSHIP = "leopart::Particles::determine_point_ownership"
 LEOPART_TIMERS = [
     "leopart::advect::rk",
+    "leopart::Particles::relocate",
+    "leopart::Particles::relocate walk",
     "leopart::Particles::relocate_bbox",
     "leopart::Particles::relocate_bbox_on_proc",
     "leopart::Particles::relocate_bbox_on_proc collisions",

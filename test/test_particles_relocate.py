@@ -23,12 +23,16 @@ def create_mesh(cell_type, dtype, n):
                              cell_type=cell_type, dtype=dtype)
 
 
+CELL_TYPES = [dolfinx.mesh.CellType.triangle,
+              dolfinx.mesh.CellType.quadrilateral,
+              dolfinx.mesh.CellType.tetrahedron,
+              dolfinx.mesh.CellType.hexahedron]
+
+
+@pytest.mark.parametrize("relocation", ["relocate", "relocate_bbox"])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
-                                       dolfinx.mesh.CellType.quadrilateral,
-                                       dolfinx.mesh.CellType.tetrahedron,
-                                       dolfinx.mesh.CellType.hexahedron])
-def test_relocate_single_particle_per_process(cell_type, dtype):
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_single_particle_per_process(cell_type, dtype, relocation):
     mesh = create_mesh(cell_type, dtype, 3)
     interval = np.array([0.0, 1.0])
     xp_pts = [interval] * mesh.geometry.dim
@@ -39,10 +43,149 @@ def test_relocate_single_particle_per_process(cell_type, dtype):
     bad_cells = np.zeros(xp.shape[0], dtype=np.int32)
     ptcls = pyleopart.Particles(mesh.comm, xp, bad_cells)
 
-    ptcls.relocate_bbox(mesh._cpp_object, np.arange(xp.shape[0]))
+    # Every particle starts in cell 0, which for relocate is where its
+    # walk starts
+    getattr(ptcls, relocation)(mesh._cpp_object, np.arange(xp.shape[0]))
 
     num_expected = 4 if mesh.geometry.dim == 2 else 8
     num_expected *= mesh.comm.size
     global_num_valid_p = mesh.comm.allreduce(
         ptcls.num_particles(), op=MPI.SUM)
     assert global_num_valid_p == num_expected
+
+
+def create_local_mesh(cell_type, dtype, n):
+    """A mesh on this process alone, so that walks cannot leave it
+    through a process boundary"""
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    if tdim == 2:
+        return dolfinx.mesh.create_unit_square(
+            MPI.COMM_SELF, n, n, cell_type=cell_type, dtype=dtype)
+    return dolfinx.mesh.create_unit_cube(
+        MPI.COMM_SELF, n, n, n, cell_type=cell_type, dtype=dtype)
+
+
+def small_step(x, gdim, h):
+    """Up to half a cell, vanishing on the boundary of the unit square or
+    cube and monotone, so that particles stay in the domain"""
+    y = x.copy()
+    for i in range(gdim):
+        j = (i + 1) % gdim
+        y[:, i] += (0.5 * h * 4.0 * x[:, i] * (1.0 - x[:, i])
+                    * np.sin(2.0 * np.pi * x[:, j]))
+    return y
+
+
+def reflect(x, gdim, h):
+    """Through the centre of the domain, across the whole mesh"""
+    y = x.copy()
+    y[:, :gdim] = 1.0 - x[:, :gdim]
+    return y
+
+
+@pytest.mark.parametrize("motion", [small_step, reflect])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_walks_to_every_particle(cell_type, dtype, motion):
+    # On one process every particle stays in the mesh, so the walk finds
+    # every particle's cell and none falls back to relocate_bbox
+    n = 6
+    mesh = create_local_mesh(cell_type, dtype, n)
+    gdim = mesh.geometry.dim
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 5, seed=1)
+    ptcls = pyleopart.Particles(mesh.comm, x, cells)
+    num_particles = ptcls.num_particles()
+
+    xp = ptcls.x().data()
+    xp[:] = motion(xp, gdim, 1.0 / n)
+    assert ptcls.relocate(mesh._cpp_object) == 0
+    assert ptcls.num_particles() == num_particles
+
+    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
+    xp = ptcls.x().data()
+    if gdim == 2:
+        xp = np.c_[xp, np.zeros(xp.shape[0], dtype=dtype)]
+    dist2 = dolfinx.geometry.squared_distance(mesh, mesh.topology.dim,
+                                              cells, xp)
+    assert np.all(dist2 < 1e-12)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_keeps_particles_on_their_cells_vertices(cell_type, dtype):
+    # A particle on a vertex lies on the boundary of its cell, where
+    # rounding may put its reference coordinates just outside. The
+    # tolerance keeps it in its cell, without a walk or a fallback.
+    mesh = create_local_mesh(cell_type, dtype, 3)
+    gdim = mesh.geometry.dim
+    dofmap = mesh.geometry.dofmaps[0]
+    x = mesh.geometry.x[dofmap.reshape(-1), :gdim]
+    cells = np.repeat(np.arange(dofmap.shape[0], dtype=np.int32),
+                      dofmap.shape[1])
+    ptcls = pyleopart.Particles(mesh.comm, np.ascontiguousarray(x), cells)
+    ptcls.add_field("cell", [1], np.int32)
+    ptcls.field("cell").data()[:, 0] = ptcls.particle_to_cell()
+
+    assert ptcls.relocate(mesh._cpp_object) == 0
+    assert ptcls.num_particles() == cells.size
+    assert np.array_equal(ptcls.particle_to_cell(),
+                          ptcls.field("cell").data()[:, 0])
+
+
+@pytest.mark.parametrize("relocation", ["relocate", "relocate_bbox"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_deletes_particles_leaving_the_mesh(cell_type, dtype,
+                                                     relocation):
+    mesh = create_mesh(cell_type, dtype, 4)
+    gdim = mesh.geometry.dim
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
+    if gdim == 2:
+        # Positions padded to 3 components, so that some can leave the
+        # plane of the mesh
+        x = np.c_[x, np.zeros(x.shape[0], dtype=dtype)]
+    ptcls = pyleopart.Particles(mesh.comm, x, cells)
+    ptcls.add_field("leaves", [1], np.int8)
+
+    # Every third particle leaves the mesh through the boundary. In 2D,
+    # every fifth that stays leaves the plane instead.
+    xp = ptcls.x().data()
+    leaves = np.arange(xp.shape[0]) % 3 == 0
+    xp[leaves, 0] += 2.0
+    if gdim == 2:
+        off_plane = ~leaves & (np.arange(xp.shape[0]) % 5 == 0)
+        xp[off_plane, 2] = 0.5
+        leaves |= off_plane
+    ptcls.field("leaves").data()[:, 0] = leaves
+    num_staying = mesh.comm.allreduce(np.count_nonzero(~leaves), op=MPI.SUM)
+
+    getattr(ptcls, relocation)(mesh._cpp_object)
+
+    assert mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
+        == num_staying
+    assert not np.any(ptcls.field("leaves").data())
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_relocate_falls_back_on_manifold_mesh(dtype):
+    # Triangles in 3D: a point off the surface may have reference
+    # coordinates inside a cell, so relocate leaves every particle to
+    # relocate_bbox
+    import basix.ufl
+    x = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+                  [1.0, 1.0, 1.0]], dtype=dtype)
+    cells = np.array([[0, 1, 2], [1, 3, 2]], dtype=np.int64)
+    element = basix.ufl.element("Lagrange", "triangle", 1, shape=(3,),
+                                dtype=dtype)
+    if MPI.COMM_WORLD.rank != 0:
+        x, cells = np.empty((0, 3), dtype=dtype), np.empty((0, 3), np.int64)
+    mesh = dolfinx.mesh.create_mesh(MPI.COMM_WORLD, cells, element, x)
+
+    # A point in the first triangle, and one below it, outside every
+    # cell's bounding box, but with the first point's reference
+    # coordinates
+    xp = np.array([[0.25, 0.25, 0.0], [0.25, 0.25, -0.5]], dtype=dtype)
+    ptcls = pyleopart.Particles(mesh.comm, xp, np.zeros(2, dtype=np.int32))
+    assert ptcls.relocate(mesh._cpp_object) == 2
+    assert mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
+        == mesh.comm.size

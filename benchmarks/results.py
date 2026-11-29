@@ -13,8 +13,10 @@ _DERIVED = {"num_cells"}
 
 # Default values of configuration entries. An entry with its default
 # value is left out of the key and the variant, so that records written
-# before the entry existed match those written after.
-_DEFAULTS = {"dtype": "float64"}
+# before the entry existed match those written after. The default is
+# the value those earlier records had, not necessarily the benchmark's:
+# relocation was the bounding box search alone before it walked.
+_DEFAULTS = {"dtype": "float64", "method": "bbox"}
 
 
 def _non_default(config):

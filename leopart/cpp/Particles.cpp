@@ -12,6 +12,7 @@
 
 #include "generation.h"
 #include "Particles.h"
+#include "walk.h"
 
 using namespace leopart;
 
@@ -361,6 +362,89 @@ void Particles<T>::relocate_bbox(
                              .x_stride = 3,
                              .global_ids = own.dest_global_ids.data(),
                              .fields = row_fields});
+}
+//------------------------------------------------------------------------
+template <std::floating_point T>
+std::int32_t Particles<T>::relocate(const dolfinx::mesh::Mesh<T>& mesh)
+{
+  std::vector<std::int32_t> pidxs(num_particles());
+  std::iota(pidxs.begin(), pidxs.end(), 0);
+  return relocate(mesh, pidxs);
+}
+//------------------------------------------------------------------------
+template <std::floating_point T>
+std::int32_t Particles<T>::relocate(
+  const dolfinx::mesh::Mesh<T>& mesh, std::span<const std::int32_t> pidxs)
+{
+  dolfinx::common::Timer timer("leopart::Particles::relocate");
+  check_indices(pidxs);
+  check_comm(mesh.comm());
+
+  // The same on every process, so all take the same branch
+  if (!walk::CellWalker<T>::supported(mesh))
+  {
+    relocate_bbox(mesh, pidxs);
+    return static_cast<std::int32_t>(pidxs.size());
+  }
+
+  const int tdim = mesh.topology()->dim();
+  const std::int32_t num_owned_cells
+    = mesh.topology()->index_map(tdim)->size_local();
+  {
+    // Creating facets is collective
+    std::shared_ptr<dolfinx::mesh::Topology> topology
+      = mesh.topology_mutable();
+    topology->create_entities(tdim - 1);
+    topology->create_connectivity(tdim - 1, tdim);
+    topology->create_connectivity(tdim, tdim - 1);
+  }
+
+  // Walk each particle to its new cell. Positions may store more
+  // components than the mesh's gdim, e.g. 2D points padded to 3; a
+  // particle with a non-zero extra component is outside a mesh of lower
+  // dimension, which relocate_bbox decides. Missing components are zero.
+  dolfinx::common::Timer timer_walk("leopart::Particles::relocate walk");
+  const std::size_t gdim = mesh.geometry().dim();
+  const std::size_t xdim = _x.value_size();
+  const std::size_t ncopy = std::min(xdim, gdim);
+  std::span<const T> x = _x.data();
+  walk::CellWalker<T> walker(mesh);
+  std::vector<std::int32_t> lost;
+  std::array<T, 3> xp{};
+  for (const std::int32_t p : pidxs)
+  {
+    std::span<const T> xp_all = x.subspan(p * xdim, xdim);
+    std::copy_n(xp_all.begin(), ncopy, xp.begin());
+    const bool in_gdim = std::all_of(xp_all.begin() + ncopy, xp_all.end(),
+                                     [](T v) { return v == T(0); });
+    const std::int32_t cell
+      = in_gdim ? walker.locate(std::span<const T>(xp.data(), gdim),
+                                _particle_to_cell[p])
+                : -1;
+    if (cell < 0)
+      lost.push_back(p);
+    else
+      _particle_to_cell[p] = cell;
+  }
+  timer_walk.stop();
+  timer_walk.flush();
+
+  // Search globally for the lost particles, unless there are none. The
+  // global search is collective, so the processes agree first.
+  const std::int32_t num_lost = static_cast<std::int32_t>(lost.size());
+  std::int64_t num_lost_global = num_lost;
+  if (dolfinx::MPI::size(mesh.comm()) > 1)
+  {
+    const std::int64_t n = num_lost;
+    MPI_Allreduce(&n, &num_lost_global, 1, MPI_INT64_T, MPI_SUM,
+                  mesh.comm());
+  }
+  if (num_lost_global == 0)
+    sort_by_cell(num_owned_cells);
+  else
+    relocate_bbox(mesh, lost);
+
+  return num_lost;
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>

@@ -350,6 +350,27 @@ void declare_particles(nb::module_& m)
              self.relocate_bbox(mesh, pidxs);
            },
            nb::arg("mesh"), nb::arg("pidxs"))
+      .def("relocate",
+           [](Particles<T>& self,
+              const dolfinx::mesh::Mesh<T>& mesh)
+           {
+             return self.relocate(mesh);
+           },
+           nb::arg("mesh"),
+           "Relocate every particle after its position changed, walking "
+           "from its current cell through neighbouring cells, and "
+           "falling back to relocate_bbox for particles whose walk "
+           "fails. Returns the number of this process's particles that "
+           "fell back. Collective.")
+      .def("relocate",
+           [](Particles<T>& self,
+              const dolfinx::mesh::Mesh<T>& mesh,
+              const std::vector<std::int32_t>& pidxs)
+           {
+             return self.relocate(mesh, pidxs);
+           },
+           nb::arg("mesh"), nb::arg("pidxs"),
+           "As relocate(mesh), for the given particles only.")
       .def("relocate_bbox_on_proc",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
