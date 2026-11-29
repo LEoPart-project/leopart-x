@@ -224,22 +224,66 @@ NB_MODULE(cpp, m)
       .def("add_particles",
           [](Particles<dtype>& self,
              nb::ndarray<const dtype, nb::ndim<2>, nb::c_contig> px,
-             const std::vector<std::int32_t>& cells)
+             const std::vector<std::int32_t>& cells,
+             std::optional<nb::dict> values)
           {
             if (px.shape(0) != cells.size()
                 or px.shape(1) != self.x().value_size())
               throw std::invalid_argument(
                 "Particle positions must have shape (len(cells), "
                 "x().value_size)");
+
+            // Convert each field's values to a C-contiguous array of the
+            // field's dtype. The arrays own or reference the data, and
+            // live until add_particles returns.
+            using InitialValues = Particles<dtype>::InitialValues;
+            std::vector<InitialValues> initial;
+            std::vector<nb::object> keep_alive;
+            if (values)
+            {
+              nb::object asarray
+                = nb::module_::import_("numpy").attr("ascontiguousarray");
+              for (auto [key, value] : *values)
+              {
+                if (!nb::isinstance<nb::str>(key))
+                  throw nb::type_error(
+                    "Keys of values must be field names (str)");
+                const std::string name = nb::cast<std::string>(key);
+                const std::int32_t handle = self.field_handle(name);
+                std::visit(
+                  [&]<class U>(const Field<U>& f)
+                  {
+                    nb::object arr = asarray(
+                      value, nb::arg("dtype")
+                               = std::string(leopart::value_type_name<U>()));
+                    auto a = nb::cast<nb::ndarray<const U, nb::c_contig>>(
+                      arr, false);
+                    if (a.ndim() == 0 or a.shape(0) != cells.size()
+                        or a.size() != cells.size() * f.value_size())
+                      throw std::invalid_argument(
+                        "Initial values of field \"" + name
+                        + "\" must have shape (len(cells), *value_shape)");
+                    initial.emplace_back(
+                      handle, std::span<const U>(a.data(), a.size()));
+                    keep_alive.push_back(std::move(arr));
+                  },
+                  self.any_field(handle));
+              }
+            }
+
             std::vector<std::int32_t> pidxs = self.add_particles(
-              std::span<const dtype>(px.data(), px.size()), cells);
+              std::span<const dtype>(px.data(), px.size()), cells, initial);
             const std::size_t n = pidxs.size();
             return as_nbarray(std::move(pidxs), {n});
           },
           nb::arg("x"), nb::arg("cells"),
-          "Add particles, every field zero, and return their indices. "
-          "Changes the indices of existing particles. Collective: every "
-          "process calls it, possibly with no particles.")
+          nb::arg("values").none() = nb::none(),
+          "Add particles and return their indices. values optionally "
+          "maps field names to the new particles' values, of shape "
+          "(len(cells), *value_shape), converted to the field's dtype; "
+          "fields not named are zero. Changes the indices of existing "
+          "particles. Collective: every process calls it, possibly with "
+          "no particles.")
       .def("delete_particles",
            [](Particles<dtype>& self, const std::vector<std::int32_t>& pidxs)
            {
