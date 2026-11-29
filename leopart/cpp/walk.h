@@ -49,6 +49,16 @@ constexpr int max_walk_steps = 16;
 /// fails if a non-affine pull-back does not converge, or after
 /// max_walk_steps cells.
 ///
+/// The pull-back uses coordinates relative to the cell's first node.
+/// Tabulated basis values are not exact, and multiplying them by
+/// absolute coordinates scales their error by the cell's distance from
+/// the origin in cell widths. In float32, on fine meshes or far from the
+/// origin, that is enough to misjudge which side of a facet the point
+/// is on. Relative coordinates keep the error at the scale of the cell.
+/// On a non-affine cell the error still grows with how far the point is
+/// outside the cell, so in float32 a pull-back from around ten cells
+/// away may not converge, and the walk fails.
+///
 /// Consecutive calls from the same cell reuse its geometry, so
 /// locating points in the order of their cells is fastest.
 template <std::floating_point T>
@@ -190,6 +200,11 @@ private:
     if (cell != _cell)
       load_cell(cell);
 
+    // The point relative to the cell's first node
+    std::array<T, 3> dx{};
+    for (std::size_t j = 0; j < _gdim; ++j)
+      dx[j] = x[j] - _origin[j];
+
     if (_cmap.is_affine())
     {
       // X = K (x - x0)
@@ -197,7 +212,7 @@ private:
       {
         T Xi = 0;
         for (std::size_t j = 0; j < _gdim; ++j)
-          Xi += _K[i * _gdim + j] * (x[j] - _coords_b[j]);
+          Xi += _K[i * _gdim + j] * dx[j];
         X[i] = Xi;
       }
       return true;
@@ -206,7 +221,7 @@ private:
     try
     {
       _cmap.pull_back_nonaffine(
-        mdspan2_t(X.data(), 1, _tdim), cmdspan2_t(x.data(), 1, _gdim),
+        mdspan2_t(X.data(), 1, _tdim), cmdspan2_t(dx.data(), 1, _gdim),
         cmdspan2_t(_coords_b.data(), _cmap.dim(), _gdim),
         leopart::utils::newton_tol<T>(), 15);
     }
@@ -217,16 +232,18 @@ private:
     return true;
   }
 
-  /// Gather a cell's geometry nodes and, on an affine cell, compute the
-  /// inverse of its Jacobian
+  /// Gather a cell's geometry nodes, relative to its first node, and on
+  /// an affine cell compute the inverse of its Jacobian
   void load_cell(std::int32_t cell)
   {
     using mdspan2_t = md::mdspan<T, md::dextents<std::size_t, 2>>;
     using cmdspan2_t = md::mdspan<const T, md::dextents<std::size_t, 2>>;
     auto dofs = md::submdspan(_x_dofmap, cell, md::full_extent);
+    for (std::size_t j = 0; j < _gdim; ++j)
+      _origin[j] = _x_g[3 * dofs[0] + j];
     for (std::size_t i = 0; i < dofs.size(); ++i)
       for (std::size_t j = 0; j < _gdim; ++j)
-        _coords_b[i * _gdim + j] = _x_g[3 * dofs[i] + j];
+        _coords_b[i * _gdim + j] = _x_g[3 * dofs[i] + j] - _origin[j];
     _cell = cell;
 
     if (_cmap.is_affine())
@@ -259,10 +276,11 @@ private:
   // (tdim, number of geometry nodes)
   std::vector<T> _dphi0;
 
-  // The cell whose geometry is loaded: its nodes, shape (number of
-  // geometry nodes, gdim), and on an affine cell the inverse of its
-  // Jacobian, shape (tdim, gdim)
+  // The cell whose geometry is loaded: its first node, its nodes
+  // relative to the first, shape (number of geometry nodes, gdim), and
+  // on an affine cell the inverse of its Jacobian, shape (tdim, gdim)
   std::int32_t _cell = -1;
+  std::array<T, 3> _origin{};
   std::vector<T> _coords_b;
   std::array<T, 9> _K{};
 };

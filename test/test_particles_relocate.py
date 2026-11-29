@@ -54,15 +54,18 @@ def test_relocate_single_particle_per_process(cell_type, dtype, relocation):
     assert global_num_valid_p == num_expected
 
 
-def create_local_mesh(cell_type, dtype, n):
-    """A mesh on this process alone, so that walks cannot leave it
+def create_local_mesh(cell_type, dtype, n, origin=0.0):
+    """A unit square or cube with its lowest corner at origin in every
+    direction, on this process alone, so that walks cannot leave it
     through a process boundary"""
     tdim = dolfinx.mesh.cell_dim(cell_type)
+    corners = [[origin] * tdim, [origin + 1.0] * tdim]
     if tdim == 2:
-        return dolfinx.mesh.create_unit_square(
-            MPI.COMM_SELF, n, n, cell_type=cell_type, dtype=dtype)
-    return dolfinx.mesh.create_unit_cube(
-        MPI.COMM_SELF, n, n, n, cell_type=cell_type, dtype=dtype)
+        return dolfinx.mesh.create_rectangle(
+            MPI.COMM_SELF, corners, [n, n], cell_type=cell_type,
+            dtype=dtype)
+    return dolfinx.mesh.create_box(
+        MPI.COMM_SELF, corners, [n, n, n], cell_type=cell_type, dtype=dtype)
 
 
 def step(num_cells):
@@ -86,14 +89,14 @@ def reflect(x, gdim, h):
     return y
 
 
-def check_particles_in_their_cells(mesh, ptcls):
+def check_particles_in_their_cells(mesh, ptcls, tol=1e-6):
     cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
     xp = ptcls.x().data()
     if mesh.geometry.dim == 2:
         xp = np.c_[xp, np.zeros(xp.shape[0], dtype=xp.dtype)]
     dist2 = dolfinx.geometry.squared_distance(mesh, mesh.topology.dim,
                                               cells, xp)
-    assert np.all(dist2 < 1e-12)
+    assert np.all(dist2 < tol**2)
 
 
 @pytest.mark.parametrize("num_cells", [0.5, 1.0])
@@ -115,6 +118,28 @@ def test_relocate_walks_to_every_particle(cell_type, dtype, num_cells):
     assert ptcls.relocate(mesh._cpp_object) == 0
     assert ptcls.num_particles() == num_particles
     check_particles_in_their_cells(mesh, ptcls)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_walks_far_from_the_origin(cell_type, dtype):
+    # Coordinates of about 100 on cells 1/6 wide. Rounding that scales
+    # with the coordinates, rather than the cells, makes float32 walks
+    # misjudge which side of a facet a particle is on.
+    n, origin = 6, 100.0
+    mesh = create_local_mesh(cell_type, dtype, n, origin)
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 20, seed=1)
+    ptcls = pyleopart.Particles(mesh.comm, x, cells)
+    num_particles = ptcls.num_particles()
+
+    xp = ptcls.x().data()
+    xp[:] = origin + step(1.0)(xp - dtype(origin), mesh.geometry.dim,
+                               1.0 / n)
+    assert ptcls.relocate(mesh._cpp_object) == 0
+    assert ptcls.num_particles() == num_particles
+    # Up to the spacing of the dtype's numbers at the coordinates
+    check_particles_in_their_cells(
+        mesh, ptcls, tol=10 * (origin + 1.0) * np.finfo(dtype).eps)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
