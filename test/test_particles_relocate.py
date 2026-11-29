@@ -161,6 +161,97 @@ def test_relocate_falls_back_after_long_walks(cell_type, dtype):
     check_particles_in_their_cells(mesh, ptcls)
 
 
+FIELD_DTYPES = [np.float64, np.float32, np.int8, np.int32, np.int64]
+
+
+def all_ranks(comm, local_ok):
+    """Whether a condition checked on each rank holds on every rank, so
+    that all ranks pass or fail an assertion together, rather than some
+    going on to the next collective call and hanging"""
+    return comm.allreduce(bool(local_ok), op=MPI.LAND)
+
+
+def field_values(ids, dtype):
+    """Values of a field with two components, derived from the particles'
+    global IDs, which fit in every field dtype"""
+    return np.c_[ids % 100, ids % 7].astype(dtype)
+
+
+@pytest.mark.parametrize("num_cells", [0.5, 1.0])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_hands_over_between_processes(cell_type, dtype, num_cells):
+    # On a mesh with ghost cells, as DOLFINx creates by default, a
+    # particle moving up to a cell into the cells of another process is
+    # handed over to it through the ghost cells, with all its data, so
+    # none falls back to relocate_bbox
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    n = 8 if tdim == 2 else 4
+    mesh = create_mesh(cell_type, dtype, n)
+    comm = mesh.comm
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 5, seed=1)
+    ptcls = pyleopart.Particles(comm, x, cells)
+    ids = np.asarray(ptcls.global_ids())
+    for i, fdtype in enumerate(FIELD_DTYPES):
+        ptcls.add_field(f"f{i}", [2], fdtype)
+        ptcls.field(f"f{i}").data()[:] = field_values(ids, fdtype)
+    ptcls.add_field("rank", [1], np.int32)
+    ptcls.field("rank").data()[:] = comm.rank
+    ids_before = np.sort(np.concatenate(comm.allgather(ids)))
+
+    xp = ptcls.x().data()
+    xp[:] = step(num_cells)(xp, mesh.geometry.dim, 1.0 / n)
+    num_fallback = comm.allreduce(ptcls.relocate(mesh._cpp_object),
+                                  op=MPI.SUM)
+    assert num_fallback == 0
+
+    ids = np.asarray(ptcls.global_ids())
+    ids_after = np.sort(np.concatenate(comm.allgather(ids)))
+    assert np.array_equal(ids_after, ids_before)
+    assert all_ranks(comm, all(
+        np.array_equal(ptcls.field(f"f{i}").data(), field_values(ids, fdtype))
+        for i, fdtype in enumerate(FIELD_DTYPES)))
+
+    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
+    xp = ptcls.x().data()
+    if mesh.geometry.dim == 2:
+        xp = np.c_[xp, np.zeros(xp.shape[0], dtype=xp.dtype)]
+    dist2 = dolfinx.geometry.squared_distance(mesh, tdim, cells, xp)
+    assert all_ranks(comm, np.all(dist2 < 1e-12))
+
+    # Particles did change process, and were not just found locally
+    num_moved = np.count_nonzero(ptcls.field("rank").data() != comm.rank)
+    if comm.size > 1:
+        assert comm.allreduce(num_moved, op=MPI.SUM) > 0
+
+
+def test_relocate_warns_once_on_mesh_without_ghost_cells(capfd):
+    # Without ghost cells, particles changing process cannot be handed
+    # over, so fall back to relocate_bbox. They are still relocated.
+    n = 8
+    mesh = dolfinx.mesh.create_unit_square(
+        MPI.COMM_WORLD, n, n, ghost_mode=dolfinx.mesh.GhostMode.none)
+    comm = mesh.comm
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 5, seed=1)
+    ptcls = pyleopart.Particles(comm, x, cells)
+    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+
+    num_fallback = 0
+    for _ in range(2):
+        xp = ptcls.x().data()
+        xp[:] = step(1.0)(xp, mesh.geometry.dim, 1.0 / n)
+        num_fallback += comm.allreduce(ptcls.relocate(mesh._cpp_object),
+                                       op=MPI.SUM)
+    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
+        == num_particles
+    assert (num_fallback > 0) == (comm.size > 1)
+
+    captured = capfd.readouterr()
+    num_warnings = (captured.out + captured.err).count("has no ghost cells")
+    expected = 1 if comm.size > 1 and comm.rank == 0 else 0
+    assert all_ranks(comm, num_warnings == expected)
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
 def test_relocate_keeps_particles_on_their_cells_vertices(cell_type, dtype):

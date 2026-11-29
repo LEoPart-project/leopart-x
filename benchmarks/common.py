@@ -66,6 +66,7 @@ LEOPART_TIMERS = [
     "leopart::advect::rk",
     "leopart::Particles::relocate",
     "leopart::Particles::relocate walk",
+    "leopart::Particles::relocate hand-over",
     "leopart::Particles::relocate_bbox",
     "leopart::Particles::relocate_bbox_on_proc",
     "leopart::Particles::relocate_bbox_on_proc collisions",
