@@ -65,15 +65,18 @@ def create_local_mesh(cell_type, dtype, n):
         MPI.COMM_SELF, n, n, n, cell_type=cell_type, dtype=dtype)
 
 
-def small_step(x, gdim, h):
-    """Up to half a cell, vanishing on the boundary of the unit square or
-    cube and monotone, so that particles stay in the domain"""
-    y = x.copy()
-    for i in range(gdim):
-        j = (i + 1) % gdim
-        y[:, i] += (0.5 * h * 4.0 * x[:, i] * (1.0 - x[:, i])
-                    * np.sin(2.0 * np.pi * x[:, j]))
-    return y
+def step(num_cells):
+    """Up to num_cells cell widths, vanishing on the boundary of the unit
+    square or cube and monotone for up to one cell on the meshes here, so
+    that particles stay in the domain"""
+    def move(x, gdim, h):
+        y = x.copy()
+        for i in range(gdim):
+            j = (i + 1) % gdim
+            y[:, i] += (num_cells * h * 4.0 * x[:, i] * (1.0 - x[:, i])
+                        * np.sin(2.0 * np.pi * x[:, j]))
+        return y
+    return move
 
 
 def reflect(x, gdim, h):
@@ -83,31 +86,54 @@ def reflect(x, gdim, h):
     return y
 
 
-@pytest.mark.parametrize("motion", [small_step, reflect])
+def check_particles_in_their_cells(mesh, ptcls):
+    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
+    xp = ptcls.x().data()
+    if mesh.geometry.dim == 2:
+        xp = np.c_[xp, np.zeros(xp.shape[0], dtype=xp.dtype)]
+    dist2 = dolfinx.geometry.squared_distance(mesh, mesh.topology.dim,
+                                              cells, xp)
+    assert np.all(dist2 < 1e-12)
+
+
+@pytest.mark.parametrize("num_cells", [0.5, 1.0])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
-def test_relocate_walks_to_every_particle(cell_type, dtype, motion):
-    # On one process every particle stays in the mesh, so the walk finds
-    # every particle's cell and none falls back to relocate_bbox
+def test_relocate_walks_to_every_particle(cell_type, dtype, num_cells):
+    # On one process every particle stays in the mesh, and a move of up
+    # to a cell, as in a time step within the CFL limit, takes fewer
+    # steps than the walk allows, so the walk finds every particle's cell
+    # and none falls back to relocate_bbox
     n = 6
     mesh = create_local_mesh(cell_type, dtype, n)
-    gdim = mesh.geometry.dim
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, 5, seed=1)
     ptcls = pyleopart.Particles(mesh.comm, x, cells)
     num_particles = ptcls.num_particles()
 
     xp = ptcls.x().data()
-    xp[:] = motion(xp, gdim, 1.0 / n)
+    xp[:] = step(num_cells)(xp, mesh.geometry.dim, 1.0 / n)
     assert ptcls.relocate(mesh._cpp_object) == 0
     assert ptcls.num_particles() == num_particles
+    check_particles_in_their_cells(mesh, ptcls)
 
-    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_falls_back_after_long_walks(cell_type, dtype):
+    # Reflected across a mesh of 12 cells a side, particles away from the
+    # centre move further than a walk is allowed to go, and are found by
+    # relocate_bbox instead
+    n = 12
+    mesh = create_local_mesh(cell_type, dtype, n)
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
+    ptcls = pyleopart.Particles(mesh.comm, x, cells)
+    num_particles = ptcls.num_particles()
+
     xp = ptcls.x().data()
-    if gdim == 2:
-        xp = np.c_[xp, np.zeros(xp.shape[0], dtype=dtype)]
-    dist2 = dolfinx.geometry.squared_distance(mesh, mesh.topology.dim,
-                                              cells, xp)
-    assert np.all(dist2 < 1e-12)
+    xp[:] = reflect(xp, mesh.geometry.dim, 1.0 / n)
+    assert ptcls.relocate(mesh._cpp_object) > 0
+    assert ptcls.num_particles() == num_particles
+    check_particles_in_their_cells(mesh, ptcls)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

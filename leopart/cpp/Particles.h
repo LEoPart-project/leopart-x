@@ -311,9 +311,17 @@ public:
   ///
   /// The cost is proportional to the distance particles moved, so this
   /// is the method to use when particles move a few cells at most, as
-  /// in a time step. When the particles' cells are not of \p mesh, e.g.
-  /// after the mesh was replaced, relocate_bbox() is faster, although
-  /// both give the same result.
+  /// in a time step. A walk gives up after walk::max_walk_steps cells.
+  /// When particles move further, or their cells are not of \p mesh,
+  /// e.g. after the mesh was replaced, relocate_bbox() is faster.
+  ///
+  /// Both methods assign each particle to an owned cell that contains
+  /// it, but may choose differently for a particle on a facet shared by
+  /// two cells or two processes: the walk keeps the cell or process it
+  /// reaches first. They also accept points slightly outside a cell
+  /// differently: the walk within 1e-6 in the cell's reference
+  /// coordinates (walk::reference_tol), so relative to the cell's size,
+  /// and relocate_bbox within an absolute distance of 1e-6.
   ///
   /// Collective over the communicator of \p mesh, as relocate_bbox. On
   /// first use on a mesh, creates its facets and the connectivities

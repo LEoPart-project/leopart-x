@@ -27,10 +27,14 @@ namespace md = dolfinx::md;
 /// dolfinx::geometry::compute_colliding_cells' absolute distance of 1e-6.
 constexpr double reference_tol = 1.0e-6;
 
-/// Largest number of cells a walk visits before giving up. Bounds the
-/// walk if it cycles, which a walk through the most violated facet can on
-/// some meshes.
-constexpr int max_walk_steps = 128;
+/// Largest number of cells a walk visits before giving up. A time step
+/// within the CFL limit moves a particle about a cell at most, which a
+/// walk crosses in a few steps, even through the several simplices
+/// around an edge or vertex. The limit also bounds a walk that cycles,
+/// which a walk through the most violated facet can on some meshes, and
+/// the cost of a walk that cannot succeed, which falls back to the
+/// global search.
+constexpr int max_walk_steps = 16;
 
 /// Locates points in the owned cells of a mesh by walking from a given
 /// cell to its neighbours, through the facet the point lies beyond,
