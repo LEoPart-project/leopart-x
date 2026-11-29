@@ -22,9 +22,12 @@ python3 benchmarks/run.py --num-ranks 1 2 --output results.json
 
 `run.py` runs every benchmark on triangles and tetrahedra, each in its
 own process, prints a summary table and writes all results to one JSON
-file. Use `--benchmarks`, `--cell-types`, `--size`, `--degree` and
-`--repeats` to choose what runs. A single benchmark can also be run
-directly, with more options:
+file. Use `--benchmarks`, `--cell-types`, `--size`, `--degree`,
+`--dtypes` and `--repeats` to choose what runs. `--dtypes float32
+float64` runs each benchmark with both geometry dtypes, which set the
+dtype of the mesh, the particles' positions, their fields and the
+functions; the default is float64 only. A single benchmark can also be
+run directly, with more options:
 
 ```bash
 mpirun -np 4 python3 benchmarks/bench_relocate.py --cell-type hexahedron \

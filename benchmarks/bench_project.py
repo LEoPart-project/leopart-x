@@ -25,7 +25,7 @@ class Project(common.Benchmark):
                    f"{num_dofs} particles per cell, got {ppc}")
             raise ValueError(msg)
         state["ppc"] = ppc
-        state["uh"] = dolfinx.fem.Function(Q)
+        state["uh"] = dolfinx.fem.Function(Q, dtype=mesh.geometry.x.dtype)
 
     def create_particles(self, mesh, args, state):
         ptcls = common.fill_mesh(mesh, state["ppc"])

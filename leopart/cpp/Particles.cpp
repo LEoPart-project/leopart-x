@@ -568,6 +568,14 @@ Particles<T>::determine_point_ownership(
       = compute_collisions(bb, std::span<const T>(res_x.received_data.data(),
                                                   res_x.received_data.size()));
 
+  // Squared distance within which a point collides with a cell. The
+  // same as in dolfinx::geometry::compute_colliding_cells, which serial
+  // relocation uses, so that a particle near a facet is given the same
+  // cell whatever the number of processes. It does not depend on T:
+  // 10 * epsilon, as DOLFINx uses here, would accept a float point up to
+  // 1e-3 from a cell.
+  constexpr T collision_tol2 = 1e-12;
+
   // Each process checks which local cell is closest and computes the squared
   // distance to the cell
   const int rank = dolfinx::MPI::rank(comm);
@@ -579,8 +587,7 @@ Particles<T>::determine_point_ownership(
     std::copy_n(std::next(res_x.received_data.begin(), p), 3, point.begin());
     // Find first collding cell among the cells with colliding bounding boxes
     const int colliding_cell = geometry::compute_first_colliding_cell(
-        mesh, candidate_collisions.links(p / 3), point,
-        10 * std::numeric_limits<T>::epsilon());
+        mesh, candidate_collisions.links(p / 3), point, collision_tol2);
     // If a collding cell is found, store the rank of the current process
     // which will be sent back to the owner of the point
     cell_indicator[p / 3] = (colliding_cell >= 0) ? rank : -1;
@@ -849,5 +856,6 @@ void Particles<T>::generate_minimum_particles_per_cell(
                            .fields = {}});
 }
 //------------------------------------------------------------------------
+template class leopart::Particles<float>;
 template class leopart::Particles<double>;
 //------------------------------------------------------------------------

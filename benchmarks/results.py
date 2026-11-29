@@ -11,6 +11,15 @@ import json
 # Configuration entries derived from others, left out of the key
 _DERIVED = {"num_cells"}
 
+# Default values of configuration entries. An entry with its default
+# value is left out of the key and the variant, so that records written
+# before the entry existed match those written after.
+_DEFAULTS = {"dtype": "float64"}
+
+
+def _non_default(config):
+    return {k: v for k, v in config.items() if _DEFAULTS.get(k) != v}
+
 # Configuration entries shown in their own summary columns or common to
 # all benchmarks; the rest describe the variant of a benchmark
 _NOT_VARIANT = {"cell_type", "n", "num_cells", "num_ranks", "degree", "ppc",
@@ -30,7 +39,8 @@ def load(path):
 
 def key(record):
     """Identifies a benchmark configuration across runs."""
-    config = {k: v for k, v in record["config"].items() if k not in _DERIVED}
+    config = {k: v for k, v in _non_default(record["config"]).items()
+              if k not in _DERIVED}
     items = " ".join(f"{k}={config[k]}" for k in sorted(config))
     return f"{record['benchmark']} {items}"
 
@@ -53,7 +63,8 @@ def summary_row(record):
     config = record["config"]
     memory = record["memory"]
     rate = record["particles_per_s"]
-    variant = " ".join(f"{k}={v}" for k, v in sorted(config.items())
+    variant = " ".join(f"{k}={v}"
+                       for k, v in sorted(_non_default(config).items())
                        if k not in _NOT_VARIANT)
     return [
         record["benchmark"],

@@ -26,7 +26,7 @@ def create_mesh(cell_type, dtype, n):
 
 
 @pytest.mark.parametrize("k", [1, 2])
-@pytest.mark.parametrize("dtype", [np.float64])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
                                        dolfinx.mesh.CellType.tetrahedron,
                                        dolfinx.mesh.CellType.quadrilateral,
@@ -55,7 +55,7 @@ def test_find_deficient_cells(k, dtype, cell_type, shape):
         offsets = ptcls.cell_offsets()
         assert offsets[c + 1] - offsets[c] == np_cell - num_to_delete
 
-    u = dolfinx.fem.Function(Q)
+    u = dolfinx.fem.Function(Q, dtype=dtype)
     deficient_cells = pyleopart.find_deficient_cells(u._cpp_object, ptcls)
 
     cells_to_cull = np.sort(np.array(cells_to_cull, dtype=np.int32))
@@ -65,7 +65,7 @@ def test_find_deficient_cells(k, dtype, cell_type, shape):
 
 
 @pytest.mark.parametrize("k", [1, 2])
-@pytest.mark.parametrize("dtype", [np.float64])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
                                        dolfinx.mesh.CellType.tetrahedron,
                                        dolfinx.mesh.CellType.quadrilateral,
@@ -85,7 +85,7 @@ def test_transfer_to_particles(k, dtype, cell_type, shape):
     def sq_val(x):
         return np.stack([x[i] ** k for i in range(shape[0])])
 
-    u = dolfinx.fem.Function(Q)
+    u = dolfinx.fem.Function(Q, dtype=dtype)
     u.interpolate(sq_val)
     u.x.scatter_forward()
 
@@ -102,7 +102,7 @@ def test_transfer_to_particles(k, dtype, cell_type, shape):
 
 
 @pytest.mark.parametrize("k", [1, 2])
-@pytest.mark.parametrize("dtype", [np.float64])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
                                        dolfinx.mesh.CellType.tetrahedron,
                                        dolfinx.mesh.CellType.quadrilateral,
@@ -122,7 +122,7 @@ def test_transfer_to_function(k, dtype, cell_type, shape):
     def sq_val(x):
         return np.stack([x[i] ** k for i in range(shape[0])])
 
-    uh_exact = dolfinx.fem.Function(Q)
+    uh_exact = dolfinx.fem.Function(Q, dtype=dtype)
     uh_exact.interpolate(sq_val)
     uh_exact.x.scatter_forward()
 
@@ -130,17 +130,21 @@ def test_transfer_to_function(k, dtype, cell_type, shape):
     p.field("v").data()[:] = sq_val(p.x().data().T).T
 
     # Transfer from particles to function
-    u = dolfinx.fem.Function(Q)
+    u = dolfinx.fem.Function(Q, dtype=dtype)
     pyleopart.transfer_to_function(u._cpp_object, p, p.field("v"))
 
     l2error = mesh.comm.allreduce(
         dolfinx.fem.assemble_scalar(dolfinx.fem.form(
-            (u - uh_exact)**2 * ufl.dx)), op=MPI.SUM)
-    assert l2error < 1e-10
+            (u - uh_exact)**2 * ufl.dx, dtype=dtype)), op=MPI.SUM)
+    # In float32 the positions and data are rounded to about 1e-7, and
+    # the rounding is amplified by the conditioning of each cell's
+    # least squares problem
+    tol = {np.float32: 1e-8, np.float64: 1e-10}[dtype]
+    assert l2error < tol
 
 
 @pytest.mark.parametrize("k", [1, 2])
-@pytest.mark.parametrize("dtype", [np.float64])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
                                        dolfinx.mesh.CellType.tetrahedron,
                                        dolfinx.mesh.CellType.quadrilateral,
@@ -166,7 +170,7 @@ def test_constrained_transfer_to_function(k, dtype, cell_type):
         return np.where(x[0] < x0, unconstrained_func(x), x0)
 
     # Interpolate the constrained function exactly
-    uh_exact = dolfinx.fem.Function(Q)
+    uh_exact = dolfinx.fem.Function(Q, dtype=dtype)
     uh_exact.x.array[:] = x0
     cells = dolfinx.mesh.locate_entities(
         mesh, mesh.topology.dim, lambda x: x[0] < x0 + np.finfo(dtype).eps)
@@ -180,18 +184,18 @@ def test_constrained_transfer_to_function(k, dtype, cell_type):
 
     # Transfer the *un*constrained particle data to the FE function using
     # constrained solve
-    u = dolfinx.fem.Function(Q)
+    u = dolfinx.fem.Function(Q, dtype=dtype)
     pyleopart.transfer_to_function_constrained(
         u._cpp_object, p, p.field("v"), 0.0, 0.5)
 
     l2error = mesh.comm.allreduce(
         dolfinx.fem.assemble_scalar(dolfinx.fem.form(
-            (u - uh_exact)**2 * ufl.dx)), op=MPI.SUM)
+            (u - uh_exact)**2 * ufl.dx, dtype=dtype)), op=MPI.SUM)
     assert l2error < np.finfo(dtype).eps
 
 
 @pytest.mark.parametrize("k", [0, 1, 2])
-@pytest.mark.parametrize("dtype", [np.float64])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
                                        dolfinx.mesh.CellType.tetrahedron,
                                        dolfinx.mesh.CellType.quadrilateral,
@@ -223,16 +227,16 @@ def test_transfer_to_function_convergence(k, dtype, cell_type):
         p.field("v").data().T[:] = func(p.x().data().T)
 
         # Transfer from particles to function
-        u = dolfinx.fem.Function(Q)
+        u = dolfinx.fem.Function(Q, dtype=dtype)
         pyleopart.transfer_to_function(u._cpp_object, p, p.field("v"))
 
-        uh_exact = dolfinx.fem.Function(Q_high)
+        uh_exact = dolfinx.fem.Function(Q_high, dtype=dtype)
         uh_exact.interpolate(func)
         uh_exact.x.scatter_forward()
 
         l2error = mesh.comm.allreduce(
             dolfinx.fem.assemble_scalar(dolfinx.fem.form(
-                (u - uh_exact)**2 * ufl.dx)), op=MPI.SUM)
+                (u - uh_exact)**2 * ufl.dx, dtype=dtype)), op=MPI.SUM)
         l2_errors[run_num] = l2error
 
     rates = (np.log(l2_errors[1:] / l2_errors[:-1])
