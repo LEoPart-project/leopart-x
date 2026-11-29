@@ -20,6 +20,7 @@ _DEFAULTS = {"dtype": "float64"}
 def _non_default(config):
     return {k: v for k, v in config.items() if _DEFAULTS.get(k) != v}
 
+
 # Configuration entries shown in their own summary columns or common to
 # all benchmarks; the rest describe the variant of a benchmark
 _NOT_VARIANT = {"cell_type", "n", "num_cells", "num_ranks", "degree", "ppc",
