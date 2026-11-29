@@ -145,14 +145,6 @@ void declare_particles(nb::module_& m)
   nb::class_<Particles<T>>(m, pyname.c_str(), class_doc.c_str())
       .def("__init__",
            [](Particles<T>* self, dolfinx_wrappers::MPICommWrapper comm,
-              const std::vector<T>& x,
-              const std::vector<std::int32_t>& cells, std::size_t gdim)
-           {
-             new (self) Particles<T>(comm.get(), x, cells, gdim);
-           },
-           nb::arg("comm"), nb::arg("x"), nb::arg("cells"), nb::arg("gdim"))
-      .def("__init__",
-           [](Particles<T>* self, dolfinx_wrappers::MPICommWrapper comm,
               nb::ndarray<const T, nb::c_contig> px,
               const std::vector<std::int32_t>& p_cells)
            {

@@ -495,7 +495,8 @@ def test_float32_positions_kept_through_add_and_relocate():
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
     p = pyleopart.Particles(mesh.comm, x, cells)
 
-    # Positions not representable in float64 any better than in float32
+    # Positions are stored, sorted and sent between processes as float32,
+    # so they come back bit-identical
     x_new = np.array([[1 / 3, 2 / 3]], dtype=np.float32)
     p.add_particles(x_new, [0])
     p.relocate_bbox(mesh._cpp_object)

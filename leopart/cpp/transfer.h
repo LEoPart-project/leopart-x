@@ -38,7 +38,7 @@ using leopart::utils::mdspan_t;
 /// @param tol Tolerance of the Newton solver used in non-affine
 /// pull-backs (see utils::newton_tol())
 /// @param maxit Maximum Newton iterations used in non-affine pull-backs
-template <dolfinx::scalar T, std::floating_point U = dolfinx::scalar_value_t<T>>
+template <std::floating_point T, std::floating_point U = T>
 void transfer_to_particles(
   const Particles<U>& particles, Field<T>& field,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
@@ -74,7 +74,7 @@ void transfer_to_particles(
 /// positions
 /// @param f The finite element function
 /// @param pax The particles collection
-template <dolfinx::scalar T, std::floating_point U = dolfinx::scalar_value_t<T>>
+template <std::floating_point T, std::floating_point U = T>
 std::vector<std::int32_t> find_deficient_cells(
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const Particles<U>& pax)
@@ -111,7 +111,7 @@ std::vector<std::int32_t> find_deficient_cells(
 ///
 /// @param V The function space to project onto
 /// @param field The particle field data to be projected
-template <dolfinx::scalar T, std::floating_point U>
+template <std::floating_point T, std::floating_point U>
 void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
                          const Field<T>& field)
 {
@@ -195,7 +195,7 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
 /// @param f The finite element function
 /// @param pax The particles collection
 /// @param field The field data to be transferred
-template <dolfinx::scalar T, std::floating_point U = dolfinx::scalar_value_t<T>>
+template <std::floating_point T, std::floating_point U = T>
 void transfer_to_function_l2_callback(
   std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const Particles<U>& pax, const Field<T>& field,
@@ -314,7 +314,7 @@ void transfer_to_function_l2_callback(
 /// @param f The finite element function
 /// @param pax The particles collection
 /// @param field The field data to be transferred
-template <dolfinx::scalar T, std::floating_point U = dolfinx::scalar_value_t<T>>
+template <std::floating_point T, std::floating_point U = T>
 void transfer_to_function(
   std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const Particles<U>& pax, const Field<T>& field)
