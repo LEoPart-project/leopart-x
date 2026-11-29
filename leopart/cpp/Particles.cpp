@@ -279,99 +279,68 @@ void Particles<T>::relocate_bbox(
   const std::int32_t total_cells = map->size_local();
 
   // Find ownership of the geometry points
-  const auto [src_owner, dest_owner, dest_points, dest_cells, dest_data,
-              dest_global_ids] = determine_point_ownership(mesh, pidxs);
-  std::span<const T> dest_points_span(dest_points);
+  const PointOwnership own = determine_point_ownership(mesh, pidxs);
 
   // Particles leaving this process, to another process or out of the
   // mesh, are dropped by the sort
   std::vector<std::int32_t> pidxs_on_proc;
-  for (std::size_t i = 0; i < src_owner.size(); ++i)
+  for (std::size_t i = 0; i < own.src_owner.size(); ++i)
   {
-    if (src_owner[i] == rank)
+    if (own.src_owner[i] == rank)
       pidxs_on_proc.push_back(pidxs[i]);
     else
       _particle_to_cell[pidxs[i]] = INVALID_CELL;
   }
 
-  // Assign particles staying on this process their new cell, and count
-  // those arriving from other processes
-  std::size_t num_incoming = 0;
+  // Assign particles staying on this process their new cell, and list
+  // the entries of those arriving from other processes
+  std::vector<std::int32_t> incoming;
+  incoming.reserve(own.dest_owner.size());
   {
     std::size_t on_proc_offset = 0;
-    for (std::size_t i = 0; i < dest_owner.size(); ++i)
+    for (std::size_t i = 0; i < own.dest_owner.size(); ++i)
     {
-      if (dest_owner[i] == rank)
-        _particle_to_cell[pidxs_on_proc[on_proc_offset++]] = dest_cells[i];
+      if (own.dest_owner[i] == rank)
+        _particle_to_cell[pidxs_on_proc[on_proc_offset++]] = own.dest_cells[i];
       else
-        ++num_incoming;
+        incoming.push_back(static_cast<std::int32_t>(i));
     }
   }
 
-  // Append the arriving particles, which are entries incoming[k] of the
-  // received data. Communicated points are padded to 3 components.
-  std::vector<std::int32_t> incoming;
-  incoming.reserve(num_incoming);
-  for (std::size_t i = 0; i < dest_owner.size(); ++i)
-  {
-    if (dest_owner[i] != rank)
-      incoming.push_back(static_cast<std::int32_t>(i));
-  }
-  const std::int32_t first = append(num_incoming);
+  // Append the arriving particles: particle first + k is entry
+  // incoming[k] of the received data. Communicated points are padded to
+  // 3 components.
+  const std::int32_t first = append(incoming.size());
+  std::span<const T> dest_points(own.dest_points);
   std::span<T> x_data = _x.data();
-  std::span<std::int64_t> gids = _global_ids.data();
   for (std::size_t k = 0; k < incoming.size(); ++k)
   {
     const std::int32_t i = incoming[k];
     const std::int32_t p = first + static_cast<std::int32_t>(k);
-    std::copy_n(dest_points_span.begin() + i * 3, xdim,
-                x_data.begin() + p * xdim);
-    _particle_to_cell[p] = dest_cells[i];
-    gids[p] = dest_global_ids[i];
+    std::copy_n(dest_points.begin() + i * 3, xdim, x_data.begin() + p * xdim);
+    _particle_to_cell[p] = own.dest_cells[i];
   }
+
+  auto copy_incoming = [&]<class U>(Field<U>& dst, const Field<U>& received)
+  {
+    for (std::size_t k = 0; k < incoming.size(); ++k)
+      std::ranges::copy(received.data(incoming[k]),
+                        dst.data(first + k).begin());
+  };
+  copy_incoming(_global_ids, own.dest_global_ids);
   for (std::size_t h = 0; h < _fields.size(); ++h)
   {
     std::visit(
       [&]<class U>(Field<U>& f)
-      {
-        const Field<U>& received = std::get<Field<U>>(dest_data[h]);
-        const std::size_t vs = f.value_size();
-        std::span<const U> src = received.data();
-        std::span<U> dst = f.data();
-        for (std::size_t k = 0; k < incoming.size(); ++k)
-          std::copy_n(src.begin() + incoming[k] * vs, vs,
-                      dst.begin() + (first + k) * vs);
-      },
+      { copy_incoming(f, std::get<Field<U>>(own.dest_fields[h])); },
       _fields[h]);
   }
 
   sort_by_cell(total_cells);
 }
 //------------------------------------------------------------------------
-/// Adapted from dolfinx::geomety::utils::determine_point_ownership
-///
-/// @brief Given a set of points, determine which process is colliding,
-/// using the GJK algorithm on cells to determine collisions.
-///
-/// @todo This docstring is unclear. Needs fixing.
-///
-/// @param[in] mesh The mesh
-/// @param[in] points Points to check for collision (`shape=(num_points,
-/// 3)`). Storage is row-major.
-/// @return Tuple (src_owner, dest_owner, dest_points,
-/// dest_cells), where src_owner is a list of ranks corresponding to the
-/// input points. dest_owner is a list of ranks found to own
-/// dest_points. dest_cells contains the corresponding cell for each
-/// entry in dest_points.
-///
-/// @note dest_owner is sorted
-/// @note Returns -1 if no colliding process is found
-/// @note dest_points is flattened row-major, shape (dest_owner.size(), 3)
-/// @note Only looks through cells owned by the process
 template <std::floating_point T>
-std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>, std::vector<T>,
-           std::vector<std::int32_t>, std::vector<AnyField>,
-           std::vector<std::int64_t>>
+typename Particles<T>::PointOwnership
 Particles<T>::determine_point_ownership(
   const dolfinx::mesh::Mesh<T>& mesh,
   std::span<const std::int32_t> pidxs,
@@ -803,8 +772,6 @@ Particles<T>::determine_point_ownership(
 
   // Keep the data of the owned entries, in the same order
   received_ids.gather(owned_recv_entries);
-  std::span<const std::int64_t> ids = received_ids.data();
-  std::vector<std::int64_t> owned_recv_ids(ids.begin(), ids.end());
   for (AnyField& f : received_fields)
     std::visit([&](auto& g) { g.gather(owned_recv_entries); }, f);
 
@@ -813,10 +780,12 @@ Particles<T>::determine_point_ownership(
 
   timer7.stop();
   timer7.flush();
-  return std::make_tuple(
-    std::move(point_owners), std::move(owned_recv_ranks),
-    std::move(owned_recv_points), std::move(owned_recv_cells),
-    std::move(received_fields), std::move(owned_recv_ids));
+  return {.src_owner = std::move(point_owners),
+          .dest_owner = std::move(owned_recv_ranks),
+          .dest_points = std::move(owned_recv_points),
+          .dest_cells = std::move(owned_recv_cells),
+          .dest_fields = std::move(received_fields),
+          .dest_global_ids = std::move(received_ids)};
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>

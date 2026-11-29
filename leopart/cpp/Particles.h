@@ -15,7 +15,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <vector>
 
 #include <dolfinx/common/MPI.h>
@@ -282,9 +281,36 @@ public:
   /// Relocate every particle, as relocate_bbox.
   void relocate_bbox(const dolfinx::mesh::Mesh<T>& mesh);
 
+  /// Result of determine_point_ownership(). The dest_ members describe
+  /// the points this process received and owns, one entry per point, in
+  /// the same order.
+  struct PointOwnership
+  {
+    /// Rank owning each input point, or -1 if no process owns it
+    std::vector<std::int32_t> src_owner;
+
+    /// Rank each owned point came from. Sorted.
+    std::vector<std::int32_t> dest_owner;
+
+    /// Owned points, padded to 3 components. Row-major, shape
+    /// (dest_owner.size(), 3).
+    std::vector<T> dest_points;
+
+    /// Cell of this process containing, or else closest to, each point
+    std::vector<std::int32_t> dest_cells;
+
+    /// dest_fields[h] holds the values of the field with handle h, as a
+    /// field of the same name, shape and value type
+    std::vector<AnyField> dest_fields;
+
+    /// Global ID of each point's particle
+    Field<std::int64_t> dest_global_ids;
+  };
+
   /// Adapted from dolfinx::geomety::utils::determine_point_ownership
   ///
-  /// @brief Globally determine cell ownerships of provided points.
+  /// @brief Globally determine cell ownerships of particles' positions,
+  /// and send each particle's data to the process owning its position.
   ///
   /// Ownerships is determined by finding the processes with which
   /// the provided points collide. Cell collision is then employed
@@ -293,26 +319,10 @@ public:
   /// minimises the l2 distance from the cell using the GJK algorithm.
   ///
   /// @param[in] mesh The mesh
-  /// @param[in] points Points to check for collision (`shape=(num_points,
-  /// 3)`). Storage is row-major.
-  /// @return Tuple (src_owner, dest_owner, dest_points,
-  /// dest_cells, dest_data, dest_global_ids). src_owner is a list of the ranks on which
-  /// each input point is initialised. dest_owner is a list of ranks found to own
-  /// the input ranks. dest_points is the original point data communicated to 
-  /// the dest_owner rank. dest_cells contains the corresponding cell owning each
-  /// point entry in dest_points. dest_data[h] holds the values of the
-  /// field with handle h for each point in dest_points, as a field of the
-  /// same name, shape and value type. dest_global_ids holds the
-  /// particles' global IDs.
-  ///
-  /// @note dest_owner is sorted
-  /// @note Returns -1 if no colliding process is found
-  /// @note dest_points is flattened row-major, shape (dest_owner.size(), 3)
+  /// @param[in] pidxs Particles whose positions to locate
+  /// @param[in] padding Padding of the cells' bounding boxes
   /// @note Only looks through cells owned by the process
-  std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>, std::vector<T>,
-            std::vector<std::int32_t>, std::vector<AnyField>,
-            std::vector<std::int64_t>>
-  determine_point_ownership(
+  PointOwnership determine_point_ownership(
     const dolfinx::mesh::Mesh<T>& mesh,
     std::span<const std::int32_t> pidxs,
     T padding=1.0e-4);
