@@ -37,6 +37,10 @@ namespace leopart
 /// deleted particles in storage. Any operation that adds, deletes or
 /// relocates particles keeps this so, and therefore changes particle
 /// indices and reallocates the data of every field.
+///
+/// Process local particle and cell indices, and counts of them, are
+/// std::int32_t, as are DOLFINx's local indices. A process holds at most
+/// std::numeric_limits<std::int32_t>::max() particles.
 template <std::floating_point T>
 class Particles
 {
@@ -68,15 +72,21 @@ public:
   void add_field(std::string name, const std::vector<std::size_t>& shape);
 
   /// Number of particles on this process
-  std::size_t num_particles() const { return _particle_to_cell.size(); }
+  std::int32_t num_particles() const
+  {
+    return static_cast<std::int32_t>(_particle_to_cell.size());
+  }
 
   /// Number of cells the particles are indexed over. At least one more
   /// than the largest cell containing a particle.
-  std::size_t num_cells() const { return _cell_offsets.size() - 1; }
+  std::int32_t num_cells() const
+  {
+    return static_cast<std::int32_t>(_cell_offsets.size()) - 1;
+  }
 
   /// Offsets of each cell's particles. The particles in cell c are those
   /// with indices offsets[c], ..., offsets[c + 1] - 1. Size num_cells() + 1.
-  std::span<const std::size_t> cell_offsets() const { return _cell_offsets; }
+  std::span<const std::int32_t> cell_offsets() const { return _cell_offsets; }
 
   /// Cell containing each particle. Non-decreasing.
   std::span<const std::int32_t> particle_to_cell() const
@@ -92,14 +102,14 @@ public:
   /// @return Index of each new particle, in the order given
   /// @note Changes particle indices (see the class description).
   /// New particles follow the existing particles of their cell.
-  std::vector<std::size_t> add_particles(
+  std::vector<std::int32_t> add_particles(
     std::span<const T> x, std::span<const std::int32_t> cells);
 
   /// Delete particles
   ///
   /// @param pidxs Indices of the particles to delete
   /// @note Changes particle indices (see the class description).
-  void delete_particles(std::span<const std::size_t> pidxs);
+  void delete_particles(std::span<const std::int32_t> pidxs);
 
   /// Access field by name (convenience)
   /// Used in Python wrapper
@@ -131,7 +141,7 @@ public:
   ///
   /// @param pidxs Process local particle indices
   /// @return Positions, shape `(pidxs.size(), 3)`, row-major
-  std::vector<T> positions_padded(std::span<const std::size_t> pidxs) const
+  std::vector<T> positions_padded(std::span<const std::int32_t> pidxs) const
   {
     const std::size_t xdim = _x.value_size();
     const std::size_t ncopy = std::min<std::size_t>(xdim, 3);
@@ -145,7 +155,7 @@ public:
   /// As relocate_bbox. Non-parallel version.
   void relocate_bbox_on_proc(
     const dolfinx::mesh::Mesh<T>& mesh,
-    std::span<const std::size_t> pidxs);
+    std::span<const std::int32_t> pidxs);
 
   /// Using a bounding box tree, compute the colliding cells of the
   /// provided process local particles, and assign them to those cells,
@@ -157,7 +167,7 @@ public:
   /// @note Changes particle indices (see the class description).
   void relocate_bbox(
     const dolfinx::mesh::Mesh<T>& mesh,
-    std::span<const std::size_t> pidxs);
+    std::span<const std::int32_t> pidxs);
 
   /// Relocate every particle, as relocate_bbox.
   void relocate_bbox(const dolfinx::mesh::Mesh<T>& mesh);
@@ -191,7 +201,7 @@ public:
             std::vector<std::int32_t>, std::map<std::string, std::vector<T>>>
   determine_point_ownership(
     const dolfinx::mesh::Mesh<T>& mesh,
-    std::span<const std::size_t> pidxs,
+    std::span<const std::int32_t> pidxs,
     T padding=1.0e-4);
 
   /// @brief Generate particles such that a minimum number per mesh cell
@@ -208,10 +218,15 @@ private:
   /// Marks a particle for deletion by the next sort_by_cell()
   static constexpr std::int32_t INVALID_CELL = -1;
 
+  /// Throw std::out_of_range unless every index is that of a particle
+  void check_indices(std::span<const std::int32_t> pidxs) const;
+
   /// Append n particles to the end of storage, with every field zero
   /// and cell zero, leaving the storage unsorted until sort_by_cell().
   /// @return Index of the first new particle
-  std::size_t append(std::size_t n);
+  /// @throws std::overflow_error if the number of particles would exceed
+  /// the largest std::int32_t
+  std::int32_t append(std::size_t n);
 
   /// Reorder the particles so that each cell's particles are a
   /// contiguous range of indices, in increasing cell order, and drop
@@ -223,14 +238,14 @@ private:
   /// particle is in a cell beyond it.
   /// @note Changes particle indices, and reallocates the data of every
   /// field, so previously obtained indices, spans and views are invalid.
-  void sort_by_cell(std::size_t num_cells);
+  void sort_by_cell(std::int32_t num_cells);
 
   // Cell containing each particle. Non-decreasing, except between
   // append() or a change of cell and the following sort_by_cell().
   std::vector<std::int32_t> _particle_to_cell;
 
   // The particles of cell c are [_cell_offsets[c], _cell_offsets[c + 1])
-  std::vector<std::size_t> _cell_offsets;
+  std::vector<std::int32_t> _cell_offsets;
 
   // Data in fields over particles
   Field<T> _x;
