@@ -16,7 +16,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
+#include <variant>
 #include <vector>
 
 #include <dolfinx.h>
@@ -69,34 +71,72 @@ auto points_and_cells(std::vector<T>&& x, std::vector<std::int32_t>&& cells,
   return std::make_tuple(as_nbarray(std::move(x), {n, xdim}),
                          std::move(cells));
 }
+
+/// Bind Field<T> as the Python class Field_<NumPy name of T>
+template <leopart::particle_value_type T>
+void declare_field(nb::module_& m)
+{
+  const std::string pyname
+    = "Field_" + std::string(leopart::value_type_name<T>());
+  nb::class_<Field<T>>(m, pyname.c_str())
+      .def("data",
+          [](Field<T>& self, std::size_t p)
+          {
+            std::span<T> array = self.data(p);
+            return nb::ndarray<T, nb::numpy>(array.data(), {array.size()});
+          },
+          nb::rv_policy::reference_internal, nb::arg("p"))
+      .def("data",
+          [](Field<T>& self)
+          {
+            const std::size_t value_size = self.value_size();
+            std::span<T> array = self.data();
+            return nb::ndarray<T, nb::numpy>(
+              array.data(), {array.size() / value_size, value_size});
+          },
+          nb::rv_policy::reference_internal)
+      .def_prop_ro("value_shape", &Field<T>::value_shape)
+      .def_prop_ro("value_size", &Field<T>::value_size)
+      .def_ro("name", &Field<T>::name);
+}
+
+/// NumPy names of particle_value_types, each after \p prefix, as
+/// "a, b, ... or z"
+std::string value_type_names(std::string_view prefix = "")
+{
+  std::vector<std::string> names;
+  leopart::for_each_value_type(
+    [&]<class U>()
+    {
+      names.push_back(std::string(prefix)
+                      + std::string(leopart::value_type_name<U>()));
+    });
+  std::string list;
+  for (std::size_t i = 0; i < names.size(); ++i)
+  {
+    if (i > 0)
+      list += (i + 1 == names.size()) ? " or " : ", ";
+    list += names[i];
+  }
+  return list;
+}
 } // namespace
 
 NB_MODULE(cpp, m)
 {
   m.doc() = "LEoPart-x C++ interface";
 
-  // Class Field
-  nb::class_<Field<dtype>>(m, "Field")
-      .def("data",
-          [](Field<dtype>& self, std::size_t p)
-          {
-            std::span<dtype> array = self.data(p);
-            return nb::ndarray<dtype, nb::numpy>(
-              array.data(), {array.size()});
-          },
-          nb::rv_policy::reference_internal, nb::arg("p"))
-      .def("data",
-          [](Field<dtype>& self)
-          {
-            const std::size_t value_size = self.value_size();
-            std::span<dtype> array = self.data();
-            return nb::ndarray<dtype, nb::numpy>(
-              array.data(), {array.size() / value_size, value_size});
-          },
-          nb::rv_policy::reference_internal)
-      .def_prop_ro("value_shape", &Field<dtype>::value_shape)
-      .def_prop_ro("value_size", &Field<dtype>::value_size)
-      .def_ro("name", &Field<dtype>::name);
+  // Field classes, one per value type
+  leopart::for_each_value_type([&m]<class U>() { declare_field<U>(m); });
+
+  // Docstrings naming the value types, which must outlive the module
+  static const std::string add_field_doc
+    = "Add a field with the given name, value shape and dtype ("
+      + value_type_names() + "; default float64). Its values are zero.";
+  static const std::string field_doc
+    = "The field with the given name, a " + value_type_names("Field_")
+      + ". Stays valid when fields are added, but views of its data do "
+        "not survive adding, deleting or relocating particles.";
 
   // Class Particles
   nb::class_<Particles<dtype>>(m, "Particles")
@@ -151,8 +191,36 @@ NB_MODULE(cpp, m)
                    "The communicator over which global IDs are unique")
       .def("x", nb::overload_cast<>(&Particles<dtype>::x),
            nb::rv_policy::reference_internal)
-      .def("add_field", &Particles<dtype>::add_field,
-           nb::arg("name"), nb::arg("shape"))
+      .def("add_field",
+           [](Particles<dtype>& self, std::string name,
+              const std::vector<std::size_t>& shape, nb::handle dtype_like)
+           {
+             if (dtype_like.is_none())
+             {
+               self.add_field(std::move(name), shape);
+               return;
+             }
+             const std::string dtype_name = nb::cast<std::string>(
+               nb::module_::import_("numpy")
+                 .attr("dtype")(dtype_like)
+                 .attr("name"));
+             bool added = false;
+             leopart::for_each_value_type(
+               [&]<class U>()
+               {
+                 if (!added && dtype_name == leopart::value_type_name<U>())
+                 {
+                   self.template add_field<U>(std::move(name), shape);
+                   added = true;
+                 }
+               });
+             if (!added)
+               throw nb::type_error(("Unsupported field dtype " + dtype_name
+                                     + "; expected " + value_type_names())
+                                      .c_str());
+           },
+           nb::arg("name"), nb::arg("shape"),
+           nb::arg("dtype").none() = nb::none(), add_field_doc.c_str())
       .def("add_particles",
           [](Particles<dtype>& self,
              nb::ndarray<const dtype, nb::ndim<2>, nb::c_contig> px,
@@ -181,8 +249,18 @@ NB_MODULE(cpp, m)
            "Delete particles. Changes the indices of the remaining "
            "particles.")
       .def("field",
-           nb::overload_cast<std::string>(&Particles<dtype>::field),
-           nb::rv_policy::reference_internal, nb::arg("name"))
+           [](nb::pointer_and_handle<Particles<dtype>> self,
+              const std::string& name)
+           {
+             return std::visit(
+               [&self](auto& f)
+               {
+                 return nb::cast(&f, nb::rv_policy::reference_internal,
+                                 self.h);
+               },
+               self.p->any_field(self.p->field_handle(name)));
+           },
+           nb::arg("name"), field_doc.c_str())
       .def("num_particles", &Particles<dtype>::num_particles)
       .def("num_cells", &Particles<dtype>::num_cells)
       .def("cell_offsets",
@@ -249,7 +327,10 @@ NB_MODULE(cpp, m)
              self.generate_minimum_particles_per_cell(mesh, np_per_cell);
            },
            nb::arg("mesh"), nb::arg("np_per_cell"))
-      .def("field_exists", &Particles<dtype>::field_exists, nb::arg("name"));
+      .def("field_exists",
+           [](const Particles<dtype>& self, const std::string& name)
+           { return self.field_exists(name); },
+           nb::arg("name"));
 
   // Generation functions
   m.def("random_reference_tetrahedron",

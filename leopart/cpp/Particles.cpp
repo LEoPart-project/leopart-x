@@ -103,8 +103,8 @@ std::int32_t Particles<T>::append(std::size_t n)
   const std::size_t first = _particle_to_cell.size();
   check_num_particles(first + n);
   _x.resize(first + n);
-  for (auto& [name, f] : _fields)
-    f.resize(first + n);
+  for (AnyField& f : _fields)
+    std::visit([n = first + n](auto& g) { g.resize(n); }, f);
   _global_ids.resize(first + n);
   _particle_to_cell.resize(first + n, 0);
   return static_cast<std::int32_t>(first);
@@ -150,19 +150,6 @@ void Particles<T>::delete_particles(std::span<const std::int32_t> pidxs)
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-void Particles<T>::add_field(
-  std::string name, const std::vector<std::size_t>& shape)
-{
-  if (_fields.find(name) != _fields.end())
-    throw std::runtime_error("Field name \"" + name + "\" already in use");
-
-  // Give the field the same number of entries as _posname
-  // (which must exist)
-  Field<T> f(name, shape, _x.size());
-  _fields.emplace(std::make_pair(name, std::move(f)));
-}
-//------------------------------------------------------------------------
-template <std::floating_point T>
 void Particles<T>::sort_by_cell(std::int32_t num_cells)
 {
   dolfinx::common::Timer timer("leopart::Particles::sort_by_cell");
@@ -203,8 +190,8 @@ void Particles<T>::sort_by_cell(std::int32_t num_cells)
   if (!identity)
   {
     _x.gather(src);
-    for (auto& [name, f] : _fields)
-      f.gather(src);
+    for (AnyField& f : _fields)
+      std::visit([&src](auto& g) { g.gather(src); }, f);
     _global_ids.gather(src);
   }
 
@@ -321,27 +308,41 @@ void Particles<T>::relocate_bbox(
     }
   }
 
-  // Append the arriving particles. Communicated points are padded to 3
-  // components.
-  std::int32_t p_new = append(num_incoming);
-  std::span<T> x_data = _x.data();
-  std::span<std::int64_t> gids = _global_ids.data();
+  // Append the arriving particles, which are entries incoming[k] of the
+  // received data. Communicated points are padded to 3 components.
+  std::vector<std::int32_t> incoming;
+  incoming.reserve(num_incoming);
   for (std::size_t i = 0; i < dest_owner.size(); ++i)
   {
-    if (dest_owner[i] == rank)
-      continue;
+    if (dest_owner[i] != rank)
+      incoming.push_back(static_cast<std::int32_t>(i));
+  }
+  const std::int32_t first = append(num_incoming);
+  std::span<T> x_data = _x.data();
+  std::span<std::int64_t> gids = _global_ids.data();
+  for (std::size_t k = 0; k < incoming.size(); ++k)
+  {
+    const std::int32_t i = incoming[k];
+    const std::int32_t p = first + static_cast<std::int32_t>(k);
     std::copy_n(dest_points_span.begin() + i * 3, xdim,
-                x_data.begin() + p_new * xdim);
-    _particle_to_cell[p_new] = dest_cells[i];
-    gids[p_new] = dest_global_ids[i];
-    for (const auto& [field_name, field_data] : dest_data)
-    {
-      Field<T>& f = field(field_name);
-      const std::size_t field_vs = f.value_size();
-      std::copy_n(field_data.begin() + i * field_vs, field_vs,
-                  f.data(p_new).begin());
-    }
-    ++p_new;
+                x_data.begin() + p * xdim);
+    _particle_to_cell[p] = dest_cells[i];
+    gids[p] = dest_global_ids[i];
+  }
+  for (std::size_t h = 0; h < _fields.size(); ++h)
+  {
+    std::visit(
+      [&]<class U>(Field<U>& f)
+      {
+        const Field<U>& received = std::get<Field<U>>(dest_data[h]);
+        const std::size_t vs = f.value_size();
+        std::span<const U> src = received.data();
+        std::span<U> dst = f.data();
+        for (std::size_t k = 0; k < incoming.size(); ++k)
+          std::copy_n(src.begin() + incoming[k] * vs, vs,
+                      dst.begin() + (first + k) * vs);
+      },
+      _fields[h]);
   }
 
   sort_by_cell(total_cells);
@@ -369,7 +370,7 @@ void Particles<T>::relocate_bbox(
 /// @note Only looks through cells owned by the process
 template <std::floating_point T>
 std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>, std::vector<T>,
-           std::vector<std::int32_t>, std::map<std::string, std::vector<T>>,
+           std::vector<std::int32_t>, std::vector<AnyField>,
            std::vector<std::int64_t>>
 Particles<T>::determine_point_ownership(
   const dolfinx::mesh::Mesh<T>& mesh,
@@ -511,48 +512,48 @@ Particles<T>::determine_point_ownership(
 
   forward_comm_result res_x = send_data_foward(points, 3);
 
-  // Send the global IDs in the same pattern as the points, one value
-  // per point rather than three
-  std::vector<std::int64_t> received_ids;
+  // Send a field's values of the particles pidxs along the same routes
+  // as their points, returning the received values as a field with one
+  // entry per received point
+  auto send_like_points
+    = [&]<class U>(const Field<U>& f) -> Field<U>
   {
-    auto per_point = [](const std::vector<std::int32_t>& v)
+    const std::int32_t vs = static_cast<std::int32_t>(f.value_size());
+    auto scale = [vs](const std::vector<std::int32_t>& v)
     {
       std::vector<std::int32_t> w(v.size());
-      std::ranges::transform(v, w.begin(), [](std::int32_t e) { return e / 3; });
+      std::ranges::transform(v, w.begin(),
+                             [vs](std::int32_t e) { return e / 3 * vs; });
       return w;
     };
-    const std::vector<std::int32_t> send_sizes = per_point(res_x.send_sizes);
-    const std::vector<std::int32_t> send_offsets = per_point(res_x.send_offsets);
-    const std::vector<std::int32_t> recv_sizes = per_point(res_x.recv_sizes);
-    const std::vector<std::int32_t> recv_offsets = per_point(res_x.recv_offsets);
+    const std::vector<std::int32_t> send_sizes = scale(res_x.send_sizes);
+    const std::vector<std::int32_t> send_offsets = scale(res_x.send_offsets);
+    const std::vector<std::int32_t> recv_sizes = scale(res_x.recv_sizes);
+    const std::vector<std::int32_t> recv_offsets = scale(res_x.recv_offsets);
 
     // Entry j of the send buffer is input point unpack_map[j]
-    std::span<const std::int64_t> gids = _global_ids.data();
-    std::vector<std::int64_t> send_ids(res_x.unpack_map.size());
-    for (std::size_t j = 0; j < send_ids.size(); ++j)
-      send_ids[j] = gids[pidxs[res_x.unpack_map[j]]];
+    std::vector<U> send(res_x.unpack_map.size() * vs);
+    for (std::size_t j = 0; j < res_x.unpack_map.size(); ++j)
+      std::ranges::copy(f.data(pidxs[res_x.unpack_map[j]]),
+                        send.begin() + j * vs);
 
-    received_ids.resize(recv_offsets.back());
+    Field<U> received(f.name, f.value_shape(), res_x.recv_offsets.back() / 3);
     MPI_Neighbor_alltoallv(
-      send_ids.data(), send_sizes.data(), send_offsets.data(), MPI_INT64_T,
-      received_ids.data(), recv_sizes.data(), recv_offsets.data(),
-      MPI_INT64_T, forward_comm);
-  }
+      send.data(), send_sizes.data(), send_offsets.data(),
+      dolfinx::MPI::mpi_t<U>, received.data().data(), recv_sizes.data(),
+      recv_offsets.data(), dolfinx::MPI::mpi_t<U>, forward_comm);
+    return received;
+  };
 
-  std::map<std::string, const forward_comm_result> field_comm_data;
-  for (const auto& [field_name, field] : _fields)
+  Field<std::int64_t> received_ids = send_like_points(_global_ids);
+
+  // Indexed by field handle
+  std::vector<AnyField> received_fields;
+  received_fields.reserve(_fields.size());
+  for (const AnyField& f : _fields)
   {
-    std::span<const T> field_data = field.data();
-    const std::size_t field_vs = field.value_size();
-
-    std::vector<T> field_sub_data(pidxs.size() * field_vs, 0.0);
-    for (std::size_t i = 0; i < pidxs.size(); ++i)
-      std::copy_n(field.data(pidxs[i]).begin(), field_vs,
-                  field_sub_data.begin() + i * field_vs);
-    
-    const forward_comm_result res = send_data_foward(
-      field_sub_data, field_vs);
-    field_comm_data.emplace(field_name, std::move(res));
+    received_fields.push_back(std::visit(
+      [&](const auto& g) -> AnyField { return send_like_points(g); }, f));
   }
 
   timer2.stop();
@@ -781,8 +782,8 @@ Particles<T>::determine_point_ownership(
   std::vector<T> owned_recv_points;
   std::vector<std::int32_t> owned_recv_cells;
 
-  std::map<std::string, std::vector<T>> owned_recv_data;
-  std::vector<std::int64_t> owned_recv_ids;
+  // Received entries whose point this rank owns, in increasing order
+  std::vector<std::int32_t> owned_recv_entries;
 
   for (std::size_t i = 0; i < in_ranks.size(); i++)
   {
@@ -795,19 +796,17 @@ Particles<T>::determine_point_ownership(
             owned_recv_points.end(), std::next(res_x.received_data.cbegin(), 3 * j),
             std::next(res_x.received_data.cbegin(), 3 * (j + 1)));
         owned_recv_cells.push_back(closest_cells[j]);
-        owned_recv_ids.push_back(received_ids[j]);
-
-        for (const auto& [field_name, field_comm_res] : field_comm_data)
-        {
-          const std::vector<T>& field_data = field_comm_res.received_data;
-          std::vector<T>& recv_data = owned_recv_data[field_name];
-          recv_data.insert(recv_data.end(),
-            std::next(field_data.cbegin(), field_comm_res.value_size * j),
-            std::next(field_data.cbegin(), field_comm_res.value_size * (j + 1)));
-        }
+        owned_recv_entries.push_back(j);
       }
     }
   }
+
+  // Keep the data of the owned entries, in the same order
+  received_ids.gather(owned_recv_entries);
+  std::span<const std::int64_t> ids = received_ids.data();
+  std::vector<std::int64_t> owned_recv_ids(ids.begin(), ids.end());
+  for (AnyField& f : received_fields)
+    std::visit([&](auto& g) { g.gather(owned_recv_entries); }, f);
 
   MPI_Comm_free(&forward_comm);
   MPI_Comm_free(&reverse_comm);
@@ -817,7 +816,7 @@ Particles<T>::determine_point_ownership(
   return std::make_tuple(
     std::move(point_owners), std::move(owned_recv_ranks),
     std::move(owned_recv_points), std::move(owned_recv_cells),
-    std::move(owned_recv_data), std::move(owned_recv_ids));
+    std::move(received_fields), std::move(owned_recv_ids));
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>

@@ -78,6 +78,7 @@ def test_add_field():
     assert np.array_equal(p.cell_offsets(), [0, n])
     p.add_field("w", [3])
     assert p.field("w").value_shape == [3]
+    assert p.field("w").data().dtype == np.float64
     assert not np.any(p.field("w").data())
     p.add_field("u", [3, 2])
     u = p.field("u")
@@ -85,6 +86,75 @@ def test_add_field():
     assert u.value_size == 6
     with pytest.raises(IndexError):
         p.field("r")
+    with pytest.raises(ValueError, match="already in use"):
+        p.add_field("w", [1])
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32, np.int8,
+                                   np.int32, np.int64])
+def test_add_field_with_dtype(dtype):
+    n = 5
+    x = np.random.default_rng().random((n, 3))
+    p = pyleopart.Particles(MPI.COMM_SELF, x, [0] * n)
+    p.add_field("f", [2], dtype)
+    f = p.field("f")
+    assert type(f).__name__ == f"Field_{np.dtype(dtype).name}"
+    assert f.data().dtype == dtype
+    assert f.data().shape == (n, 2)
+    assert f.data(0).dtype == dtype
+    assert not np.any(f.data())
+
+
+def test_add_field_rejects_unsupported_dtype():
+    p = pyleopart.Particles(MPI.COMM_SELF, np.zeros((1, 3)), [0])
+    for dtype in [np.uint8, np.complex128, bool]:
+        with pytest.raises(TypeError, match="Unsupported field dtype"):
+            p.add_field("f", [1], dtype)
+    assert not p.field_exists("f")
+
+
+def test_typed_fields_follow_their_particles():
+    # Adding and deleting particles sorts every field, whatever its type
+    p = tagged_particles([1, 0, 1])
+    p.add_field("i32", [1], np.int32)
+    p.add_field("i64", [2], np.int64)
+    p.add_field("f32", [1], np.float32)
+    p.add_field("i8", [1], np.int8)
+    t = tags(p)
+    p.field("i32").data()[:, 0] = t
+    p.field("i64").data()[:] = np.c_[t, -t]
+    p.field("f32").data()[:, 0] = t
+    p.field("i8").data()[:, 0] = -t
+    p.delete_particles([0])
+    p.add_particles(np.array([[9.0, 0.0, 0.0]]), [0])
+    t = tags(p)
+    new = p.global_ids() == 3
+    assert np.count_nonzero(new) == 1
+    assert np.array_equal(np.sort(t[~new]), [0, 2])
+    assert np.array_equal(p.field("i32").data()[~new, 0], t[~new])
+    assert np.array_equal(p.field("i64").data()[~new], np.c_[t, -t][~new])
+    assert np.array_equal(p.field("f32").data()[~new, 0], t[~new])
+    assert np.array_equal(p.field("i8").data()[~new, 0], -t[~new])
+    assert not np.any(p.field("i32").data()[new])
+    assert not np.any(p.field("i64").data()[new])
+    assert not np.any(p.field("f32").data()[new])
+    assert not np.any(p.field("i8").data()[new])
+
+
+def test_field_survives_adding_fields():
+    n = 20
+    x = np.random.default_rng().random((n, 3))
+    p = pyleopart.Particles(MPI.COMM_SELF, x, [0] * n)
+    p.add_field("a", [2])
+    a = p.field("a")
+    for i in range(50):
+        p.add_field(f"b{i}", [i % 3 + 1])
+    assert a.name == "a"
+    assert a.value_shape == [2]
+    a.data()[:] = 3.0
+    assert np.array_equal(p.field("a").data(), np.full((n, 2), 3.0))
+    for i in range(50):
+        assert p.field(f"b{i}").data().shape == (n, i % 3 + 1)
 
 
 def test_add_particles():
@@ -196,7 +266,7 @@ def test_relocation_sorts_by_cell(cell_type):
     p = pyleopart.Particles(comm, x, np.zeros(x.shape[0], dtype=np.int32))
     p.add_field("tag", [3])
     p.field("tag").data()[:] = p.x().data()
-    p.add_field("id", [1])
+    p.add_field("id", [1], np.int64)
     p.field("id").data()[:, 0] = p.global_ids()
 
     # Delete one

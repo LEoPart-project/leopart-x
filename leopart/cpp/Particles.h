@@ -9,10 +9,12 @@
 #include <algorithm>
 #include <concepts>
 #include <cstdint>
-#include <map>
+#include <deque>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -50,6 +52,17 @@ namespace leopart
 /// of process 0 in the order given, then those of process 1, and so on,
 /// continuing from the largest ID previously assigned. IDs of deleted
 /// particles are not reused.
+///
+/// Fields are addressed by name or by handle, the std::int32_t returned
+/// by add_field(). Handles are 0, 1, 2, ... in the order the fields were
+/// added, and stay valid for the lifetime of the particles. Resolve a
+/// name to a handle once, with field_handle(), outside loops. References
+/// to a Field also stay valid when fields are added, although spans of
+/// its data do not survive changes to the particles.
+///
+/// Each field has its own value type, any of particle_value_types,
+/// independent of T. The type is given to add_field() and to field(),
+/// and defaults to T.
 template <std::floating_point T>
 class Particles
 {
@@ -78,9 +91,26 @@ public:
   /// Destructor
   ~Particles() = default;
 
-  /// Add a field to the particles, with name and value shape. Its
-  /// values are zero.
-  void add_field(std::string name, const std::vector<std::size_t>& shape);
+  /// Add a field to the particles, with name, value shape and value
+  /// type U. Its values are zero.
+  /// @return The field's handle
+  /// @throws std::invalid_argument if a field with the name exists
+  template <particle_value_type U = T>
+  std::int32_t add_field(
+    std::string name, const std::vector<std::size_t>& shape)
+  {
+    if (field_exists(name))
+      throw std::invalid_argument(
+        "Field name \"" + name + "\" already in use");
+    if (_fields.size()
+        >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
+      throw std::overflow_error("Too many fields");
+
+    // One entry per particle, as for the positions
+    _fields.emplace_back(std::in_place_type<Field<U>>, std::move(name), shape,
+                         _x.size());
+    return static_cast<std::int32_t>(_fields.size() - 1);
+  }
 
   /// Number of particles on this process
   std::int32_t num_particles() const
@@ -133,22 +163,76 @@ public:
   /// @note Changes particle indices (see the class description).
   void delete_particles(std::span<const std::int32_t> pidxs);
 
-  /// Access field by name (convenience)
-  /// Used in Python wrapper
-  Field<T>& field(const std::string w)
+  /// Number of fields, excluding the positions x()
+  std::int32_t num_fields() const
   {
-    return _fields.at(w);
+    return static_cast<std::int32_t>(_fields.size());
   }
 
-  // Const versions for internal use
-  const Field<T>& field(const std::string w) const
+  /// Handle of the field with the given name
+  /// @throws std::out_of_range if there is no such field
+  std::int32_t field_handle(std::string_view name) const
   {
-    return _fields.at(w);
+    for (std::size_t h = 0; h < _fields.size(); ++h)
+    {
+      if (leopart::name(_fields[h]) == name)
+        return static_cast<std::int32_t>(h);
+    }
+    throw std::out_of_range("No field named \"" + std::string(name) + "\"");
   }
 
-  bool field_exists(const std::string w) const
+  /// Whether a field with the given name exists
+  bool field_exists(std::string_view name) const
   {
-    return _fields.contains(w);
+    return std::ranges::any_of(
+      _fields, [name](const AnyField& f) { return leopart::name(f) == name; });
+  }
+
+  /// Field with the given handle, of any value type
+  /// @throws std::out_of_range if no field has the handle
+  AnyField& any_field(std::int32_t handle) { return _fields.at(handle); }
+
+  /// Field with the given handle, of any value type
+  /// @throws std::out_of_range if no field has the handle
+  const AnyField& any_field(std::int32_t handle) const
+  {
+    return _fields.at(handle);
+  }
+
+  /// Field with the given handle and value type U
+  /// @throws std::out_of_range if no field has the handle
+  /// @throws std::invalid_argument if the field's value type is not U
+  template <particle_value_type U = T>
+  Field<U>& field(std::int32_t handle)
+  {
+    return get_field<U>(_fields.at(handle));
+  }
+
+  /// Field with the given handle and value type U
+  /// @throws std::out_of_range if no field has the handle
+  /// @throws std::invalid_argument if the field's value type is not U
+  template <particle_value_type U = T>
+  const Field<U>& field(std::int32_t handle) const
+  {
+    return get_field<U>(_fields.at(handle));
+  }
+
+  /// Field with the given name and value type U. Looks the name up on
+  /// each call, so in loops use field_handle() and field(std::int32_t)
+  /// instead.
+  /// @throws std::out_of_range if there is no such field
+  /// @throws std::invalid_argument if the field's value type is not U
+  template <particle_value_type U = T>
+  Field<U>& field(std::string_view name)
+  {
+    return get_field<U>(_fields[field_handle(name)]);
+  }
+
+  /// Field with the given name, as field(std::string_view)
+  template <particle_value_type U = T>
+  const Field<U>& field(std::string_view name) const
+  {
+    return get_field<U>(_fields[field_handle(name)]);
   }
 
   /// Particle positions field (non-const)
@@ -216,15 +300,17 @@ public:
   /// each input point is initialised. dest_owner is a list of ranks found to own
   /// the input ranks. dest_points is the original point data communicated to 
   /// the dest_owner rank. dest_cells contains the corresponding cell owning each
-  /// point entry in dest_points. dest_data is any corresponding data from
-  /// the particles' fields, and dest_global_ids the particles' global IDs.
+  /// point entry in dest_points. dest_data[h] holds the values of the
+  /// field with handle h for each point in dest_points, as a field of the
+  /// same name, shape and value type. dest_global_ids holds the
+  /// particles' global IDs.
   ///
   /// @note dest_owner is sorted
   /// @note Returns -1 if no colliding process is found
   /// @note dest_points is flattened row-major, shape (dest_owner.size(), 3)
   /// @note Only looks through cells owned by the process
   std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>, std::vector<T>,
-            std::vector<std::int32_t>, std::map<std::string, std::vector<T>>,
+            std::vector<std::int32_t>, std::vector<AnyField>,
             std::vector<std::int64_t>>
   determine_point_ownership(
     const dolfinx::mesh::Mesh<T>& mesh,
@@ -244,6 +330,20 @@ public:
     const dolfinx::mesh::Mesh<T>& mesh, const std::size_t np_per_cell);
 
 private:
+  /// The alternative Field<U> of \p f
+  /// @throws std::invalid_argument if \p f holds another value type
+  template <particle_value_type U, class F>
+    requires std::same_as<std::remove_const_t<F>, AnyField>
+  static auto& get_field(F& f)
+  {
+    if (auto* g = std::get_if<Field<U>>(&f))
+      return *g;
+    throw std::invalid_argument(
+      "Field \"" + leopart::name(f) + "\" has value type "
+      + std::string(value_type_name(f)) + ", not "
+      + std::string(value_type_name<U>()));
+  }
+
   /// Marks a particle for deletion by the next sort_by_cell()
   static constexpr std::int32_t INVALID_CELL = -1;
 
@@ -287,7 +387,11 @@ private:
 
   // Data in fields over particles
   Field<T> _x;
-  std::map<std::string, Field<T>> _fields;
+
+  // Fields, indexed by handle. A std::deque, unlike a std::vector, keeps
+  // references to its elements valid when one is appended, so a Field
+  // held by a caller (e.g. from Python) survives add_field().
+  std::deque<AnyField> _fields;
 
   // Global ID of each particle, permuted with the fields
   Field<std::int64_t> _global_ids;

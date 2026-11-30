@@ -259,15 +259,21 @@ void rk(
 {
   dolfinx::common::Timer timer("leopart::advect::rk");
 
-  const std::string xn_name = tableau.field_name_xn();
   const std::size_t num_steps = tableau.order;
   mdspan_t<const T, 2> a = tableau.a_md();
   const std::vector<T>& b = tableau.b;
   const std::vector<T>& c = tableau.c;
 
+  // Fields created by Tableau::check_and_create_fields. Their handles
+  // stay valid through relocation.
+  const std::int32_t xn_field = ptcls.field_handle(tableau.field_name_xn());
+  std::vector<std::int32_t> k_fields(num_steps);
+  for (std::size_t s = 0; s < num_steps; ++s)
+    k_fields[s] = ptcls.field_handle(tableau.field_name_substep(s));
+
   // Store initial position
   std::copy(ptcls.x().data().begin(), ptcls.x().data().end(),
-            ptcls.field(xn_name).data().begin());
+            ptcls.field(xn_field).data().begin());
 
   for (std::size_t s = 0; s < num_steps; ++s)
   {
@@ -275,12 +281,11 @@ void rk(
     if (s != 0)
     {
       // a_{si} * k_i * h
-      std::span<const T> xn = ptcls.field(xn_name).data();
+      std::span<const T> xn = ptcls.field(xn_field).data();
       std::vector<T> suffix(xn.size(), 0.0);
       for (std::size_t i = 0; i < s; ++i)
       {
-        std::span<const T> ks_data = ptcls.field(
-          tableau.field_name_substep(i)).data();
+        std::span<const T> ks_data = ptcls.field(k_fields[i]).data();
         const T a_si = a(s, i);
         for (std::size_t j = 0; j < ks_data.size(); ++j)
           suffix[j] += a_si * ks_data[j] * dt;
@@ -295,16 +300,16 @@ void rk(
     }
 
     std::shared_ptr<dolfinx::fem::Function<T>> uh_t = velocity_callback(t + c[s] * dt);
-    leopart::Field<T>& substep_field = ptcls.field(tableau.field_name_substep(s));
+    leopart::Field<T>& substep_field = ptcls.field(k_fields[s]);
     leopart::transfer::transfer_to_particles<T>(ptcls, substep_field, uh_t);
   }
 
   // Compute \sum^s_{i=1} b_i k_i
-  std::span<const T> xn = ptcls.field(xn_name).data();
+  std::span<const T> xn = ptcls.field(xn_field).data();
   std::vector<T> suffix(xn.size(), 0.0);
   for (std::size_t s = 0; s < num_steps; ++s)
   {
-    std::span<const T> ks_data = ptcls.field(tableau.field_name_substep(s)).data();
+    std::span<const T> ks_data = ptcls.field(k_fields[s]).data();
     const T b_s = b[s];
     for (std::size_t i = 0; i < suffix.size(); ++i)
       suffix[i] += b_s * ks_data[i];
