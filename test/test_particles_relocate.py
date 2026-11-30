@@ -225,6 +225,78 @@ def test_relocate_hands_over_between_processes(cell_type, dtype, num_cells):
         assert comm.allreduce(num_moved, op=MPI.SUM) > 0
 
 
+@pytest.mark.parametrize("subset", [False, True])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_hands_over_and_falls_back_together(cell_type, dtype,
+                                                     subset):
+    # In the same call, half the particles move a cell, and are handed
+    # over between processes, and half are reflected across the mesh,
+    # further than a walk may go, and fall back to relocate_bbox. A
+    # process that does both sets its failed particles aside while it
+    # adds those handed over to it, which changes particle indices,
+    # before relocate_bbox takes them. With a subset, the particles left
+    # out are not moved, and stay where they are.
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    n = 16 if tdim == 2 else 8
+    mesh = create_mesh(cell_type, dtype, n)
+    comm = mesh.comm
+    gdim = mesh.geometry.dim
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
+    ptcls = pyleopart.Particles(comm, x, cells)
+    ids = np.asarray(ptcls.global_ids())
+    for i, fdtype in enumerate(FIELD_DTYPES):
+        ptcls.add_field(f"f{i}", [2], fdtype)
+        ptcls.field(f"f{i}").data()[:] = field_values(ids, fdtype)
+    ptcls.add_field("rank", [1], np.int32)
+    ptcls.field("rank").data()[:] = comm.rank
+    ptcls.add_field("cell", [1], np.int32)
+    ptcls.field("cell").data()[:, 0] = ptcls.particle_to_cell()
+    ids_before = np.sort(np.concatenate(comm.allgather(ids)))
+
+    idle = ids % 3 == 0 if subset else np.zeros(ids.shape, dtype=bool)
+    far = (ids % 2 == 0) & ~idle
+    near = (ids % 2 == 1) & ~idle
+    xp = ptcls.x().data()
+    xp[far] = reflect(xp[far], gdim, 1.0 / n)
+    xp[near] = step(1.0)(xp[near], gdim, 1.0 / n)
+    near_ids = ids[near]
+    if subset:
+        num_fallback = ptcls.relocate(
+            mesh._cpp_object, np.flatnonzero(~idle).astype(np.int32))
+    else:
+        num_fallback = ptcls.relocate(mesh._cpp_object)
+    assert comm.allreduce(num_fallback, op=MPI.SUM) > 0
+
+    ids = np.asarray(ptcls.global_ids())
+    ids_after = np.sort(np.concatenate(comm.allgather(ids)))
+    assert np.array_equal(ids_after, ids_before)
+    assert all_ranks(comm, all(
+        np.array_equal(ptcls.field(f"f{i}").data(), field_values(ids, fdtype))
+        for i, fdtype in enumerate(FIELD_DTYPES)))
+
+    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
+    xp = ptcls.x().data()
+    if gdim == 2:
+        xp = np.c_[xp, np.zeros(xp.shape[0], dtype=xp.dtype)]
+    dist2 = dolfinx.geometry.squared_distance(mesh, tdim, cells, xp)
+    assert all_ranks(comm, np.all(dist2 < 1e-12))
+
+    if subset:
+        idle = ids % 3 == 0
+        stayed = ptcls.field("rank").data()[idle, 0] == comm.rank
+        same_cell = cells[idle] == ptcls.field("cell").data()[idle, 0]
+        assert all_ranks(comm, np.all(stayed) and np.all(same_cell))
+
+    # Some process handed particles over and fell back in the same call.
+    # Particles moving a cell are not lost, so those leaving a process
+    # were handed over.
+    if comm.size > 1:
+        num_handed_over = np.setdiff1d(near_ids, ids).size
+        assert comm.allreduce(int(num_fallback > 0 and num_handed_over > 0),
+                              op=MPI.SUM) > 0
+
+
 def test_relocate_warns_once_on_mesh_without_ghost_cells(capfd):
     # Without ghost cells, particles changing process cannot be handed
     # over, so fall back to relocate_bbox. They are still relocated.
