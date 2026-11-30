@@ -3,7 +3,13 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-"""Move every particle, then relocate them all (relocate_bbox).
+"""Move every particle, then relocate them all.
+
+Methods:
+  walk: Particles.relocate, which walks from each particle's cell to the
+        cell containing it, and falls back to the global search for
+        particles whose walk fails, e.g. those changing rank.
+  bbox: Particles.relocate_bbox, the global bounding box search alone.
 
 Motions:
   small:   up to half a cell, as one Runge-Kutta stage typically moves
@@ -37,6 +43,7 @@ def reflect(x, gdim, h):
 
 
 MOTIONS = {"small": small_step, "reflect": reflect}
+METHODS = {"walk": "relocate", "bbox": "relocate_bbox"}
 
 
 class Relocate(common.Benchmark):
@@ -44,6 +51,7 @@ class Relocate(common.Benchmark):
 
     def add_arguments(self, parser):
         parser.add_argument("--motion", choices=MOTIONS, default="small")
+        parser.add_argument("--method", choices=METHODS, default="walk")
         parser.add_argument("--num-fields", type=int, default=2,
                             help="Scalar fields carried by each particle")
 
@@ -62,11 +70,12 @@ class Relocate(common.Benchmark):
 
     def run(self, mesh, args, state):
         ptcls = state["ptcls"]
-        ptcls.relocate_bbox(mesh._cpp_object)
+        getattr(ptcls, METHODS[args.method])(mesh._cpp_object)
 
     def config(self, args, state):
         return {"ppc": common.default_np_per_cell(args, DEFAULT_PPC),
-                "motion": args.motion, "num_fields": args.num_fields}
+                "motion": args.motion, "method": args.method,
+                "num_fields": args.num_fields}
 
 
 if __name__ == "__main__":

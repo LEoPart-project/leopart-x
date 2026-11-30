@@ -300,6 +300,43 @@ public:
   /// Relocate every particle, as relocate_bbox.
   void relocate_bbox(const dolfinx::mesh::Mesh<T>& mesh);
 
+  /// Relocate the provided process local particles after their
+  /// positions have changed, searching locally first: each particle
+  /// walks from its current cell to neighbouring cells, through the
+  /// facet it lies beyond, until a cell contains it (see
+  /// walk::CellWalker). Particles whose walk fails, for example because
+  /// they left the cells owned by this process, are relocated by
+  /// relocate_bbox, which sends them to another process or deletes
+  /// them if they are outside the mesh.
+  ///
+  /// The cost is proportional to the distance particles moved, so this
+  /// is the method to use when particles move a few cells at most, as
+  /// in a time step. A walk gives up after walk::max_walk_steps cells.
+  /// When particles move further, or their cells are not of \p mesh,
+  /// e.g. after the mesh was replaced, relocate_bbox() is faster.
+  ///
+  /// Both methods assign each particle to an owned cell that contains
+  /// it, but may choose differently for a particle on a facet shared by
+  /// two cells or two processes: the walk keeps the cell or process it
+  /// reaches first. They also accept points slightly outside a cell
+  /// differently: the walk within 1e-6 in the cell's reference
+  /// coordinates (walk::reference_tol), so relative to the cell's size,
+  /// and relocate_bbox within an absolute distance of 1e-6.
+  ///
+  /// Collective over the communicator of \p mesh, as relocate_bbox. On
+  /// first use on a mesh, creates its facets and the connectivities
+  /// between cells and facets, which is collective too.
+  ///
+  /// @return The number of this process's particles whose walk failed,
+  /// and which were relocated by relocate_bbox
+  /// @note Changes particle indices (see the class description).
+  std::int32_t relocate(
+    const dolfinx::mesh::Mesh<T>& mesh,
+    std::span<const std::int32_t> pidxs);
+
+  /// Relocate every particle, as relocate.
+  std::int32_t relocate(const dolfinx::mesh::Mesh<T>& mesh);
+
   /// Result of determine_point_ownership(). The dest_ members describe
   /// the points this process received and owns, one entry per point, in
   /// the same order.

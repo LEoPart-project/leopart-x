@@ -181,6 +181,11 @@ def reflect(x, gdim):
 
 MOTIONS = {"small_step": small_step, "reflect": reflect}
 
+# Relocation methods, which must give the same particles in cells that
+# contain them: relocate walks from each particle's cell, falling back to
+# relocate_bbox, a global bounding box search
+RELOCATIONS = ["relocate", "relocate_bbox"]
+
 
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
@@ -251,9 +256,10 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
         "Particle int8 field data lost or mixed up by relocation")
 
     # Each particle is assigned to a local cell that contains it, up to
-    # the tolerance of DOLFINx's compute_colliding_cells, which serial
-    # relocation uses. A particle near a facet can be assigned to the
-    # neighbouring cell it is up to 1e-6 outside.
+    # the tolerance of DOLFINx's compute_colliding_cells, which
+    # relocate_bbox uses. A particle near a facet can be assigned to the
+    # neighbouring cell it is up to 1e-6 outside. relocate's walk accepts
+    # 1e-6 in reference coordinates, which on these meshes is less.
     n_cells = num_local_cells(mesh)
     cells = particle_cells(ptcls, pidxs)
     in_range = np.all((cells >= 0) & (cells < n_cells))
@@ -278,11 +284,13 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
                         f"{stale} particles listed in cells beyond the mesh")
 
 
+@pytest.mark.parametrize("relocation", RELOCATIONS)
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
 @pytest.mark.parametrize("motion", MOTIONS.keys())
 @pytest.mark.parametrize("n_steps", [1, 3])
-def test_relocation_conserves_particles(cell_type, motion, n_steps, dtype):
+def test_relocation_conserves_particles(cell_type, motion, n_steps, dtype,
+                                        relocation):
     mesh = create_mesh(cell_type, dtype=dtype)
     gdim = mesh.geometry.dim
     move = MOTIONS[motion]
@@ -293,7 +301,7 @@ def test_relocation_conserves_particles(cell_type, motion, n_steps, dtype):
         pidxs = active_indices(ptcls)
         x = ptcls.x().data()
         x[pidxs] = move(x[pidxs], gdim)
-        ptcls.relocate_bbox(mesh._cpp_object, pidxs)
+        getattr(ptcls, relocation)(mesh._cpp_object, pidxs)
 
     def expected_x(x0):
         for _ in range(n_steps):
@@ -303,18 +311,21 @@ def test_relocation_conserves_particles(cell_type, motion, n_steps, dtype):
     check_tagged_particles(mesh, ptcls, n_global, expected_x)
 
 
+@pytest.mark.parametrize("relocation", RELOCATIONS)
 @pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
 @pytest.mark.parametrize("refinement", [0.5, 2.0])
-def test_relocation_onto_another_mesh(cell_type, refinement, dtype):
+def test_relocation_onto_another_mesh(cell_type, refinement, dtype,
+                                      relocation):
     # As when a mesh is adapted: the new mesh has a different number of
-    # cells and a different partition
+    # cells and a different partition. relocate walks from cells of the
+    # old mesh, which are unrelated to the new one.
     mesh = create_mesh(cell_type, dtype=dtype)
     ptcls, n_global = create_tagged_particles(mesh, np_per_cell=4)
 
     n_new = round(NUM_CELLS[mesh.topology.dim] * refinement)
     new_mesh = create_mesh(cell_type, n_new, dtype=dtype)
-    ptcls.relocate_bbox(new_mesh._cpp_object, active_indices(ptcls))
+    getattr(ptcls, relocation)(new_mesh._cpp_object, active_indices(ptcls))
 
     check_tagged_particles(new_mesh, ptcls, n_global, lambda x0: x0)
 

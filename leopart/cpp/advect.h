@@ -340,7 +340,7 @@ void rk(
 
 
 /// As rk(), relocating the particles in \p mesh with
-/// Particles::relocate_bbox()
+/// Particles::relocate()
 template <std::floating_point T, std::floating_point S>
 void rk(
   const dolfinx::mesh::Mesh<T>& mesh,
@@ -350,7 +350,7 @@ void rk(
   const S t, const S dt)
 {
   std::function<void(leopart::Particles<T>&)> relocation_callback
-    = [&mesh](leopart::Particles<T>& ptcls) { ptcls.relocate_bbox(mesh); };
+    = [&mesh](leopart::Particles<T>& ptcls) { ptcls.relocate(mesh); };
   rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
 };
 

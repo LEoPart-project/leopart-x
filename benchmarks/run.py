@@ -25,7 +25,9 @@ BENCHMARKS = ["generate", "interpolate", "project", "relocate", "rk"]
 
 # Extra arguments giving each variant of a benchmark
 VARIANTS = {
-    "relocate": [["--motion", "small"], ["--motion", "reflect"]],
+    "relocate": [[*motion, *method]
+                 for motion in (["--motion", "small"], ["--motion", "reflect"])
+                 for method in (["--method", "walk"], ["--method", "bbox"])],
 }
 
 
