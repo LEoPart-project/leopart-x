@@ -436,3 +436,73 @@ def test_relocate_rejects_other_communicator():
     # Every rank throws before any communication
     with pytest.raises(ValueError, match="communicator"):
         p.relocate_bbox(mesh._cpp_object)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_position_dtype_selects_class(dtype):
+    # Particles() returns the class for the dtype of the positions. Its
+    # fields default to that dtype.
+    x = np.arange(6, dtype=dtype).reshape((2, 3))
+    p = pyleopart.Particles(MPI.COMM_SELF, x, [0, 0])
+    name = np.dtype(dtype).name
+    assert type(p).__name__ == f"Particles_{name}"
+    assert p.x().data().dtype == dtype
+    assert np.array_equal(p.x().data(), x)
+    p.add_field("f", [1])
+    assert type(p.field("f")).__name__ == f"Field_{name}"
+
+    # By keyword, and with no particles
+    p = pyleopart.Particles(comm=MPI.COMM_SELF, x=np.zeros((0, 3), dtype),
+                            cells=[])
+    assert type(p).__name__ == f"Particles_{name}"
+
+
+def test_positions_of_other_dtypes_are_float64():
+    for x in (np.zeros((1, 3), dtype=np.int32),
+              np.zeros((1, 3), dtype=np.float16)):
+        p = pyleopart.Particles(MPI.COMM_SELF, x, [0])
+        assert type(p) is pyleopart.Particles_float64
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_relocate_rejects_mesh_of_other_dtype(dtype):
+    other = np.float64 if dtype == np.float32 else np.float32
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 2, 2, dtype=other)
+    p = pyleopart.Particles(mesh.comm, np.zeros((0, 2), dtype=dtype), [])
+    with pytest.raises(TypeError):
+        p.relocate_bbox(mesh._cpp_object)
+
+
+def test_transfer_rejects_field_of_other_dtype():
+    # The field must have the dtype of the function, which is that of the
+    # mesh and the positions
+    mesh = dolfinx.mesh.create_unit_square(
+        MPI.COMM_WORLD, 2, 2, dtype=np.float32)
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
+    p = pyleopart.Particles(mesh.comm, x, cells)
+    p.add_field("v", [1], np.float64)
+    V = dolfinx.fem.functionspace(mesh, ("DG", 0))
+    u = dolfinx.fem.Function(V, dtype=np.float32)
+    with pytest.raises(TypeError):
+        pyleopart.transfer_to_particles(p, p.field("v"), u._cpp_object)
+    with pytest.raises(TypeError):
+        pyleopart.transfer_to_function(u._cpp_object, p, p.field("v"))
+
+
+def test_float32_positions_kept_through_add_and_relocate():
+    mesh = dolfinx.mesh.create_unit_square(
+        MPI.COMM_WORLD, 4, 4, dtype=np.float32)
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
+    p = pyleopart.Particles(mesh.comm, x, cells)
+
+    # Positions are stored, sorted and sent between processes as float32,
+    # so they come back bit-identical
+    x_new = np.array([[1 / 3, 2 / 3]], dtype=np.float32)
+    p.add_particles(x_new, [0])
+    p.relocate_bbox(mesh._cpp_object)
+    # Every process added the particle, and it is found exactly once
+    # per process
+    x_all = np.concatenate(mesh.comm.allgather(p.x().data()))
+    assert x_all.dtype == np.float32
+    assert np.count_nonzero(np.all(x_all == x_new[0], axis=1)) \
+        == mesh.comm.size

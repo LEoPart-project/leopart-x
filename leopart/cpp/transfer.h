@@ -29,20 +29,24 @@ using leopart::utils::mdspan_t;
 ///    u_p = u(x_p), \quad p = 1,\ldots,n_p
 /// \f]
 ///
-/// @tparam T The function scalar type.
+/// @tparam T The function scalar type, and the field's value type
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
 /// @param particles Particles collection
 /// @param field Field data into which to store the interpolation
 /// @param f The finite element function to be interpolated
-/// @param tol Tolerance of the Newton solver used in non-affine pull-backs
+/// @param tol Tolerance of the Newton solver used in non-affine
+/// pull-backs (see utils::newton_tol())
 /// @param maxit Maximum Newton iterations used in non-affine pull-backs
-template <dolfinx::scalar T>
-void transfer_to_particles(const Particles<T>& particles, Field<T>& field,
-                           std::shared_ptr<const dolfinx::fem::Function<T>> f,
-                           const double tol = 1.0e-6, const int maxit = 15)
+template <std::floating_point T, std::floating_point U = T>
+void transfer_to_particles(
+  const Particles<U>& particles, Field<T>& field,
+  std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+  const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
 {
   std::span<const std::int32_t> p2c = particles.particle_to_cell();
 
-  const std::span<const T> x = particles.x().data();
+  const std::span<const U> x = particles.x().data();
   const std::array<std::size_t, 2> xshape
       = {particles.x().size(), particles.x().value_size()};
 
@@ -66,14 +70,14 @@ void transfer_to_particles(const Particles<T>& particles, Field<T>& field,
 /// function belongs.
 ///
 /// @tparam T The function scalar type
-/// @tparam U The function geometry type
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
 /// @param f The finite element function
 /// @param pax The particles collection
-/// @param field The field data to be transferred
-template <dolfinx::scalar T, std::floating_point U>
+template <std::floating_point T, std::floating_point U = T>
 std::vector<std::int32_t> find_deficient_cells(
-  std::shared_ptr<dolfinx::fem::Function<T>> f,
-  const Particles<T>& pax)
+  std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+  const Particles<U>& pax)
 {
   std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh
     = f->function_space()->mesh();
@@ -107,7 +111,7 @@ std::vector<std::int32_t> find_deficient_cells(
 ///
 /// @param V The function space to project onto
 /// @param field The particle field data to be projected
-template <dolfinx::scalar T, std::floating_point U>
+template <std::floating_point T, std::floating_point U>
 void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
                          const Field<T>& field)
 {
@@ -179,17 +183,24 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
 /// \f(u_p\f) is the \f(p\f)th particle's data, \f(x_p\f) is the \f(p\f)th
 /// particle's position.
 ///
+/// Each cell's system is assembled and solved in double precision,
+/// whatever T and U. The normal equations square the condition number
+/// of Q, which is large when a cell's particles are close to a
+/// degenerate layout, and in single precision that would lose most of
+/// the solution's digits.
 ///
-/// @tparam T The function scalar type
-/// @tparam U The function geometry type
+/// @tparam T The function scalar type, and the field's value type
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
 /// @param f The finite element function
 /// @param pax The particles collection
 /// @param field The field data to be transferred
-template <dolfinx::scalar T, std::floating_point U>
+template <std::floating_point T, std::floating_point U = T>
 void transfer_to_function_l2_callback(
-  std::shared_ptr<dolfinx::fem::Function<T>> f,
-  const Particles<T>& pax, const Field<T>& field,
-  std::function<const std::vector<T>(mdspan_t<T, 2>, mdspan_t<T, 2>)> solve_callback)
+  std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+  const Particles<U>& pax, const Field<T>& field,
+  std::function<std::vector<double>(mdspan_t<double, 2>, mdspan_t<double, 2>)>
+    solve_callback)
 {
   check_l2_projection<T, U>(*f->function_space(), field);
 
@@ -221,7 +232,7 @@ void transfer_to_function_l2_callback(
       = leopart::utils::evaluate_basis_functions<U>(
           *f->function_space(), pax.x().data(), pax.x().value_size(),
           pax.particle_to_cell());
-  const mdspan_t<const T, 3> basis_evals_md(basis_evals.data(), basis_shape);
+  const mdspan_t<const U, 3> basis_evals_md(basis_evals.data(), basis_shape);
 
   // Assemble and solve Q^T Q u = Q^T L in each cell, where
   // Q = \phi(x_p), Q^T = \psi(x_p), L = u_p,
@@ -241,22 +252,22 @@ void transfer_to_function_l2_callback(
     const std::size_t cell_np = indexed ? offsets[c + 1] - p0 : 0;
 
     // Assemble Q
-    std::vector<T> Q_T_data(cell_np * space_dimension);
-    mdspan_t<T, 2> Q_T(Q_T_data.data(), space_dimension, cell_np);
+    std::vector<double> Q_T_data(cell_np * space_dimension);
+    mdspan_t<double, 2> Q_T(Q_T_data.data(), space_dimension, cell_np);
 
-    std::vector<T> Q_data(cell_np * space_dimension);
-    mdspan_t<T, 2> Q(Q_data.data(), cell_np, space_dimension);
+    std::vector<double> Q_data(cell_np * space_dimension);
+    mdspan_t<double, 2> Q(Q_data.data(), cell_np, space_dimension);
     for (std::size_t cell_p = 0; cell_p < cell_np; ++cell_p)
     {
       const std::size_t p_idx = p0 + cell_p;
       for (std::size_t i = 0; i < space_dimension; ++i)
         Q(cell_p, i) = basis_evals_md(p_idx, i, 0); // Scalar basis, checked above
     }
-    leopart::math::transpose<T>(Q, Q_T);
+    leopart::math::transpose<double>(Q, Q_T);
 
     // Assemble L. Each column corresponds to a block's DoFs
-    std::vector<T> L_data(cell_np * block_size);
-    mdspan_t<T, 2> L(L_data.data(), cell_np, block_size);
+    std::vector<double> L_data(cell_np * block_size);
+    mdspan_t<double, 2> L(L_data.data(), cell_np, block_size);
     for (std::size_t cell_p = 0; cell_p < cell_np; ++cell_p)
     {
       const std::size_t p_idx = p0 + cell_p;
@@ -265,21 +276,22 @@ void transfer_to_function_l2_callback(
     }
 
     // Solve element local l2 minimisation. Solve for each column in L.
-    std::vector<T> QT_Q_data(Q_T.extent(0) * Q.extent(1));
-    mdspan_t<T, 2> QT_Q(QT_Q_data.data(), Q_T.extent(0), Q.extent(1));
-    leopart::math::matmult<T>(Q_T, Q, QT_Q);
+    std::vector<double> QT_Q_data(Q_T.extent(0) * Q.extent(1));
+    mdspan_t<double, 2> QT_Q(QT_Q_data.data(), Q_T.extent(0), Q.extent(1));
+    leopart::math::matmult<double>(Q_T, Q, QT_Q);
 
-    std::vector<T> QT_L_data(Q_T.extent(0) * L.extent(1));
-    mdspan_t<T, 2> QT_L(QT_L_data.data(), Q_T.extent(0), L.extent(1));
-    leopart::math::matmult<T>(Q_T, L, QT_L);
+    std::vector<double> QT_L_data(Q_T.extent(0) * L.extent(1));
+    mdspan_t<double, 2> QT_L(QT_L_data.data(), Q_T.extent(0), L.extent(1));
+    leopart::math::matmult<double>(Q_T, L, QT_L);
 
-    const std::vector<T> soln = solve_callback(QT_Q, QT_L);
+    const std::vector<double> soln = solve_callback(QT_Q, QT_L);
 
     // Populate FE function DoFs
     const auto& dofs = dm->cell_dofs(c);
     for (std::size_t i = 0; i < dofs.size(); ++i)
       for (int k = 0; k < block_size; ++k)
-        expansion_coefficients[dofs[i]*block_size + k] = soln[i*block_size + k];
+        expansion_coefficients[dofs[i]*block_size + k]
+          = static_cast<T>(soln[i*block_size + k]);
   }
 }
 
@@ -296,21 +308,22 @@ void transfer_to_function_l2_callback(
 /// and \f(V\f) is the function space to which the provided finite element
 /// function belongs.
 ///
-/// @tparam T The function scalar type
-/// @tparam U The function geometry type
+/// @tparam T The function scalar type, and the field's value type
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
 /// @param f The finite element function
 /// @param pax The particles collection
 /// @param field The field data to be transferred
-template <dolfinx::scalar T, std::floating_point U>
-void transfer_to_function(std::shared_ptr<dolfinx::fem::Function<T>> f,
-                          const Particles<T>& pax, const Field<T>& field)
+template <std::floating_point T, std::floating_point U = T>
+void transfer_to_function(
+  std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+  const Particles<U>& pax, const Field<T>& field)
 {
   // Simply solve the particle mass matrix / rhs system
-  std::function<const std::vector<T>(mdspan_t<T, 2>, mdspan_t<T, 2>)>
-   solve_function = [](mdspan_t<T, 2> QT_Q, mdspan_t<T, 2> QT_L)
+  std::function<std::vector<double>(mdspan_t<double, 2>, mdspan_t<double, 2>)>
+   solve_function = [](mdspan_t<double, 2> QT_Q, mdspan_t<double, 2> QT_L)
   {
-    const std::vector<T> soln = basix::math::solve<T>(QT_Q, QT_L);
-    return soln;
+    return basix::math::solve<double>(QT_Q, QT_L);
   };
   transfer_to_function_l2_callback<T, U>(f, pax, field, solve_function);
 }
@@ -321,17 +334,18 @@ void transfer_to_function(std::shared_ptr<dolfinx::fem::Function<T>> f,
 /// @note Currently only data and functions with value shape = 1
 /// are supported.
 ///
-/// @tparam T The function scalar type
-/// @tparam U The function geometry type
+/// @tparam T The function scalar type, and the field's value type
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
 /// @param f The finite element function
 /// @param pax The particles collection
 /// @param field The field data to be transferred
 /// @param l Constraint lower bound
 /// @param u Constraint upper bound
-template <dolfinx::scalar T, std::floating_point U>
+template <std::floating_point T, std::floating_point U = T>
 void transfer_to_function_constrained(
-    std::shared_ptr<dolfinx::fem::Function<T>> f, const Particles<T>& pax,
-    const Field<T>& field, const T l, const T u)
+    std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+    const Particles<U>& pax, const Field<T>& field, const T l, const T u)
 {
   assert(f->function_space()->element());
   std::shared_ptr<const dolfinx::fem::FiniteElement<U>> element
@@ -352,12 +366,12 @@ void transfer_to_function_constrained(
   // QuadProg specifics for constraints
   // CE^T x + ce0 =  0
   // CI^T x + ci0 >= 0
-  std::vector<T> CE_data(space_dimension, 0.0),
+  std::vector<double> CE_data(space_dimension, 0.0),
       CI_data(space_dimension * space_dimension * value_size * 2, 0.0);
-  quadprogpp::mdMatrix<T> CE(CE_data.data(), space_dimension, 0);
-  quadprogpp::mdMatrix<T> CI(CI_data.data(), space_dimension,
-                             space_dimension * value_size * 2);
-  std::vector<T> ce0(0, 0.0), ci0(space_dimension * value_size * 2, 0.0);
+  quadprogpp::mdMatrix<const double> CE(CE_data.data(), space_dimension, 0);
+  quadprogpp::mdMatrix<double> CI(CI_data.data(), space_dimension,
+                                  space_dimension * value_size * 2);
+  std::vector<double> ce0(0, 0.0), ci0(space_dimension * value_size * 2, 0.0);
 
   for (int i = 0; i < space_dimension; i++)
   {
@@ -368,14 +382,14 @@ void transfer_to_function_constrained(
   }
 
   // Solve the  mass matrix / rhs optimisation problem with quadprog
-  std::function<std::vector<T>(mdspan_t<T, 2>, mdspan_t<T, 2>)>
+  std::function<std::vector<double>(mdspan_t<double, 2>, mdspan_t<double, 2>)>
     solve_function = [&CE, &ce0, &CI, &ci0](
-      mdspan_t<T, 2> QT_Q, mdspan_t<T, 2> QT_L)
+      mdspan_t<double, 2> QT_Q, mdspan_t<double, 2> QT_L)
   {
-    std::span<T> g0(QT_L.data_handle(), QT_L.extent(0));
+    std::span<double> g0(QT_L.data_handle(), QT_L.extent(0));
     for (auto& v : g0)
       v *= -1.0;
-    std::vector<T> x(QT_Q.extent(1), 0.0);
+    std::vector<double> x(QT_Q.extent(1), 0.0);
     quadprogpp::solve_quadprog(QT_Q, g0, CE, ce0, CI, ci0, x);
     return x;
   };

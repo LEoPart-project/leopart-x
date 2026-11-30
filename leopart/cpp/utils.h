@@ -5,8 +5,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <dolfinx.h>
 #include <iostream>
+#include <limits>
 #include "Particles.h"
 
 
@@ -60,6 +62,18 @@ void print_iterable(
 }
 
 
+/// Default tolerance of the Newton solver in non-affine pull-backs to
+/// reference coordinates, which stops when a Newton step is shorter than
+/// it. A step much shorter than 1000 * epsilon is lost in rounding, so
+/// in single precision the solver could fail to converge at 1e-6.
+/// Newton converges quadratically, so the error after a step of length
+/// 1000 * epsilon is far smaller than the step.
+template <std::floating_point U>
+constexpr double newton_tol()
+{
+  return std::max(1.0e-6, 1000.0 * std::numeric_limits<U>::epsilon());
+}
+
 /// Adapted from dolfinx_mpc::utils::evaluate_basis_functions
 /// originally authored by Jorgen S. Dokken
 ///
@@ -73,7 +87,7 @@ void print_iterable(
 /// of the cell that contains the point x(i). Negative cell indices
 /// can be passed, and the corresponding point will be ignored.
 /// @param[in] tol Tolerance of the Newton solver used in non-affine
-/// pull-backs
+/// pull-backs (see newton_tol())
 /// @param[in] maxit Maximum Newton iterations used in non-affine pull-backs
 /// @returns basis values (not unrolled for block size) for each point. shape
 /// (num_points, number_of_dofs, value_size). Flattened row major
@@ -83,7 +97,7 @@ evaluate_basis_functions(const dolfinx::fem::FunctionSpace<U>& V,
                          std::span<const U> x,
                          const std::size_t xdim,
                          std::span<const std::int32_t> cells,
-                         const double tol = 1.0e-6,
+                         const double tol = newton_tol<U>(),
                          const int maxit = 15)
 {
   // Get mesh

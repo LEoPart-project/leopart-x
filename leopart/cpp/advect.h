@@ -87,10 +87,12 @@ public:
   constexpr std::string field_name_xn() const { return "xn"; }
 
   /// @brief Ensure the particles object has Fields necessary
-  /// to store RK integration data.
+  /// to store RK integration data. The fields have the value type of
+  /// the particles' positions, U.
   ///
   /// @param particles Particles data to be used in RK integration
-  void check_and_create_fields(Particles<T>& particles) const
+  template <std::floating_point U>
+  void check_and_create_fields(Particles<U>& particles) const
   {
     const std::size_t gdim = particles.x().value_size();
 
@@ -248,21 +250,34 @@ Tableau<T> ralston()
 } // end namespace tableaus
 
 
-// Explicit Runge-Kutta method
-template <std::floating_point T>
+/// Explicit Runge-Kutta step of the particles' positions
+///
+/// @tparam T Value type of the positions, of the velocity and of the
+/// mesh geometry
+/// @tparam S Value type of the tableau's coefficients and of time. The
+/// position increments are formed in S, then rounded to T.
+/// @param ptcls The particles, whose fields include those of
+/// Tableau::check_and_create_fields()
+/// @param tableau The Runge-Kutta method
+/// @param velocity_callback The velocity at a given time
+/// @param relocation_callback Relocates the particles after their
+/// positions change
+/// @param t Time at the start of the step
+/// @param dt Time step
+template <std::floating_point T, std::floating_point S>
 void rk(
   leopart::Particles<T>& ptcls,
-  const Tableau<T>& tableau,
-  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(T)> velocity_callback,
+  const Tableau<S>& tableau,
+  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
   std::function<void(leopart::Particles<T>&)> relocation_callback,
-  const T t, const T dt)
+  const S t, const S dt)
 {
   dolfinx::common::Timer timer("leopart::advect::rk");
 
   const std::size_t num_steps = tableau.order;
-  mdspan_t<const T, 2> a = tableau.a_md();
-  const std::vector<T>& b = tableau.b;
-  const std::vector<T>& c = tableau.c;
+  mdspan_t<const S, 2> a = tableau.a_md();
+  const std::vector<S>& b = tableau.b;
+  const std::vector<S>& c = tableau.c;
 
   // Fields created by Tableau::check_and_create_fields. Their handles
   // stay valid through relocation.
@@ -286,9 +301,9 @@ void rk(
       for (std::size_t i = 0; i < s; ++i)
       {
         std::span<const T> ks_data = ptcls.field(k_fields[i]).data();
-        const T a_si = a(s, i);
+        const T a_si_dt = static_cast<T>(a(s, i) * dt);
         for (std::size_t j = 0; j < ks_data.size(); ++j)
-          suffix[j] += a_si * ks_data[j] * dt;
+          suffix[j] += a_si_dt * ks_data[j];
       }
       
       // x_n + a_{si} * k_i * h
@@ -301,7 +316,7 @@ void rk(
 
     std::shared_ptr<dolfinx::fem::Function<T>> uh_t = velocity_callback(t + c[s] * dt);
     leopart::Field<T>& substep_field = ptcls.field(k_fields[s]);
-    leopart::transfer::transfer_to_particles<T>(ptcls, substep_field, uh_t);
+    leopart::transfer::transfer_to_particles<T, T>(ptcls, substep_field, uh_t);
   }
 
   // Compute \sum^s_{i=1} b_i k_i
@@ -310,32 +325,33 @@ void rk(
   for (std::size_t s = 0; s < num_steps; ++s)
   {
     std::span<const T> ks_data = ptcls.field(k_fields[s]).data();
-    const T b_s = b[s];
+    const T b_s = static_cast<T>(b[s]);
     for (std::size_t i = 0; i < suffix.size(); ++i)
       suffix[i] += b_s * ks_data[i];
   }
 
   // Compute \vec{x} = \vec{x}_0 + \Delta t \sum^s_{i=1} b_i k_i
   std::span<T> xp = ptcls.x().data();
+  const T dt_T = static_cast<T>(dt);
   for (std::size_t i = 0; i < suffix.size(); ++i)
-    xp[i] = xn[i] + dt * suffix[i];
+    xp[i] = xn[i] + dt_T * suffix[i];
   relocation_callback(ptcls);
 };
 
 
-template <std::floating_point T>
+/// As rk(), relocating the particles in \p mesh with
+/// Particles::relocate_bbox()
+template <std::floating_point T, std::floating_point S>
 void rk(
   const dolfinx::mesh::Mesh<T>& mesh,
   leopart::Particles<T>& ptcls,
-  const Tableau<T>& tableau,
-  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(T)> velocity_callback,
-  const T t, const T dt)
+  const Tableau<S>& tableau,
+  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
+  const S t, const S dt)
 {
-  auto relocation_callback = [&mesh](leopart::Particles<T>& ptcls)
-  {
-    ptcls.relocate_bbox(mesh);
-  };
-  rk<T>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
+  std::function<void(leopart::Particles<T>&)> relocation_callback
+    = [&mesh](leopart::Particles<T>& ptcls) { ptcls.relocate_bbox(mesh); };
+  rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
 };
 
 } // namespace advect

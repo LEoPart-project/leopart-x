@@ -33,24 +33,28 @@ CELL_TYPES = [
     dolfinx.mesh.CellType.hexahedron,
 ]
 
+# Geometry dtypes of the mesh, and so of the particles' positions
+DTYPES = [np.float32, np.float64]
+
 # Number of cells in each direction, chosen per topological dimension so
 # that each test runs in a few seconds and still spans several ranks
 NUM_CELLS = {2: 8, 3: 4}
 
-# Squared distance within which dolfinx::geometry::compute_colliding_cells
-# treats a point as inside a cell
+# Squared distance within which a point is treated as inside a cell by
+# dolfinx::geometry::compute_colliding_cells, and by relocation, serial
+# or parallel
 DOLFINX_COLLISION_TOL2 = 1e-12
 
 
-def create_mesh(cell_type, n=None):
+def create_mesh(cell_type, n=None, dtype=np.float64):
     tdim = dolfinx.mesh.cell_dim(cell_type)
     if n is None:
         n = NUM_CELLS[tdim]
     if tdim == 2:
         return dolfinx.mesh.create_unit_square(
-            MPI.COMM_WORLD, n, n, cell_type=cell_type)
+            MPI.COMM_WORLD, n, n, cell_type=cell_type, dtype=dtype)
     return dolfinx.mesh.create_unit_cube(
-        MPI.COMM_WORLD, n, n, n, cell_type=cell_type)
+        MPI.COMM_WORLD, n, n, n, cell_type=cell_type, dtype=dtype)
 
 
 def assert_on_all_ranks(comm, local_ok, msg):
@@ -69,7 +73,7 @@ def num_local_cells(mesh):
 def pad_to_3d(x):
     if x.shape[1] == 3:
         return x
-    return np.c_[x, np.zeros((x.shape[0], 3 - x.shape[1]))]
+    return np.c_[x, np.zeros((x.shape[0], 3 - x.shape[1]), dtype=x.dtype)]
 
 
 def active_indices(ptcls):
@@ -136,10 +140,11 @@ def create_tagged_particles(mesh, np_per_cell):
     gid = np.arange(offset, offset + n_local, dtype=np.int64)
 
     # Fields of every value type and of several value sizes, so that
-    # data sent to the wrong field cannot go unnoticed
+    # data sent to the wrong field cannot go unnoticed. x0 takes the
+    # positions' dtype, the default.
     ptcls.add_field("gid", [1], np.int64)
     ptcls.add_field("x0", [3])
-    ptcls.add_field("w", [2])
+    ptcls.add_field("w", [2], np.float64)
     ptcls.add_field("w32", [3], np.float32)
     ptcls.add_field("iw", [4], np.int32)
     ptcls.add_field("i8", [5], np.int8)
@@ -177,9 +182,10 @@ def reflect(x, gdim):
 MOTIONS = {"small_step": small_step, "reflect": reflect}
 
 
+@pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
-def test_generated_particles_lie_in_their_cells(cell_type):
-    mesh = create_mesh(cell_type)
+def test_generated_particles_lie_in_their_cells(cell_type, dtype):
+    mesh = create_mesh(cell_type, dtype=dtype)
     np_per_cell = 3
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
     cells = np.asarray(cells, dtype=np.int32)
@@ -197,7 +203,9 @@ def test_generated_particles_lie_in_their_cells(cell_type):
     h = 1.0 / NUM_CELLS[mesh.topology.dim]
     dist2 = dolfinx.geometry.squared_distance(
         mesh, mesh.topology.dim, cells, pad_to_3d(x))
-    assert_on_all_ranks(comm, np.all(dist2 < (1e-10 * h) ** 2),
+    # In float32, a point near a facet may be rounded to just outside it
+    rel_tol = {np.float32: 1e-6, np.float64: 1e-10}[dtype]
+    assert_on_all_ranks(comm, np.all(dist2 < (rel_tol * h) ** 2),
                         "Generated particle outside its cell")
 
 
@@ -270,11 +278,12 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
                         f"{stale} particles listed in cells beyond the mesh")
 
 
+@pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
 @pytest.mark.parametrize("motion", MOTIONS.keys())
 @pytest.mark.parametrize("n_steps", [1, 3])
-def test_relocation_conserves_particles(cell_type, motion, n_steps):
-    mesh = create_mesh(cell_type)
+def test_relocation_conserves_particles(cell_type, motion, n_steps, dtype):
+    mesh = create_mesh(cell_type, dtype=dtype)
     gdim = mesh.geometry.dim
     move = MOTIONS[motion]
 
@@ -294,26 +303,28 @@ def test_relocation_conserves_particles(cell_type, motion, n_steps):
     check_tagged_particles(mesh, ptcls, n_global, expected_x)
 
 
+@pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
 @pytest.mark.parametrize("refinement", [0.5, 2.0])
-def test_relocation_onto_another_mesh(cell_type, refinement):
+def test_relocation_onto_another_mesh(cell_type, refinement, dtype):
     # As when a mesh is adapted: the new mesh has a different number of
     # cells and a different partition
-    mesh = create_mesh(cell_type)
+    mesh = create_mesh(cell_type, dtype=dtype)
     ptcls, n_global = create_tagged_particles(mesh, np_per_cell=4)
 
     n_new = round(NUM_CELLS[mesh.topology.dim] * refinement)
-    new_mesh = create_mesh(cell_type, n_new)
+    new_mesh = create_mesh(cell_type, n_new, dtype=dtype)
     ptcls.relocate_bbox(new_mesh._cpp_object, active_indices(ptcls))
 
     check_tagged_particles(new_mesh, ptcls, n_global, lambda x0: x0)
 
 
+@pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
-def test_new_particles_start_with_zero_data(cell_type):
+def test_new_particles_start_with_zero_data(cell_type, dtype):
     # Particles added to refill a cell must not inherit the data of the
     # deleted particles whose storage they may take over
-    mesh = create_mesh(cell_type)
+    mesh = create_mesh(cell_type, dtype=dtype)
     comm = mesh.comm
     np_per_cell = 4
     ptcls, n_global = create_tagged_particles(mesh, np_per_cell)
@@ -366,18 +377,19 @@ def polynomial(x, gdim, k, n_components):
     return values
 
 
+@pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
 @pytest.mark.parametrize("k", [0, 1, 2])
 @pytest.mark.parametrize("shape", [(1,), (2,)])
-def test_projection_reproduces_polynomials(cell_type, k, shape):
-    mesh = create_mesh(cell_type)
+def test_projection_reproduces_polynomials(cell_type, k, shape, dtype):
+    mesh = create_mesh(cell_type, dtype=dtype)
     gdim = mesh.geometry.dim
     Q = dolfinx.fem.functionspace(mesh, ("DG", k, shape))
 
     def f(x):
         return polynomial(x, gdim, k, shape[0])
 
-    u_exact = dolfinx.fem.Function(Q)
+    u_exact = dolfinx.fem.Function(Q, dtype=dtype)
     u_exact.interpolate(f)
 
     # Twice as many particles as DoFs per cell, so that the local least
@@ -388,22 +400,26 @@ def test_projection_reproduces_polynomials(cell_type, k, shape):
     ptcls.add_field("v", list(shape))
     ptcls.field("v").data()[:] = f(ptcls.x().data().T).T
 
-    u = dolfinx.fem.Function(Q)
+    u = dolfinx.fem.Function(Q, dtype=dtype)
     pyleopart.transfer_to_function(u._cpp_object, ptcls, ptcls.field("v"))
     u.x.scatter_forward()
 
+    # In float32 the positions, the data and the result are rounded to
+    # about 1e-7
     scale = max(1.0, np.max(np.abs(u_exact.x.array)))
+    rel_tol = {np.float32: 1e-5, np.float64: 1e-10}[dtype]
     assert_on_all_ranks(
         mesh.comm,
         np.allclose(u.x.array, u_exact.x.array, rtol=0.0,
-                    atol=1e-10 * scale),
+                    atol=rel_tol * scale),
         f"Projection does not reproduce a degree {k} polynomial")
 
 
+@pytest.mark.parametrize("dtype", DTYPES)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
 @pytest.mark.parametrize("k", [1, 2])
-def test_transfer_independent_of_particle_order(cell_type, k):
-    mesh = create_mesh(cell_type)
+def test_transfer_independent_of_particle_order(cell_type, k, dtype):
+    mesh = create_mesh(cell_type, dtype=dtype)
     Q = dolfinx.fem.functionspace(mesh, ("DG", k))
 
     np_per_cell = 2 * Q.dofmap.dof_layout.num_dofs
@@ -427,7 +443,7 @@ def test_transfer_independent_of_particle_order(cell_type, k):
     for name, ptcls in (("a", ptcls_a), ("b", ptcls_b)):
         ptcls.add_field("v", [1])
         ptcls.field("v").data()[:, 0] = g(ptcls.x().data().T)
-        u[name] = dolfinx.fem.Function(Q)
+        u[name] = dolfinx.fem.Function(Q, dtype=dtype)
         pyleopart.transfer_to_function(
             u[name]._cpp_object, ptcls, ptcls.field("v"))
     assert_on_all_ranks(

@@ -40,6 +40,9 @@ def parse_args():
                         help="small, medium or large (default: small in "
                              "CI, else medium)")
     parser.add_argument("--degree", type=int, default=1)
+    parser.add_argument("--dtypes", nargs="+", choices=["float32", "float64"],
+                        default=["float64"],
+                        help="Geometry dtypes of the mesh and particles")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--timeout", type=float, default=1800.0,
                         help="Seconds allowed for each benchmark run")
@@ -52,13 +55,16 @@ def benchmark_runs(args):
     for name in args.benchmarks:
         for variant in VARIANTS.get(name, [[]]):
             for cell_type in args.cell_types:
-                for num_ranks in args.num_ranks:
-                    bench_args = ["--cell-type", cell_type,
-                                  "--degree", str(args.degree),
-                                  "--repeats", str(args.repeats), *variant]
-                    if args.size is not None:
-                        bench_args += ["--size", args.size]
-                    yield name, num_ranks, bench_args
+                for dtype in args.dtypes:
+                    for num_ranks in args.num_ranks:
+                        bench_args = ["--cell-type", cell_type,
+                                      "--degree", str(args.degree),
+                                      "--dtype", dtype,
+                                      "--repeats", str(args.repeats),
+                                      *variant]
+                        if args.size is not None:
+                            bench_args += ["--size", args.size]
+                        yield name, num_ranks, bench_args
 
 
 def run_one(name, num_ranks, bench_args, timeout, output):

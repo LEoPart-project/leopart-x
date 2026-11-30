@@ -23,7 +23,7 @@ def create_mesh(cell_type, dtype, n):
                              cell_type=cell_type, dtype=dtype)
 
 
-@pytest.mark.parametrize("dtype", [np.float64])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
                                        dolfinx.mesh.CellType.tetrahedron,
                                        dolfinx.mesh.CellType.quadrilateral,

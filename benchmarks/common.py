@@ -179,7 +179,7 @@ def velocity_function(mesh, degree):
     """The cellular flow interpolated into a vector CG space."""
     gdim = mesh.geometry.dim
     V = dolfinx.fem.functionspace(mesh, ("CG", degree, (gdim,)))
-    u = dolfinx.fem.Function(V)
+    u = dolfinx.fem.Function(V, dtype=mesh.geometry.x.dtype)
     u.interpolate(lambda x: cellular_flow(x, gdim))
     u.x.scatter_forward()
     return u
@@ -210,6 +210,10 @@ def parse_args(bench, argv):
                         help="Particles per cell")
     parser.add_argument("--degree", type=int, default=1,
                         help="Polynomial degree of the function space")
+    parser.add_argument(
+        "--dtype", choices=["float32", "float64"], default="float64",
+        help="Geometry dtype of the mesh, and so of the particles' "
+             "positions and of the functions")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--output", type=pathlib.Path, default=None,
                         help="JSON file to write (default: stdout)")
@@ -217,12 +221,12 @@ def parse_args(bench, argv):
     return parser.parse_args(argv)
 
 
-def create_mesh(comm, cell_type, n):
+def create_mesh(comm, cell_type, n, dtype):
     if dolfinx.mesh.cell_dim(cell_type) == 2:
         return dolfinx.mesh.create_unit_square(
-            comm, n, n, cell_type=cell_type)
+            comm, n, n, cell_type=cell_type, dtype=dtype)
     return dolfinx.mesh.create_unit_cube(
-        comm, n, n, n, cell_type=cell_type)
+        comm, n, n, n, cell_type=cell_type, dtype=dtype)
 
 
 def git_commit():
@@ -279,7 +283,7 @@ def main(bench, argv=None):
     tdim = dolfinx.mesh.cell_dim(cell_type)
     n = args.n if args.n is not None else SIZES[args.size][tdim]
 
-    mesh = create_mesh(comm, cell_type, n)
+    mesh = create_mesh(comm, cell_type, n, np.dtype(args.dtype))
     num_cells = mesh.topology.index_map(tdim).size_global
     state = {"n": n}
     bench.setup(mesh, args, state)
@@ -311,6 +315,7 @@ def main(bench, argv=None):
             "num_cells": num_cells,
             "num_ranks": comm.size,
             "degree": args.degree,
+            "dtype": args.dtype,
             **bench.config(args, state),
         },
         "num_particles": n_particles,

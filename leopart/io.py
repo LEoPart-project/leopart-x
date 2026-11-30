@@ -130,7 +130,10 @@ class XDMFParticlesFile:
             it1.text = self.filename.stem + f".h5:/Step0/{data_name}_{t_str}"
 
     def write_particles(
-            self, particles: leopart.cpp.Particles, t: float,
+            self,
+            particles: leopart.cpp.Particles_float32
+            | leopart.cpp.Particles_float64,
+            t: float,
             field_names: typing.Sequence[str] | None = None):
         """
         Write the particle data to file along with the provided fields' data.

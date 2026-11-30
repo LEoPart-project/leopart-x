@@ -39,9 +39,6 @@ namespace nb = nanobind;
 using leopart::Field;
 using leopart::Particles;
 
-using dtype = double;      // Particle dtype
-using dtype_geom = double; // Geometry dtype
-
 namespace
 {
 /// Create a numpy array which takes ownership of the data of a
@@ -120,37 +117,35 @@ std::string value_type_names(std::string_view prefix = "")
   }
   return list;
 }
-} // namespace
 
-NB_MODULE(cpp, m)
+/// Bind Particles<T> as the Python class Particles_<NumPy name of T>,
+/// and the functions taking particles, meshes or function spaces of
+/// geometry type T
+template <std::floating_point T>
+void declare_particles(nb::module_& m)
 {
-  m.doc() = "LEoPart-x C++ interface";
+  using Tableau = leopart::advect::Tableau<double>;
+  const std::string type_name(leopart::value_type_name<T>());
+  const std::string pyname = "Particles_" + type_name;
 
-  // Field classes, one per value type
-  leopart::for_each_value_type([&m]<class U>() { declare_field<U>(m); });
-
-  // Docstrings naming the value types, which must outlive the module
+  // Docstrings, which must outlive the module
+  static const std::string class_doc
+    = "Particles with " + type_name + " positions, located in meshes of "
+      "geometry dtype " + type_name + ". Create them with Particles(), "
+      "which chooses the class from the dtype of the positions.";
   static const std::string add_field_doc
     = "Add a field with the given name, value shape and dtype ("
-      + value_type_names() + "; default float64). Its values are zero.";
+      + value_type_names() + "; default " + type_name
+      + ", the dtype of the positions). Its values are zero.";
   static const std::string field_doc
     = "The field with the given name, a " + value_type_names("Field_")
       + ". Stays valid when fields are added, but views of its data do "
         "not survive adding, deleting or relocating particles.";
 
-  // Class Particles
-  nb::class_<Particles<dtype>>(m, "Particles")
+  nb::class_<Particles<T>>(m, pyname.c_str(), class_doc.c_str())
       .def("__init__",
-           [](Particles<dtype>* self, dolfinx_wrappers::MPICommWrapper comm,
-              const std::vector<dtype>& x,
-              const std::vector<std::int32_t>& cells, std::size_t gdim)
-           {
-             new (self) Particles<dtype>(comm.get(), x, cells, gdim);
-           },
-           nb::arg("comm"), nb::arg("x"), nb::arg("cells"), nb::arg("gdim"))
-      .def("__init__",
-           [](Particles<dtype>* self, dolfinx_wrappers::MPICommWrapper comm,
-              nb::ndarray<const dtype, nb::c_contig> px,
+           [](Particles<T>* self, dolfinx_wrappers::MPICommWrapper comm,
+              nb::ndarray<const T, nb::c_contig> px,
               const std::vector<std::int32_t>& p_cells)
            {
              // Number of components stored per particle position
@@ -162,7 +157,7 @@ NB_MODULE(cpp, m)
                  throw std::invalid_argument(
                    "Number of particles and particle cells should be "
                    "equivalent");
-               new (self) Particles<dtype>(comm.get(), {}, {}, xdim);
+               new (self) Particles<T>(comm.get(), {}, {}, xdim);
                return;
              }
 
@@ -177,22 +172,22 @@ NB_MODULE(cpp, m)
                throw std::invalid_argument(
                  "Particle position value size expected to be 2 or 3");
 
-             std::vector<dtype> p_data(px.data(), px.data() + px.size());
-             new (self) Particles<dtype>(comm.get(), p_data, p_cells, xdim);
+             std::vector<T> p_data(px.data(), px.data() + px.size());
+             new (self) Particles<T>(comm.get(), p_data, p_cells, xdim);
            },
            nb::arg("comm"), nb::arg("x"), nb::arg("cells"),
            "Particles at positions x, shape (num_particles, 2 or 3), in "
            "the given cells. Collective over comm, over which the "
            "particles' global IDs are unique.")
       .def_prop_ro("comm",
-                   [](const Particles<dtype>& self)
+                   [](const Particles<T>& self)
                    { return dolfinx_wrappers::MPICommWrapper(self.comm()); },
                    nb::keep_alive<0, 1>(),
                    "The communicator over which global IDs are unique")
-      .def("x", nb::overload_cast<>(&Particles<dtype>::x),
+      .def("x", nb::overload_cast<>(&Particles<T>::x),
            nb::rv_policy::reference_internal)
       .def("add_field",
-           [](Particles<dtype>& self, std::string name,
+           [](Particles<T>& self, std::string name,
               const std::vector<std::size_t>& shape, nb::handle dtype_like)
            {
              if (dtype_like.is_none())
@@ -222,8 +217,8 @@ NB_MODULE(cpp, m)
            nb::arg("name"), nb::arg("shape"),
            nb::arg("dtype").none() = nb::none(), add_field_doc.c_str())
       .def("add_particles",
-          [](Particles<dtype>& self,
-             nb::ndarray<const dtype, nb::ndim<2>, nb::c_contig> px,
+          [](Particles<T>& self,
+             nb::ndarray<const T, nb::ndim<2>, nb::c_contig> px,
              const std::vector<std::int32_t>& cells,
              std::optional<nb::dict> values)
           {
@@ -236,7 +231,7 @@ NB_MODULE(cpp, m)
             // Convert each field's values to a C-contiguous array of the
             // field's dtype. The arrays own or reference the data, and
             // live until add_particles returns.
-            using InitialValues = Particles<dtype>::InitialValues;
+            using InitialValues = Particles<T>::InitialValues;
             std::vector<InitialValues> initial;
             std::vector<nb::object> keep_alive;
             if (values)
@@ -272,7 +267,7 @@ NB_MODULE(cpp, m)
             }
 
             std::vector<std::int32_t> pidxs = self.add_particles(
-              std::span<const dtype>(px.data(), px.size()), cells, initial);
+              std::span<const T>(px.data(), px.size()), cells, initial);
             const std::size_t n = pidxs.size();
             return as_nbarray(std::move(pidxs), {n});
           },
@@ -285,7 +280,7 @@ NB_MODULE(cpp, m)
           "particles. Collective: every process calls it, possibly with "
           "no particles.")
       .def("delete_particles",
-           [](Particles<dtype>& self, const std::vector<std::int32_t>& pidxs)
+           [](Particles<T>& self, const std::vector<std::int32_t>& pidxs)
            {
              self.delete_particles(pidxs);
            },
@@ -293,7 +288,7 @@ NB_MODULE(cpp, m)
            "Delete particles. Changes the indices of the remaining "
            "particles.")
       .def("field",
-           [](nb::pointer_and_handle<Particles<dtype>> self,
+           [](nb::pointer_and_handle<Particles<T>> self,
               const std::string& name)
            {
              return std::visit(
@@ -305,10 +300,10 @@ NB_MODULE(cpp, m)
                self.p->any_field(self.p->field_handle(name)));
            },
            nb::arg("name"), field_doc.c_str())
-      .def("num_particles", &Particles<dtype>::num_particles)
-      .def("num_cells", &Particles<dtype>::num_cells)
+      .def("num_particles", &Particles<T>::num_particles)
+      .def("num_cells", &Particles<T>::num_cells)
       .def("cell_offsets",
-           [](const Particles<dtype>& self)
+           [](const Particles<T>& self)
            {
              std::span<const std::int32_t> offsets = self.cell_offsets();
              return nb::ndarray<const std::int32_t, nb::numpy>(
@@ -319,7 +314,7 @@ NB_MODULE(cpp, m)
            "offsets[c]:offsets[c + 1]. Invalidated when particles are "
            "added, deleted or relocated.")
       .def("particle_to_cell",
-           [](const Particles<dtype>& self)
+           [](const Particles<T>& self)
            {
              std::span<const std::int32_t> p2c = self.particle_to_cell();
              return nb::ndarray<const std::int32_t, nb::numpy>(
@@ -329,7 +324,7 @@ NB_MODULE(cpp, m)
            "Read-only view of the cell of each particle. Invalidated when "
            "particles are added, deleted or relocated.")
       .def("global_ids",
-           [](const Particles<dtype>& self)
+           [](const Particles<T>& self)
            {
              std::span<const std::int64_t> ids = self.global_ids();
              return nb::ndarray<const std::int64_t, nb::numpy>(
@@ -341,61 +336,44 @@ NB_MODULE(cpp, m)
            "to another process. Invalidated when particles are added, "
            "deleted or relocated.")
       .def("relocate_bbox",
-           [](Particles<dtype>& self,
-              const dolfinx::mesh::Mesh<dtype_geom>& mesh)
+           [](Particles<T>& self,
+              const dolfinx::mesh::Mesh<T>& mesh)
            {
              self.relocate_bbox(mesh);
            },
            nb::arg("mesh"))
       .def("relocate_bbox",
-           [](Particles<dtype>& self,
-              const dolfinx::mesh::Mesh<dtype_geom>& mesh,
+           [](Particles<T>& self,
+              const dolfinx::mesh::Mesh<T>& mesh,
               const std::vector<std::int32_t>& pidxs)
            {
              self.relocate_bbox(mesh, pidxs);
            },
            nb::arg("mesh"), nb::arg("pidxs"))
       .def("relocate_bbox_on_proc",
-           [](Particles<dtype>& self,
-              const dolfinx::mesh::Mesh<dtype_geom>& mesh,
+           [](Particles<T>& self,
+              const dolfinx::mesh::Mesh<T>& mesh,
               const std::vector<std::int32_t>& pidxs)
            {
              self.relocate_bbox_on_proc(mesh, pidxs);
            },
            nb::arg("mesh"), nb::arg("pidxs"))
       .def("generate_minimum_particles_per_cell",
-           [](Particles<dtype>& self,
-              const dolfinx::mesh::Mesh<dtype_geom>& mesh,
+           [](Particles<T>& self,
+              const dolfinx::mesh::Mesh<T>& mesh,
               const std::size_t np_per_cell)
            {
              self.generate_minimum_particles_per_cell(mesh, np_per_cell);
            },
            nb::arg("mesh"), nb::arg("np_per_cell"))
       .def("field_exists",
-           [](const Particles<dtype>& self, const std::string& name)
+           [](const Particles<T>& self, const std::string& name)
            { return self.field_exists(name); },
            nb::arg("name"));
 
   // Generation functions
-  m.def("random_reference_tetrahedron",
-        [](const std::size_t n, const std::size_t seed)
-        {
-          std::vector<dtype> x
-            = leopart::generation::random_reference_tetrahedron<dtype>(
-              n, seed);
-          return as_nbarray(std::move(x), {n, 3});
-        },
-        nb::arg("n"), nb::arg("seed"));
-  m.def("random_reference_triangle",
-        [](const std::size_t n, const std::size_t seed)
-        {
-          std::vector<dtype> x
-            = leopart::generation::random_reference_triangle<dtype>(n, seed);
-          return as_nbarray(std::move(x), {n, 2});
-        },
-        nb::arg("n"), nb::arg("seed"));
   m.def("mesh_fill",
-        [](const dolfinx::mesh::Mesh<dtype_geom>& mesh,
+        [](const dolfinx::mesh::Mesh<T>& mesh,
            std::size_t np_per_cell, const std::optional<std::size_t>& seed)
         {
           auto [xp_all, np_cells]
@@ -406,7 +384,7 @@ NB_MODULE(cpp, m)
         nb::arg("mesh"), nb::arg("np_per_cell"),
         nb::arg("seed").none() = nb::none());
   m.def("mesh_fill",
-        [](const dolfinx::mesh::Mesh<dtype_geom>& mesh,
+        [](const dolfinx::mesh::Mesh<T>& mesh,
            const std::vector<std::size_t>& np_per_cell,
            const std::vector<std::int32_t>& cells,
            const std::optional<std::size_t>& seed)
@@ -420,7 +398,7 @@ NB_MODULE(cpp, m)
         nb::arg("mesh"), nb::arg("np_per_cell"), nb::arg("cells"),
         nb::arg("seed").none() = nb::none());
   m.def("generate_at_dof_coords",
-        [](const dolfinx::fem::FunctionSpace<dtype_geom>& V)
+        [](const dolfinx::fem::FunctionSpace<T>& V)
         {
           auto [xp_all, np_cells]
             = leopart::generation::generate_at_dof_coords(V);
@@ -430,86 +408,156 @@ NB_MODULE(cpp, m)
 
   // Transfer functions
   m.def("find_deficient_cells",
-        [](std::shared_ptr<dolfinx::fem::Function<dtype>> f,
-           const Particles<dtype>& pax)
+        [](std::shared_ptr<dolfinx::fem::Function<T>> f,
+           const Particles<T>& pax)
         {
-          return leopart::transfer::find_deficient_cells<dtype, dtype_geom>(
-            f, pax);
+          return leopart::transfer::find_deficient_cells<T, T>(f, pax);
         },
         nb::arg("f"), nb::arg("particles"));
   m.def("transfer_to_particles",
-        [](const Particles<dtype>& pax, Field<dtype>& field,
-           std::shared_ptr<dolfinx::fem::Function<dtype>> f)
+        [](const Particles<T>& pax, Field<T>& field,
+           std::shared_ptr<dolfinx::fem::Function<T>> f)
         {
-          leopart::transfer::transfer_to_particles<dtype>(pax, field, f);
+          leopart::transfer::transfer_to_particles<T, T>(pax, field, f);
         },
         nb::arg("particles"), nb::arg("field"), nb::arg("f"));
   m.def("transfer_to_function",
-        [](std::shared_ptr<dolfinx::fem::Function<dtype>> f,
-           const Particles<dtype>& pax,
-           const Field<dtype>& field)
+        [](std::shared_ptr<dolfinx::fem::Function<T>> f,
+           const Particles<T>& pax,
+           const Field<T>& field)
         {
-          leopart::transfer::transfer_to_function<dtype, dtype_geom>(
-            f, pax, field);
+          leopart::transfer::transfer_to_function<T, T>(f, pax, field);
         },
         nb::arg("f"), nb::arg("particles"), nb::arg("field"));
   m.def("transfer_to_function_constrained",
-        [](std::shared_ptr<dolfinx::fem::Function<dtype>> f,
-           const Particles<dtype>& pax,
-           const Field<dtype>& field,
-           const dtype lb, const dtype ub)
+        [](std::shared_ptr<dolfinx::fem::Function<T>> f,
+           const Particles<T>& pax,
+           const Field<T>& field,
+           const T lb, const T ub)
         {
-          leopart::transfer::transfer_to_function_constrained<
-            dtype, dtype_geom>(f, pax, field, lb, ub);
+          leopart::transfer::transfer_to_function_constrained<T, T>(
+            f, pax, field, lb, ub);
         },
         nb::arg("f"), nb::arg("particles"), nb::arg("field"),
         nb::arg("lb"), nb::arg("ub"));
 
   // Advection functions
   m.def("rk",
-        [](Particles<dtype>& ptcls,
-           const leopart::advect::Tableau<dtype>& tableau,
-           std::function<std::shared_ptr<dolfinx::fem::Function<dtype>>(dtype)>
+        [](Particles<T>& ptcls,
+           const Tableau& tableau,
+           std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
              velocity_callback,
            nb::callable relocate_callback,
-           const dtype t, const dtype dt)
+           const double t, const double dt)
         {
           // Pass the particles to Python by reference rather than by copy
-          auto relocate = [&relocate_callback](Particles<dtype>& p)
+          auto relocate = [&relocate_callback](Particles<T>& p)
           {
             relocate_callback(nb::cast(&p, nb::rv_policy::reference));
           };
-          leopart::advect::rk<dtype>(
+          leopart::advect::rk<T, double>(
             ptcls, tableau, velocity_callback, relocate, t, dt);
         },
         nb::arg("particles"), nb::arg("tableau"),
         nb::arg("velocity_callback"), nb::arg("relocation_callback"),
         nb::arg("t"), nb::arg("dt"));
   m.def("rk",
-        [](const dolfinx::mesh::Mesh<dtype_geom>& mesh,
-           Particles<dtype>& ptcls,
-           const leopart::advect::Tableau<dtype>& tableau,
-           std::function<std::shared_ptr<dolfinx::fem::Function<dtype>>(dtype)>
+        [](const dolfinx::mesh::Mesh<T>& mesh,
+           Particles<T>& ptcls,
+           const Tableau& tableau,
+           std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
              velocity_callback,
-           const dtype t, const dtype dt)
+           const double t, const double dt)
         {
-          leopart::advect::rk<dtype>(
+          leopart::advect::rk<T, double>(
             mesh, ptcls, tableau, velocity_callback, t, dt);
         },
         nb::arg("mesh"), nb::arg("particles"), nb::arg("tableau"),
         nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"));
 
+  // Utility functions
+  m.def("evaluate_basis_functions",
+        [](const dolfinx::fem::FunctionSpace<T>& V,
+           nb::ndarray<const T, nb::ndim<2>, nb::c_contig> x,
+           const std::vector<std::int32_t>& cells)
+        {
+          auto [basis, shape] = leopart::utils::evaluate_basis_functions<T>(
+            V, std::span<const T>(x.data(), x.size()), x.shape(1), cells);
+          return as_nbarray(std::move(basis), shape.size(), shape.data());
+        },
+        nb::arg("V"), nb::arg("x"), nb::arg("cells"));
+}
+} // namespace
+
+NB_MODULE(cpp, m)
+{
+  m.doc() = "LEoPart-x C++ interface";
+
+  // Field classes, one per value type
+  leopart::for_each_value_type([&m]<class U>() { declare_field<U>(m); });
+
+  // Particles classes, one per position dtype, and the functions taking
+  // them
+  declare_particles<float>(m);
+  declare_particles<double>(m);
+
+  m.def("Particles",
+        [](nb::args args, nb::kwargs kwargs)
+        {
+          // The positions are the second argument, or the keyword x
+          nb::handle x;
+          if (args.size() > 1)
+            x = args[1];
+          else if (kwargs.contains("x"))
+            x = kwargs["x"];
+          bool single = false;
+          if (x.is_valid())
+          {
+            nb::object dtype = nb::module_::import_("numpy")
+                                 .attr("asarray")(x)
+                                 .attr("dtype");
+            single = nb::cast<std::string>(dtype.attr("name")) == "float32";
+          }
+          nb::handle cls = single ? nb::type<Particles<float>>()
+                                  : nb::type<Particles<double>>();
+          return cls(*args, **kwargs);
+        },
+        "Particles(comm, x, cells): particles at positions x, shape "
+        "(num_particles, 2 or 3), in the given cells. Collective over "
+        "comm, over which the particles' global IDs are unique. Returns a "
+        "Particles_float32 if x has dtype float32, to be located in "
+        "meshes of geometry dtype float32, and otherwise a "
+        "Particles_float64.");
+
+  // Generation functions
+  m.def("random_reference_tetrahedron",
+        [](const std::size_t n, const std::size_t seed)
+        {
+          std::vector<double> x
+            = leopart::generation::random_reference_tetrahedron<double>(
+              n, seed);
+          return as_nbarray(std::move(x), {n, 3});
+        },
+        nb::arg("n"), nb::arg("seed"));
+  m.def("random_reference_triangle",
+        [](const std::size_t n, const std::size_t seed)
+        {
+          std::vector<double> x
+            = leopart::generation::random_reference_triangle<double>(n, seed);
+          return as_nbarray(std::move(x), {n, 2});
+        },
+        nb::arg("n"), nb::arg("seed"));
   // Advection Butcher Tableau
-  using Tableau = leopart::advect::Tableau<dtype>;
+  using Tableau = leopart::advect::Tableau<double>;
   nb::class_<Tableau>(m, "ButcherTableau")
-      .def(nb::init<std::size_t, std::vector<dtype>, std::vector<dtype>,
-                    std::vector<dtype>>(),
+      .def(nb::init<std::size_t, std::vector<double>, std::vector<double>,
+                    std::vector<double>>(),
            nb::arg("order"), nb::arg("a"), nb::arg("b"), nb::arg("c"))
       .def("__init__",
            [](Tableau* self,
-              nb::ndarray<const dtype, nb::ndim<2>, nb::c_contig> a,
-              const std::vector<dtype>& b,
-              const std::vector<dtype>& c)
+              nb::ndarray<const double, nb::ndim<2>, nb::c_contig> a,
+              const std::vector<double>& b,
+              const std::vector<double>& c)
            {
              const auto arg_shape_check = [](
                const std::size_t i, const std::string iname,
@@ -522,7 +570,7 @@ NB_MODULE(cpp, m)
              arg_shape_check(a.shape(0), "a rows", b.size(), "b length");
              arg_shape_check(a.shape(0), "a rows", c.size(), "c length");
 
-             std::vector<dtype> a_vec(a.data(), a.data() + a.size());
+             std::vector<double> a_vec(a.data(), a.data() + a.size());
              const std::size_t order = b.size();
              new (self) Tableau(order, a_vec, b, c);
            },
@@ -530,21 +578,21 @@ NB_MODULE(cpp, m)
       .def_prop_ro("a",
           [](const Tableau& self)
           {
-            return nb::ndarray<const dtype, nb::numpy>(
+            return nb::ndarray<const double, nb::numpy>(
               self.a.data(), {self.order, self.order});
           },
           nb::rv_policy::reference_internal)
       .def_prop_ro("b",
           [](const Tableau& self)
           {
-            return nb::ndarray<const dtype, nb::numpy>(
+            return nb::ndarray<const double, nb::numpy>(
               self.b.data(), {self.b.size()});
           },
           nb::rv_policy::reference_internal)
       .def_prop_ro("c",
           [](const Tableau& self)
           {
-            return nb::ndarray<const dtype, nb::numpy>(
+            return nb::ndarray<const double, nb::numpy>(
               self.c.data(), {self.c.size()});
           },
           nb::rv_policy::reference_internal)
@@ -552,49 +600,39 @@ NB_MODULE(cpp, m)
       .def("field_name_xn", &Tableau::field_name_xn)
       .def("field_name_substep", &Tableau::field_name_substep,
            nb::arg("substep_n"))
-      .def("check_and_create_fields", &Tableau::check_and_create_fields,
-           nb::arg("particles"));
+      .def("check_and_create_fields",
+           &Tableau::check_and_create_fields<float>, nb::arg("particles"))
+      .def("check_and_create_fields",
+           &Tableau::check_and_create_fields<double>, nb::arg("particles"));
 
   // Predefined tableaus
   namespace tableaus = leopart::advect::tableaus;
   nb::module_ tableaus_module = m.def_submodule("tableaus");
   tableaus_module.def_submodule("order1")
-      .def("forward_euler", &tableaus::order1::forward_euler<dtype>);
+      .def("forward_euler", &tableaus::order1::forward_euler<double>);
   tableaus_module.def_submodule("order2")
-      .def("generic_alpha", &tableaus::order2::generic_alpha<dtype>,
+      .def("generic_alpha", &tableaus::order2::generic_alpha<double>,
            nb::arg("alpha"))
-      .def("explicit_midpoint", &tableaus::order2::explicit_midpoint<dtype>)
-      .def("heun", &tableaus::order2::heun<dtype>)
-      .def("ralston", &tableaus::order2::ralston<dtype>);
+      .def("explicit_midpoint", &tableaus::order2::explicit_midpoint<double>)
+      .def("heun", &tableaus::order2::heun<double>)
+      .def("ralston", &tableaus::order2::ralston<double>);
   tableaus_module.def_submodule("order3")
-      .def("generic_alpha", &tableaus::order3::generic_alpha<dtype>,
+      .def("generic_alpha", &tableaus::order3::generic_alpha<double>,
            nb::arg("alpha"))
-      .def("heun", &tableaus::order3::heun<dtype>)
-      .def("wray", &tableaus::order3::wray<dtype>)
-      .def("ralston", &tableaus::order3::ralston<dtype>)
-      .def("ssp", &tableaus::order3::ssp<dtype>);
+      .def("heun", &tableaus::order3::heun<double>)
+      .def("wray", &tableaus::order3::wray<double>)
+      .def("ralston", &tableaus::order3::ralston<double>)
+      .def("ssp", &tableaus::order3::ssp<double>);
   tableaus_module.def_submodule("order4")
-      .def("classic", &tableaus::order4::classic<dtype>)
-      .def("kutta1901", &tableaus::order4::kutta1901<dtype>)
-      .def("ralston", &tableaus::order4::ralston<dtype>);
+      .def("classic", &tableaus::order4::classic<double>)
+      .def("kutta1901", &tableaus::order4::kutta1901<double>)
+      .def("ralston", &tableaus::order4::ralston<double>);
 
   // Utility functions
-  m.def("evaluate_basis_functions",
-        [](const dolfinx::fem::FunctionSpace<dtype_geom>& V,
-           nb::ndarray<const dtype_geom, nb::ndim<2>, nb::c_contig> x,
-           const std::vector<std::int32_t>& cells)
-        {
-          auto [basis, shape] = leopart::utils::evaluate_basis_functions<
-            dtype_geom>(V, std::span<const dtype_geom>(x.data(), x.size()),
-                        x.shape(1), cells);
-          return as_nbarray(std::move(basis), shape.size(), shape.data());
-        },
-        nb::arg("V"), nb::arg("x"), nb::arg("cells"));
-
   m.def("create_bbox_pointcloud",
-        [](std::vector<std::pair<std::array<dtype_geom, 3>, std::int32_t>> points)
+        [](std::vector<std::pair<std::array<double, 3>, std::int32_t>> points)
         {
-          return dolfinx::geometry::BoundingBoxTree<dtype_geom>(
+          return dolfinx::geometry::BoundingBoxTree<double>(
             std::move(points));
         },
         nb::arg("points"));

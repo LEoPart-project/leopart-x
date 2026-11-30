@@ -63,6 +63,10 @@ namespace leopart
 /// Each field has its own value type, any of particle_value_types,
 /// independent of T. The type is given to add_field() and to field(),
 /// and defaults to T.
+///
+/// @tparam T Value type of the positions, float or double. Particles
+/// are located in meshes of the same geometry type,
+/// dolfinx::mesh::Mesh<T>.
 template <std::floating_point T>
 class Particles
 {
