@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <dolfinx.h>
 #include <limits>
 #include <numeric>
 #include <ranges>
+#include <spdlog/spdlog.h>
 
 #include "generation.h"
 #include "Particles.h"
@@ -26,6 +28,22 @@ void check_num_particles(std::size_t n)
       "Number of particles on a process would exceed the largest "
       "std::int32_t");
 }
+
+/// The start of the record of a particle that Particles::relocate hands
+/// over to another process. The particle's position, global ID and
+/// fields follow in the same record.
+struct Handover
+{
+  /// Global index of the cell containing the particle, if found, or
+  /// else the cell to continue its walk from
+  std::int64_t cell;
+
+  /// Number of cells the particle's walk may still visit
+  std::int32_t steps;
+
+  /// Whether the particle is in cell (1) or not (0)
+  std::int32_t found;
+};
 } // namespace
 
 template <std::floating_point T>
@@ -373,6 +391,26 @@ std::int32_t Particles<T>::relocate(const dolfinx::mesh::Mesh<T>& mesh)
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
+MPI_Comm Particles<T>::handover_comm(
+  const std::shared_ptr<const dolfinx::common::IndexMap>& cell_map)
+{
+  // Every process is given the same mesh, so all agree whether to
+  // create the communicator
+  if (!_handover_comm or _handover_cell_map.lock() != cell_map)
+  {
+    std::span<const int> dest = cell_map->src();
+    std::span<const int> src = cell_map->dest();
+    MPI_Comm comm;
+    MPI_Dist_graph_create_adjacent(
+      cell_map->comm(), src.size(), src.data(), MPI_UNWEIGHTED, dest.size(),
+      dest.data(), MPI_UNWEIGHTED, MPI_INFO_NULL, false, &comm);
+    _handover_comm.emplace(comm, false);
+    _handover_cell_map = cell_map;
+  }
+  return _handover_comm->comm();
+}
+//------------------------------------------------------------------------
+template <std::floating_point T>
 std::int32_t Particles<T>::relocate(
   const dolfinx::mesh::Mesh<T>& mesh, std::span<const std::int32_t> pidxs)
 {
@@ -388,8 +426,6 @@ std::int32_t Particles<T>::relocate(
   }
 
   const int tdim = mesh.topology()->dim();
-  const std::int32_t num_owned_cells
-    = mesh.topology()->index_map(tdim)->size_local();
   {
     // Creating facets is collective
     std::shared_ptr<dolfinx::mesh::Topology> topology
@@ -399,17 +435,76 @@ std::int32_t Particles<T>::relocate(
     topology->create_connectivity(tdim, tdim - 1);
   }
 
+  const std::shared_ptr<const dolfinx::common::IndexMap> cell_map
+    = mesh.topology()->index_map(tdim);
+  const std::int32_t num_owned_cells = cell_map->size_local();
+  const std::int64_t first_cell = cell_map->local_range()[0];
+  std::span<const std::int64_t> ghosts = cell_map->ghosts();
+  std::span<const int> ghost_owners = cell_map->owners();
+  const bool parallel = dolfinx::MPI::size(mesh.comm()) > 1;
+  MPI_Comm comm = parallel ? handover_comm(cell_map) : MPI_COMM_NULL;
+
+  // Processes particles are handed over to, and received from (see
+  // handover_comm). Sorted.
+  std::span<const int> dest_ranks = cell_map->src();
+  std::span<const int> src_ranks = cell_map->dest();
+
+  // A particle handed over is one record: a Handover, then its position
+  // (all of its xdim components), global ID and the values of each
+  // field, in order of handle. Values are copied with std::memcpy, so
+  // need no alignment.
+  const std::size_t gdim = mesh.geometry().dim();
+  const std::size_t xdim = _x.value_size();
+  const std::size_t ncopy = std::min(xdim, gdim);
+  const std::size_t x_offset = sizeof(Handover);
+  const std::size_t id_offset = x_offset + xdim * sizeof(T);
+  std::size_t record_size = id_offset + sizeof(std::int64_t);
+  std::vector<std::size_t> field_offsets(_fields.size());
+  std::vector<std::size_t> field_bytes(_fields.size());
+  for (std::size_t h = 0; h < _fields.size(); ++h)
+  {
+    field_bytes[h] = std::visit([]<class U>(const Field<U>& f)
+                                { return f.value_size() * sizeof(U); },
+                                _fields[h]);
+    field_offsets[h] = record_size;
+    record_size += field_bytes[h];
+  }
+
+  // Records to hand over, and the index in dest_ranks of each one's
+  // destination
+  std::vector<std::byte> outgoing;
+  std::vector<int> outgoing_dest;
+
+  // Queue a record for the owner of ghost cell `cell`, with its Handover
+  // written, and return it for the caller to write the rest
+  auto queue = [&](std::int32_t cell, bool found, std::int32_t steps)
+  {
+    const std::int32_t g = cell - num_owned_cells;
+    const Handover h{.cell = ghosts[g], .steps = steps, .found = found};
+    outgoing_dest.push_back(static_cast<int>(std::distance(
+      dest_ranks.begin(), std::ranges::lower_bound(dest_ranks,
+                                                   ghost_owners[g]))));
+    const std::size_t pos = outgoing.size();
+    outgoing.resize(pos + record_size);
+    std::memcpy(outgoing.data() + pos, &h, sizeof(Handover));
+    return outgoing.data() + pos;
+  };
+
+  // Whether a walk that ended as w, with `steps` cells left to visit,
+  // ends in a ghost cell from which its owner can go on
+  auto hand_over = [num_owned_cells](const walk::Walk& w, std::int32_t steps)
+  { return w.cell >= num_owned_cells and (w.found or steps > 0); };
+
   // Walk each particle to its new cell. Positions may store more
   // components than the mesh's gdim, e.g. 2D points padded to 3; a
   // particle with a non-zero extra component is outside a mesh of lower
   // dimension, which relocate_bbox decides. Missing components are zero.
   dolfinx::common::Timer timer_walk("leopart::Particles::relocate walk");
-  const std::size_t gdim = mesh.geometry().dim();
-  const std::size_t xdim = _x.value_size();
-  const std::size_t ncopy = std::min(xdim, gdim);
   std::span<const T> x = _x.data();
+  std::span<const std::int64_t> ids = _global_ids.data();
   walk::CellWalker<T> walker(mesh);
   std::vector<std::int32_t> lost;
+  std::int32_t num_sent = 0;
   std::array<T, 3> xp{};
   for (const std::int32_t p : pidxs)
   {
@@ -417,32 +512,229 @@ std::int32_t Particles<T>::relocate(
     std::copy_n(xp_all.begin(), ncopy, xp.begin());
     const bool in_gdim = std::all_of(xp_all.begin() + ncopy, xp_all.end(),
                                      [](T v) { return v == T(0); });
-    const std::int32_t cell
+    const walk::Walk w
       = in_gdim ? walker.locate(std::span<const T>(xp.data(), gdim),
                                 _particle_to_cell[p])
-                : -1;
-    if (cell < 0)
-      lost.push_back(p);
+                : walk::Walk{};
+    const std::int32_t steps = walk::max_walk_steps - w.steps;
+    if (w.found and w.cell < num_owned_cells)
+      _particle_to_cell[p] = w.cell;
+    else if (hand_over(w, steps))
+    {
+      std::byte* record = queue(w.cell, w.found, steps);
+      std::memcpy(record + x_offset, xp_all.data(), xdim * sizeof(T));
+      std::memcpy(record + id_offset, &ids[p], sizeof(std::int64_t));
+      for (std::size_t h = 0; h < _fields.size(); ++h)
+      {
+        std::visit([&](const auto& f)
+                   {
+                     std::memcpy(record + field_offsets[h], f.data(p).data(),
+                                 field_bytes[h]);
+                   },
+                   _fields[h]);
+      }
+      _particle_to_cell[p] = INVALID_CELL;
+      ++num_sent;
+    }
     else
-      _particle_to_cell[p] = cell;
+      lost.push_back(p);
   }
   timer_walk.stop();
   timer_walk.flush();
 
-  // Search globally for the lost particles, unless there are none. The
-  // global search is collective, so the processes agree first.
-  const std::int32_t num_lost = static_cast<std::int32_t>(lost.size());
-  std::int64_t num_lost_global = num_lost;
-  if (dolfinx::MPI::size(mesh.comm()) > 1)
+  // Hand particles over in rounds, until none is left to hand over.
+  // Received particles that stay on this process are kept as records,
+  // with their cell: an owned cell, or `parked` if their walk failed.
+  // Each round's walks visit at least one cell, out of each particle's
+  // budget, so there are at most walk::max_walk_steps rounds.
+  dolfinx::common::Timer timer_handover(
+    "leopart::Particles::relocate hand-over");
+  const std::int32_t parked = num_owned_cells;
+  std::vector<std::byte> staged;
+  std::vector<std::int32_t> staged_cells;
+  std::int32_t num_staged_lost = 0;
+  std::int64_t num_lost_global = 0;
+  for (bool first = true;; first = false)
   {
-    const std::int64_t n = num_lost;
-    MPI_Allreduce(&n, &num_lost_global, 1, MPI_INT64_T, MPI_SUM,
-                  mesh.comm());
+    // Processes agree whether to go on, and how many particles fell
+    // back, and on the first round whether any has ghost cells
+    const std::int64_t num_lost
+      = static_cast<std::int64_t>(lost.size()) + num_staged_lost;
+    const std::array<std::int64_t, 3> local{
+      static_cast<std::int64_t>(outgoing_dest.size()), num_lost,
+      cell_map->num_ghosts() > 0};
+    std::array<std::int64_t, 3> global = local;
+    if (parallel)
+    {
+      MPI_Allreduce(local.data(), global.data(), 3, MPI_INT64_T, MPI_SUM,
+                    mesh.comm());
+    }
+    if (first and parallel and global[2] == 0 and !_warned_unghosted)
+    {
+      _warned_unghosted = true;
+      if (dolfinx::MPI::rank(mesh.comm()) == 0)
+      {
+        spdlog::warn(
+          "leopart::Particles::relocate: the mesh has no ghost cells, so "
+          "particles moving to another process are found by the much "
+          "slower global search. Create the mesh with ghost cells, e.g. "
+          "GhostMode.shared_facet, for them to be handed over directly.");
+      }
+    }
+    if (global[0] == 0)
+    {
+      num_lost_global = global[1];
+      break;
+    }
+
+    // Send each record to its destination: a count per neighbour, then
+    // the records, each record one element of an MPI type
+    std::vector<int> send_counts(dest_ranks.size(), 0);
+    for (const int d : outgoing_dest)
+      ++send_counts[d];
+    std::vector<int> send_displs(dest_ranks.size() + 1, 0);
+    std::partial_sum(send_counts.begin(), send_counts.end(),
+                     send_displs.begin() + 1);
+    std::vector<std::byte> send(outgoing.size());
+    {
+      std::vector<int> next(send_displs.begin(), send_displs.end() - 1);
+      for (std::size_t i = 0; i < outgoing_dest.size(); ++i)
+      {
+        std::memcpy(send.data() + next[outgoing_dest[i]]++ * record_size,
+                    outgoing.data() + i * record_size, record_size);
+      }
+    }
+    outgoing.clear();
+    outgoing_dest.clear();
+
+    std::vector<int> recv_counts(src_ranks.size());
+    send_counts.reserve(1);
+    recv_counts.reserve(1);
+    MPI_Neighbor_alltoall(send_counts.data(), 1, MPI_INT, recv_counts.data(),
+                          1, MPI_INT, comm);
+    std::vector<int> recv_displs(src_ranks.size() + 1, 0);
+    std::partial_sum(recv_counts.begin(), recv_counts.end(),
+                     recv_displs.begin() + 1);
+    std::vector<std::byte> received(recv_displs.back() * record_size);
+
+    MPI_Datatype record_type;
+    MPI_Type_contiguous(static_cast<int>(record_size), MPI_BYTE,
+                        &record_type);
+    MPI_Type_commit(&record_type);
+    MPI_Neighbor_alltoallv(send.data(), send_counts.data(),
+                           send_displs.data(), record_type, received.data(),
+                           recv_counts.data(), recv_displs.data(),
+                           record_type, comm);
+    MPI_Type_free(&record_type);
+
+    // Settle each received particle in the cell it was found in, or walk
+    // on from the cell it was handed over at
+    for (std::size_t r = 0; r < received.size(); r += record_size)
+    {
+      const std::byte* record = received.data() + r;
+      Handover h;
+      std::memcpy(&h, record, sizeof(Handover));
+      const std::int64_t cell = h.cell - first_cell;
+      walk::Walk w;
+      if (cell < 0 or cell >= num_owned_cells)
+        w = {};
+      else if (h.found)
+        w = {.cell = static_cast<std::int32_t>(cell), .found = true};
+      else
+      {
+        std::memcpy(xp.data(), record + x_offset, ncopy * sizeof(T));
+        w = walker.locate(std::span<const T>(xp.data(), gdim),
+                          static_cast<std::int32_t>(cell), h.steps);
+      }
+
+      const std::int32_t steps = h.steps - w.steps;
+      if (w.found and w.cell < num_owned_cells)
+        staged_cells.push_back(w.cell);
+      else if (hand_over(w, steps))
+      {
+        std::memcpy(queue(w.cell, w.found, steps) + x_offset,
+                    record + x_offset, record_size - x_offset);
+        continue;
+      }
+      else
+      {
+        staged_cells.push_back(parked);
+        ++num_staged_lost;
+      }
+      staged.insert(staged.end(), record, record + record_size);
+    }
   }
+
+  // Unpack the received particles staying on this process into arrays
+  const std::size_t num_rows = staged_cells.size();
+  std::vector<T> row_x(num_rows * xdim);
+  std::vector<std::int64_t> row_ids(num_rows);
+  for (std::size_t i = 0; i < num_rows; ++i)
+  {
+    const std::byte* record = staged.data() + i * record_size;
+    std::memcpy(row_x.data() + i * xdim, record + x_offset,
+                xdim * sizeof(T));
+    std::memcpy(&row_ids[i], record + id_offset, sizeof(std::int64_t));
+  }
+  std::vector<AnyField> row_fields;
+  row_fields.reserve(_fields.size());
+  for (std::size_t h = 0; h < _fields.size(); ++h)
+  {
+    std::visit(
+      [&]<class U>(const Field<U>& f)
+      {
+        Field<U> g(f.name, f.value_shape(), num_rows);
+        for (std::size_t i = 0; i < num_rows; ++i)
+        {
+          std::memcpy(g.data(i).data(),
+                      staged.data() + i * record_size + field_offsets[h],
+                      field_bytes[h]);
+        }
+        row_fields.push_back(std::move(g));
+      },
+      _fields[h]);
+  }
+  std::vector<AnyValues> row_values;
+  row_values.reserve(row_fields.size());
+  for (const AnyField& f : row_fields)
+  {
+    row_values.push_back(std::visit(
+      []<class U>(const Field<U>& g) -> AnyValues { return g.data(); }, f));
+  }
+  const NewRows rows{.cells = staged_cells,
+                     .x = row_x,
+                     .x_stride = xdim,
+                     .global_ids = row_ids,
+                     .fields = row_values};
+
+  // Free the records before the sort allocates the particles' storage
+  std::vector<std::byte>().swap(staged);
+  std::vector<std::byte>().swap(outgoing);
+  timer_handover.stop();
+  timer_handover.flush();
+
+  // Search globally for the particles whose walk failed, unless there are
+  // none. The search takes particle indices, which the sort adding the
+  // received particles changes: it gathers this process's failed
+  // particles in the cell `parked`, past the owned cells, from which the
+  // search moves every one.
+  const std::int32_t num_lost
+    = static_cast<std::int32_t>(lost.size()) + num_staged_lost;
   if (num_lost_global == 0)
-    sort_by_cell(num_owned_cells);
-  else
+    sort_by_cell(num_owned_cells, rows);
+  else if (num_sent == 0 and num_rows == 0)
     relocate_bbox(mesh, lost);
+  else
+  {
+    for (const std::int32_t p : lost)
+      _particle_to_cell[p] = parked;
+    sort_by_cell(num_owned_cells + 1, rows);
+    std::vector<std::int32_t> pidxs_parked(_cell_offsets[parked + 1]
+                                           - _cell_offsets[parked]);
+    std::iota(pidxs_parked.begin(), pidxs_parked.end(),
+              _cell_offsets[parked]);
+    relocate_bbox(mesh, pidxs_parked);
+  }
 
   return num_lost;
 }

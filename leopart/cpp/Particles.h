@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <deque>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -22,6 +24,10 @@
 
 namespace dolfinx
 {
+namespace common
+{
+  class IndexMap;
+}
 namespace mesh
 {
   template <std::floating_point T>
@@ -304,16 +310,29 @@ public:
   /// positions have changed, searching locally first: each particle
   /// walks from its current cell to neighbouring cells, through the
   /// facet it lies beyond, until a cell contains it (see
-  /// walk::CellWalker). Particles whose walk fails, for example because
-  /// they left the cells owned by this process, are relocated by
-  /// relocate_bbox, which sends them to another process or deletes
-  /// them if they are outside the mesh.
+  /// walk::CellWalker).
+  ///
+  /// The walk passes through ghost cells. A particle whose walk ends in
+  /// a ghost cell is handed over to the process owning that cell, with
+  /// all its data, and that process continues the walk if the ghost
+  /// cell did not contain it. Hand-over goes to neighbouring processes
+  /// only, in rounds until no particle is left to hand over. A
+  /// particle's walk visits at most walk::max_walk_steps cells in all,
+  /// across processes.
+  ///
+  /// Particles whose walk fails, for example because they moved further
+  /// than a walk is allowed, left the mesh, or crossed a process
+  /// boundary of a mesh without ghost cells, are relocated by
+  /// relocate_bbox, which sends them to another process or deletes them
+  /// if they are outside the mesh. On a mesh without ghost cells on any
+  /// process, of more than one process, every particle changing process
+  /// takes that path, and the first call logs a warning.
   ///
   /// The cost is proportional to the distance particles moved, so this
   /// is the method to use when particles move a few cells at most, as
-  /// in a time step. A walk gives up after walk::max_walk_steps cells.
-  /// When particles move further, or their cells are not of \p mesh,
-  /// e.g. after the mesh was replaced, relocate_bbox() is faster.
+  /// in a time step. When particles move further, or their cells are not
+  /// of \p mesh, e.g. after the mesh was replaced, relocate_bbox() is
+  /// faster.
   ///
   /// Both methods assign each particle to an owned cell that contains
   /// it, but may choose differently for a particle on a facet shared by
@@ -325,10 +344,13 @@ public:
   ///
   /// Collective over the communicator of \p mesh, as relocate_bbox. On
   /// first use on a mesh, creates its facets and the connectivities
-  /// between cells and facets, which is collective too.
+  /// between cells and facets, and the communicator for hand-over, which
+  /// are collective too. The communicator is kept for later calls on the
+  /// same mesh.
   ///
-  /// @return The number of this process's particles whose walk failed,
-  /// and which were relocated by relocate_bbox
+  /// @return The number of particles whose walk failed on this process,
+  /// including those handed over to it, and which were relocated by
+  /// relocate_bbox
   /// @note Changes particle indices (see the class description).
   std::int32_t relocate(
     const dolfinx::mesh::Mesh<T>& mesh,
@@ -443,6 +465,15 @@ private:
   /// in the same order, as comm()
   void check_comm(MPI_Comm comm) const;
 
+  /// The neighbourhood communicator relocate() hands particles over on,
+  /// for the mesh whose cell index map is \p cell_map: each process
+  /// sends to the owners of its ghost cells, cell_map->src(), and
+  /// receives from the processes ghosting its cells, cell_map->dest().
+  /// Created on the first call for a mesh, and kept until a call for
+  /// another. Collective over cell_map->comm() when it is created.
+  MPI_Comm handover_comm(
+    const std::shared_ptr<const dolfinx::common::IndexMap>& cell_map);
+
   /// Reorder the particles so that each cell's particles are a
   /// contiguous range of indices, in increasing cell order, add the
   /// particles of \p rows, and drop particles whose cell is
@@ -486,5 +517,16 @@ private:
 
   // The next global ID to assign. The same on every process.
   std::int64_t _next_global_id = 0;
+
+  // The cell index map of the mesh _handover_comm was created for. A
+  // weak pointer, so that a later mesh is not mistaken for it, even if
+  // allocated at the same address.
+  std::weak_ptr<const dolfinx::common::IndexMap> _handover_cell_map;
+
+  // See handover_comm()
+  std::optional<dolfinx::MPI::Comm> _handover_comm;
+
+  // Whether relocate() has warned about a mesh without ghost cells
+  bool _warned_unghosted = false;
 };
 } // namespace leopart

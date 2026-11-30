@@ -457,9 +457,32 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
         u[name] = dolfinx.fem.Function(Q, dtype=dtype)
         pyleopart.transfer_to_function(
             u[name]._cpp_object, ptcls, ptcls.field("v"))
+
+    # Storage order changes results only by rounding. The projection sums
+    # over a cell's particles in storage order to assemble its least
+    # squares system. Basis values, for the projection and for the
+    # interpolation back below, can depend on the batch of points they
+    # are tabulated in, with BLAS kernels such as OpenBLAS's AVX2 gemm.
+    eps = np.finfo(dtype).eps
+    if dtype == np.float64:
+        # The system is assembled and solved in double precision, which
+        # amplifies the rounding by its condition number: up to about
+        # 5e-12, or 2e4 * eps, on hexahedra with k = 2. Interpolation
+        # solves nothing, and differs by up to about eps.
+        rtol_projection = 1e-9
+        rtol_interpolation = 1e-12
+    elif dtype == np.float32:
+        # The system is still assembled and solved in double precision,
+        # far below float32 resolution, but rounding the solution to
+        # float32 can go either way, and float32 basis values depend on
+        # the batch more: up to about 5 * eps for the projection, and
+        # 2 * eps for the interpolation
+        rtol_projection = 100 * eps
+        rtol_interpolation = 100 * eps
     assert_on_all_ranks(
         mesh.comm,
-        np.allclose(u["a"].x.array, u["b"].x.array, rtol=1e-9, atol=1e-11),
+        np.allclose(u["a"].x.array, u["b"].x.array, rtol=rtol_projection,
+                    atol=1e-11),
         "Projection depends on particle storage order")
 
     # Interpolating back gives each particle the same value, whatever
@@ -476,5 +499,6 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
     vh_a = ptcls_a.field("vh").data()[order_a, 0]
     vh_b = ptcls_b.field("vh").data()[order_b, 0]
     assert_on_all_ranks(
-        mesh.comm, np.allclose(vh_a, vh_b, rtol=1e-12, atol=1e-14),
+        mesh.comm,
+        np.allclose(vh_a, vh_b, rtol=rtol_interpolation, atol=1e-14),
         "Interpolation depends on particle storage order")

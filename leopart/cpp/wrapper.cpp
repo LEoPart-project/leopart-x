@@ -358,10 +358,11 @@ void declare_particles(nb::module_& m)
            },
            nb::arg("mesh"),
            "Relocate every particle after its position changed, walking "
-           "from its current cell through neighbouring cells, and "
-           "falling back to relocate_bbox for particles whose walk "
-           "fails. Returns the number of this process's particles that "
-           "fell back. Collective.")
+           "from its current cell through neighbouring cells, handing "
+           "particles whose walk ends in a ghost cell over to the "
+           "process owning it, and falling back to relocate_bbox for "
+           "particles whose walk fails. Returns the number of particles "
+           "that fell back on this process. Collective.")
       .def("relocate",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,

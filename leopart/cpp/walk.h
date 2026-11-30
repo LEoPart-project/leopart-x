@@ -33,29 +33,47 @@ constexpr double reference_tol = 1.0e-6;
 /// around an edge or vertex. The limit also bounds a walk that cycles,
 /// which a walk through the most violated facet can on some meshes, and
 /// the cost of a walk that cannot succeed, which falls back to the
-/// global search.
+/// global search. A walk handed over to another process continues with
+/// what is left of the limit.
 constexpr int max_walk_steps = 16;
 
-/// Locates points in the owned cells of a mesh by walking from a given
-/// cell to its neighbours, through the facet the point lies beyond,
-/// until a cell contains the point.
+/// Result of CellWalker::locate
+struct Walk
+{
+  /// The cell containing the point, if found. Otherwise the ghost cell
+  /// the walk left the local cells from, if it did, and else -1.
+  std::int32_t cell = -1;
+
+  /// Whether the point is in cell
+  bool found = false;
+
+  /// Number of cells visited
+  int steps = 0;
+};
+
+/// Locates points in the local cells of a mesh, owned and ghost, by
+/// walking from a given cell to its neighbours, through the facet the
+/// point lies beyond, until a cell contains the point.
 ///
 /// Each step pulls the point back to the reference coordinates of the
 /// current cell, where containment is a test against the reference
-/// cell's facets, using reference_tol. The walk stays within the cells
-/// owned by this process, and fails, so that the caller can fall back
-/// to a global search, if it would leave them: through an exterior
-/// facet, a facet on the process boundary or into a ghost cell. It also
-/// fails if a non-affine pull-back does not converge, or after
-/// max_walk_steps cells.
+/// cell's facets, using reference_tol. The walk passes through ghost
+/// cells as through owned ones, so the cell found may be a ghost, which
+/// another process owns. A walk that would leave the local cells
+/// through a facet of a ghost cell stops there, unfound, so that the
+/// ghost cell's owner can continue it. The walk fails, so that the
+/// caller can fall back to a global search, if it would leave the local
+/// cells through a facet of an owned cell: an exterior facet, or on a
+/// mesh without ghost cells a facet on the process boundary. It also
+/// fails if a non-affine pull-back does not converge, or after the
+/// given number of cells.
 ///
-/// The pull-back uses coordinates relative to the cell's first node.
-/// Tabulated basis values are not exact, and multiplying them by
-/// absolute coordinates scales their error by the cell's distance from
-/// the origin in cell widths. In float32, on fine meshes or far from the
-/// origin, that is enough to misjudge which side of a facet the point
-/// is on. Relative coordinates keep the error at the scale of the cell.
-/// On a non-affine cell the error still grows with how far the point is
+/// The pull-back uses coordinates relative to the cell's first node, so
+/// that its rounding is at the scale of the cell rather than of the
+/// coordinates (see utils::cell_nodes_relative_to_first). Otherwise, in
+/// float32, on fine meshes or far from the origin, the walk can misjudge
+/// which side of a facet the point is on. On a non-affine cell the error
+/// still grows with how far the point is
 /// outside the cell, so in float32 a pull-back from around ten cells
 /// away may not converge, and the walk fails.
 ///
@@ -85,6 +103,8 @@ public:
         _tdim(mesh.topology()->dim()),
         _num_owned_cells(
           mesh.topology()->index_map(_tdim)->size_local()),
+        _num_cells(_num_owned_cells
+                   + mesh.topology()->index_map(_tdim)->num_ghosts()),
         _c_to_f(mesh.topology()->connectivity(_tdim, _tdim - 1)),
         _f_to_c(mesh.topology()->connectivity(_tdim - 1, _tdim)),
         _coords_b(_cmap.dim() * _gdim)
@@ -140,20 +160,23 @@ public:
     }
   }
 
-  /// The owned cell containing a point, found by walking from \p cell
+  /// Walk from \p cell to the cell containing a point
   ///
   /// @param x The point, gdim components
-  /// @param cell The cell to start from. A cell that is not owned, or
-  /// negative, fails the walk.
-  /// @return The cell, or -1 if the walk failed (see the class
-  /// description). The point may still be in the mesh.
-  std::int32_t locate(std::span<const T> x, std::int32_t cell)
+  /// @param cell The local cell to start from. A negative cell fails the
+  /// walk.
+  /// @param max_steps The largest number of cells to visit
+  /// @return Where the walk ended (see Walk and the class description).
+  /// A failed walk has cell -1, though the point may still be in the
+  /// mesh.
+  Walk locate(std::span<const T> x, std::int32_t cell,
+              int max_steps = max_walk_steps)
   {
     std::array<T, 3> X;
-    for (int step = 0; step < max_walk_steps; ++step)
+    for (int step = 0; step < max_steps; ++step)
     {
-      if (cell < 0 or cell >= _num_owned_cells or !pull_back(cell, x, X))
-        return -1;
+      if (cell < 0 or cell >= _num_cells or !pull_back(cell, x, X))
+        return {};
 
       // Signed distance of X beyond each reference facet. The point is
       // inside if no distance exceeds the tolerance, and otherwise
@@ -175,22 +198,28 @@ public:
         }
       }
       if (inside)
-        return cell;
+        return {.cell = cell, .found = true, .steps = step + 1};
       if (exit < 0)
-        return -1;
+        return {};
 
-      // An exterior or process boundary facet has one local cell
+      // A facet with one local cell is exterior, on the process
+      // boundary, or on the outside of the ghost cells. Beyond a ghost
+      // cell, its owner can continue the walk.
       const std::int32_t facet = _c_to_f->links(cell)[exit];
       std::span<const std::int32_t> cells = _f_to_c->links(facet);
       if (cells.size() != 2)
-        return -1;
+      {
+        if (cell >= _num_owned_cells)
+          return {.cell = cell, .found = false, .steps = step + 1};
+        return {};
+      }
       cell = cells[0] == cell ? cells[1] : cells[0];
     }
-    return -1;
+    return {};
   }
 
 private:
-  /// Reference coordinates X of the point x in an owned cell
+  /// Reference coordinates X of the point x in a local cell
   /// @return false if a non-affine pull-back did not converge
   bool pull_back(std::int32_t cell, std::span<const T> x,
                  std::array<T, 3>& X)
@@ -238,12 +267,8 @@ private:
   {
     using mdspan2_t = md::mdspan<T, md::dextents<std::size_t, 2>>;
     using cmdspan2_t = md::mdspan<const T, md::dextents<std::size_t, 2>>;
-    auto dofs = md::submdspan(_x_dofmap, cell, md::full_extent);
-    for (std::size_t j = 0; j < _gdim; ++j)
-      _origin[j] = _x_g[3 * dofs[0] + j];
-    for (std::size_t i = 0; i < dofs.size(); ++i)
-      for (std::size_t j = 0; j < _gdim; ++j)
-        _coords_b[i * _gdim + j] = _x_g[3 * dofs[i] + j] - _origin[j];
+    _origin = utils::cell_nodes_relative_to_first<T>(_x_g, _x_dofmap, cell,
+                                                     _gdim, _coords_b);
     _cell = cell;
 
     if (_cmap.is_affine())
@@ -264,6 +289,7 @@ private:
   std::size_t _gdim;
   std::size_t _tdim;
   std::int32_t _num_owned_cells;
+  std::int32_t _num_cells;
   std::shared_ptr<const dolfinx::graph::AdjacencyList<std::int32_t>> _c_to_f;
   std::shared_ptr<const dolfinx::graph::AdjacencyList<std::int32_t>> _f_to_c;
 

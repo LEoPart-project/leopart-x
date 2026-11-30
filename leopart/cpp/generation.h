@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <array>
 #include <cinttypes>
 #include <random>
 #include <span>
@@ -119,14 +120,16 @@ mesh_fill(
 
     cmap.tabulate(0, X, Xshape, phi_b);
 
-    // Extract cell geometry
-    auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
-    for (std::size_t k = 0; k < x_dofs.size(); ++k)
-      for (std::size_t j = 0; j < gdim; ++j)
-        coordinate_dofs(k, j) = x_g[3 * x_dofs[k] + j];
-
-    // Tabulate physical coordinates on cell
+    // Push forward relative to the cell's first node, so that float32
+    // points are not rounded outside their cell (see
+    // utils::cell_nodes_relative_to_first)
+    const std::array<T, 3> origin
+      = leopart::utils::cell_nodes_relative_to_first<T>(
+        x_g, x_dofmap, c, gdim, coordinate_dofs_b);
     cmap.push_forward(x, coordinate_dofs, phi);
+    for (std::size_t p = 0; p < np; ++p)
+      for (std::size_t j = 0; j < gdim; ++j)
+        x(p, j) += origin[j];
 
     // Fill data to be returned
     xp_all.insert(xp_all.end(), x_b.begin(), x_b.end());

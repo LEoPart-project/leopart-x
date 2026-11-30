@@ -7,15 +7,17 @@
 
 Methods:
   walk: Particles.relocate, which walks from each particle's cell to the
-        cell containing it, and falls back to the global search for
-        particles whose walk fails, e.g. those changing rank.
+        cell containing it, hands particles whose walk ends in a ghost
+        cell over to the rank owning it, and falls back to the global
+        search for particles whose walk fails, e.g. those moving too far.
   bbox: Particles.relocate_bbox, the global bounding box search alone.
 
 Motions:
   small:   up to half a cell, as one Runge-Kutta stage typically moves
            particles. Most stay in their cell or move to a neighbour.
   reflect: through the centre of the domain, so most particles change
-           rank. This exercises the global search and communication.
+           rank, most further than a walk may go. This exercises the
+           global search and communication.
 
 The particles carry --num-fields scalar fields, which relocation
 communicates along with the positions."""
