@@ -22,6 +22,7 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
+from containment import containment_tol, reference_distance
 
 import dolfinx
 import leopart.cpp as pyleopart
@@ -39,11 +40,6 @@ DTYPES = [np.float32, np.float64]
 # Number of cells in each direction, chosen per topological dimension so
 # that each test runs in a few seconds and still spans several ranks
 NUM_CELLS = {2: 8, 3: 4}
-
-# Squared distance within which a point is treated as inside a cell by
-# dolfinx::geometry::compute_colliding_cells, and by relocation, serial
-# or parallel
-DOLFINX_COLLISION_TOL2 = 1e-12
 
 
 def create_mesh(cell_type, n=None, dtype=np.float64):
@@ -256,18 +252,15 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
         "Particle int8 field data lost or mixed up by relocation")
 
     # Each particle is assigned to a local cell that contains it, up to
-    # the tolerance of DOLFINx's compute_colliding_cells, which
-    # relocate_bbox uses. A particle near a facet can be assigned to the
-    # neighbouring cell it is up to 1e-6 outside. relocate's walk accepts
-    # 1e-6 in reference coordinates, which on these meshes is less.
+    # relocation's tolerance in the cell's reference coordinates, which
+    # relocate and relocate_bbox share
     n_cells = num_local_cells(mesh)
     cells = particle_cells(ptcls, pidxs)
     in_range = np.all((cells >= 0) & (cells < n_cells))
     assert_on_all_ranks(comm, in_range,
                         "Particle assigned to a non-local cell")
-    dist2 = dolfinx.geometry.squared_distance(
-        mesh, mesh.topology.dim, cells, x)
-    assert_on_all_ranks(comm, np.all(dist2 < DOLFINX_COLLISION_TOL2),
+    dist = reference_distance(mesh, cells, x) if in_range else 0.0
+    assert_on_all_ranks(comm, np.all(dist <= containment_tol(mesh)),
                         "Particle outside its assigned cell")
 
     # The cell to particle map lists exactly the particles in each cell,

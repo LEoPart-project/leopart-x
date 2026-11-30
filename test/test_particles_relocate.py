@@ -7,6 +7,7 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
+from containment import REFERENCE_TOL, containment_tol, reference_distance
 
 import dolfinx
 import leopart.cpp as pyleopart
@@ -90,14 +91,12 @@ def reflect(x, gdim, h):
     return y
 
 
-def check_particles_in_their_cells(mesh, ptcls, tol=1e-6):
+def check_particles_in_their_cells(mesh, ptcls):
+    """Each particle is in its cell, in the cell's reference coordinates
+    and up to relocation's tolerance there"""
     cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
-    xp = ptcls.x().data()
-    if mesh.geometry.dim == 2:
-        xp = np.c_[xp, np.zeros(xp.shape[0], dtype=xp.dtype)]
-    dist2 = dolfinx.geometry.squared_distance(mesh, mesh.topology.dim,
-                                              cells, xp)
-    assert np.all(dist2 < tol**2)
+    dist = reference_distance(mesh, cells, ptcls.x().data())
+    assert np.all(dist <= containment_tol(mesh))
 
 
 @pytest.mark.parametrize("num_cells", [0.5, 1.0])
@@ -138,9 +137,7 @@ def test_relocate_walks_far_from_the_origin(cell_type, dtype):
                                1.0 / n)
     assert ptcls.relocate(mesh._cpp_object) == 0
     assert ptcls.num_particles() == num_particles
-    # Up to the spacing of the dtype's numbers at the coordinates
-    check_particles_in_their_cells(
-        mesh, ptcls, tol=10 * (origin + 1.0) * np.finfo(dtype).eps)
+    check_particles_in_their_cells(mesh, ptcls)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -347,11 +344,12 @@ def test_relocate_keeps_particles_on_their_cells_vertices(cell_type, dtype):
                           ptcls.field("cell").data()[:, 0])
 
 
+@pytest.mark.parametrize("off_plane", [0.5, 1e-9])
 @pytest.mark.parametrize("relocation", ["relocate", "relocate_bbox"])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
 def test_relocate_deletes_particles_leaving_the_mesh(cell_type, dtype,
-                                                     relocation):
+                                                     relocation, off_plane):
     mesh = create_mesh(cell_type, dtype, 4)
     gdim = mesh.geometry.dim
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
@@ -363,14 +361,15 @@ def test_relocate_deletes_particles_leaving_the_mesh(cell_type, dtype,
     ptcls.add_field("leaves", [1], np.int8)
 
     # Every third particle leaves the mesh through the boundary. In 2D,
-    # every fifth that stays leaves the plane instead.
+    # every fifth that stays leaves the plane instead, by however little:
+    # a mesh in the plane z = 0 contains no point off it.
     xp = ptcls.x().data()
     leaves = np.arange(xp.shape[0]) % 3 == 0
     xp[leaves, 0] += 2.0
     if gdim == 2:
-        off_plane = ~leaves & (np.arange(xp.shape[0]) % 5 == 0)
-        xp[off_plane, 2] = 0.5
-        leaves |= off_plane
+        lifted = ~leaves & (np.arange(xp.shape[0]) % 5 == 0)
+        xp[lifted, 2] = off_plane
+        leaves |= lifted
     ptcls.field("leaves").data()[:, 0] = leaves
     num_staying = mesh.comm.allreduce(np.count_nonzero(~leaves), op=MPI.SUM)
 
@@ -379,6 +378,77 @@ def test_relocate_deletes_particles_leaving_the_mesh(cell_type, dtype,
     assert mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
         == num_staying
     assert not np.any(ptcls.field("leaves").data())
+
+
+@pytest.mark.parametrize("scale", [1e-3, 1.0, 1e3])
+@pytest.mark.parametrize("relocation", ["relocate", "relocate_bbox"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_tolerance_is_relative_to_cell_size(cell_type, dtype,
+                                                     relocation, scale):
+    # Particles just outside the boundary x = 0 are kept, in the cell
+    # next to it, if they are within the tolerance of the cell in its
+    # reference coordinates, and deleted if they are beyond it, whatever
+    # the scale of the mesh and on any number of processes. relocate's
+    # walk and relocate_bbox, on one process or several, test
+    # containment alike, with a tolerance of 1e-6 relative to the cell's
+    # size. An absolute tolerance would keep both kinds of particle on a
+    # small mesh and delete both on a large one.
+    n = 4
+    mesh = create_mesh(cell_type, dtype, n)
+    mesh.geometry.x[:] *= scale
+    gdim, tdim = mesh.geometry.dim, mesh.topology.dim
+    comm = mesh.comm
+
+    # Points on the boundary x = 0, inside a facet of one cell: away from
+    # the cells' other facets, and from the diagonals splitting the
+    # boundary squares of the triangles and tetrahedra
+    tangential = np.array(np.meshgrid(*[[0.3, 0.7], [0.35, 0.65]][:gdim - 1]))
+    on_boundary = np.zeros((tangential[0].size, 3), dtype=dtype)
+    on_boundary[:, 1:gdim] = scale * tangential.reshape((gdim - 1, -1)).T
+
+    # Distances outside x = 0 at which each point is just within and just
+    # beyond the tolerance in the reference coordinates of its cell,
+    # allowing for float32 rounding in relocation's pull-back. They are
+    # found on the process owning the cell. The cells are affine, so the
+    # distance in reference coordinates is linear in the distance in x.
+    factors = {np.float32: [0.25, 4.0], np.float64: [0.99, 1.01]}[dtype]
+    num_owned = mesh.topology.index_map(tdim).size_local
+    tree = dolfinx.geometry.bb_tree(
+        mesh, tdim, entities=np.arange(num_owned, dtype=np.int32))
+    cells = dolfinx.geometry.compute_colliding_cells(
+        mesh, dolfinx.geometry.compute_collisions_points(tree, on_boundary),
+        on_boundary)
+    depths = np.zeros((on_boundary.shape[0], 2))
+    num_found = np.zeros(on_boundary.shape[0], dtype=np.int32)
+    probe = 1e-3 * scale / n
+    for i in range(on_boundary.shape[0]):
+        if len(cells.links(i)) == 0:
+            continue
+        num_found[i] = len(cells.links(i))
+        x = np.repeat(on_boundary[[i]].astype(np.float64), 2, axis=0)
+        x[1, 0] = -probe
+        d0, d1 = reference_distance(mesh, cells.links(i)[[0, 0]], x)
+        depths[i] = (np.array(factors) * REFERENCE_TOL - d0) * probe / (d1 - d0)
+    num_found = comm.allreduce(num_found, op=MPI.SUM)
+    assert np.all(num_found == 1)
+    depths = comm.allreduce(depths, op=MPI.SUM)
+
+    xp = np.vstack([on_boundary, on_boundary])[:, :gdim]
+    xp[:, 0] = -depths.T.ravel()
+    kept = np.repeat([1, 0], on_boundary.shape[0]).astype(np.int8)
+    if comm.rank != 0:
+        xp, kept = xp[:0], kept[:0]
+    ptcls = pyleopart.Particles(comm, np.ascontiguousarray(xp),
+                                np.zeros(xp.shape[0], dtype=np.int32))
+    ptcls.add_field("kept", [1], np.int8)
+    ptcls.field("kept").data()[:, 0] = kept
+
+    getattr(ptcls, relocation)(mesh._cpp_object)
+
+    num_kept = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    assert num_kept == on_boundary.shape[0]
+    assert all_ranks(comm, np.all(ptcls.field("kept").data() == 1))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

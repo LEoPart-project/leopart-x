@@ -44,6 +44,78 @@ struct Handover
   /// Whether the particle is in cell (1) or not (0)
   std::int32_t found;
 };
+
+/// On meshes walk::ReferenceContainment does not support, the distance
+/// within which a point is in a cell, as in
+/// dolfinx::geometry::compute_colliding_cells
+constexpr double gjk_tol = 1.0e-6;
+
+/// Whether the components of a point beyond a mesh's gdim, if it has
+/// any, are zero, so that the point lies in the space of the mesh. On a
+/// mesh of lower gdim, a point with a non-zero component beyond it is
+/// outside the mesh, however small the component.
+template <std::floating_point T>
+bool in_gdim(std::span<const T> x, std::size_t gdim)
+{
+  return x.size() <= gdim
+         or std::all_of(x.begin() + gdim, x.end(),
+                        [](T v) { return v == T(0); });
+}
+
+/// For each point, the first of its candidate cells that contains it
+/// in reference coordinates (walk::ReferenceContainment), or -1. Points
+/// off the space of a mesh of lower gdim are in no cell.
+/// @pre walk::ReferenceContainment<T>::supported(mesh)
+/// @param points Points padded to 3 components, row-major
+template <std::floating_point T>
+std::vector<std::int32_t> containing_cells(
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::graph::AdjacencyList<std::int32_t>& candidates,
+  std::span<const T> points)
+{
+  const std::size_t gdim = mesh.geometry().dim();
+  walk::ReferenceContainment<T> containment(mesh);
+  std::vector<std::int32_t> cells(points.size() / 3, -1);
+  for (std::size_t i = 0; i < cells.size(); ++i)
+  {
+    std::span<const T> x = points.subspan(3 * i, 3);
+    if (!in_gdim(x, gdim))
+      continue;
+    for (const std::int32_t c : candidates.links(i))
+    {
+      if (containment.contains(x.first(gdim), c))
+      {
+        cells[i] = c;
+        break;
+      }
+    }
+  }
+  return cells;
+}
+
+/// For each point, the first of its candidate cells within gjk_tol of
+/// it, or -1. Points off the space of a mesh of lower gdim are in no
+/// cell, as in containing_cells.
+/// @param points Points padded to 3 components, row-major
+template <std::floating_point T>
+std::vector<std::int32_t> colliding_cells_gjk(
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::graph::AdjacencyList<std::int32_t>& candidates,
+  std::span<const T> points)
+{
+  const std::size_t gdim = mesh.geometry().dim();
+  std::vector<std::int32_t> cells(points.size() / 3, -1);
+  for (std::size_t i = 0; i < cells.size(); ++i)
+  {
+    if (!in_gdim(points.subspan(3 * i, 3), gdim))
+      continue;
+    std::array<T, 3> x;
+    std::copy_n(points.begin() + 3 * i, 3, x.begin());
+    cells[i] = dolfinx::geometry::compute_first_colliding_cell(
+      mesh, candidates.links(i), x, static_cast<T>(gjk_tol * gjk_tol));
+  }
+  return cells;
+}
 } // namespace
 
 template <std::floating_point T>
@@ -274,34 +346,33 @@ void Particles<T>::relocate_bbox_on_proc(
     mesh.topology()->index_map(tdim);
   const std::int32_t total_cells = map->size_local();
 
-  // Create bbox tree for mesh
+  // Bounding-box tree of the owned cells, with the cells' boxes padded
+  // by at least the distance at which the containment test accepts a
+  // point outside a cell
+  const bool reference = walk::ReferenceContainment<T>::supported(mesh);
+  const T padding = reference ? walk::ReferenceContainment<T>::padding(mesh)
+                              : static_cast<T>(gjk_tol);
   std::vector<std::int32_t> cells(total_cells);
   std::iota(cells.begin(), cells.end(), 0);
   dolfinx::geometry::BoundingBoxTree<T> tree(
-    mesh, tdim, 0.0, std::span<const std::int32_t>(cells));
+    mesh, tdim, padding, std::span<const std::int32_t>(cells));
 
   // Get positions of required pidxs, padded to 3 components
   const std::vector<T> xp = positions_padded(pidxs);
 
+  // Assign each particle the first candidate cell containing it.
+  // Particles outside the mesh are dropped by the sort.
   dolfinx::common::Timer timer1("leopart::Particles::relocate_bbox_on_proc collisions");
   dolfinx::graph::AdjacencyList<std::int32_t> cell_candidates =
     dolfinx::geometry::compute_collisions<T>(tree, std::span<const T>(xp));
-  dolfinx::graph::AdjacencyList<std::int32_t> cells_collided =
-    dolfinx::geometry::compute_colliding_cells<T>(
-      mesh, cell_candidates, std::span<const T>(xp));
+  const std::vector<std::int32_t> found
+    = reference
+        ? containing_cells(mesh, cell_candidates, std::span<const T>(xp))
+        : colliding_cells_gjk(mesh, cell_candidates, std::span<const T>(xp));
+  for (std::size_t l = 0; l < pidxs.size(); ++l)
+    _particle_to_cell[pidxs[l]] = found[l] >= 0 ? found[l] : INVALID_CELL;
   timer1.stop();
   timer1.flush();
-
-  // Assign each particle its new cell. Particles outside the mesh are
-  // dropped by the sort.
-  dolfinx::common::Timer timer2("leopart::Particles::relocate_bbox_on_proc post process");
-  for (std::int32_t l = 0; l < cells_collided.num_nodes(); ++l)
-  {
-    std::span<const std::int32_t> collided = cells_collided.links(l);
-    _particle_to_cell[pidxs[l]] = collided.empty() ? INVALID_CELL : collided[0];
-  }
-  timer2.stop();
-  timer2.flush();
 
   sort_by_cell(total_cells);
 }
@@ -498,7 +569,8 @@ std::int32_t Particles<T>::relocate(
   // Walk each particle to its new cell. Positions may store more
   // components than the mesh's gdim, e.g. 2D points padded to 3; a
   // particle with a non-zero extra component is outside a mesh of lower
-  // dimension, which relocate_bbox decides. Missing components are zero.
+  // dimension, and is left to relocate_bbox, which deletes it. Missing
+  // components are zero.
   dolfinx::common::Timer timer_walk("leopart::Particles::relocate walk");
   std::span<const T> x = _x.data();
   std::span<const std::int64_t> ids = _global_ids.data();
@@ -510,12 +582,11 @@ std::int32_t Particles<T>::relocate(
   {
     std::span<const T> xp_all = x.subspan(p * xdim, xdim);
     std::copy_n(xp_all.begin(), ncopy, xp.begin());
-    const bool in_gdim = std::all_of(xp_all.begin() + ncopy, xp_all.end(),
-                                     [](T v) { return v == T(0); });
     const walk::Walk w
-      = in_gdim ? walker.locate(std::span<const T>(xp.data(), gdim),
-                                _particle_to_cell[p])
-                : walk::Walk{};
+      = in_gdim(xp_all, gdim)
+          ? walker.locate(std::span<const T>(xp.data(), gdim),
+                          _particle_to_cell[p])
+          : walk::Walk{};
     const std::int32_t steps = walk::max_walk_steps - w.steps;
     if (w.found and w.cell < num_owned_cells)
       _particle_to_cell[p] = w.cell;
@@ -743,15 +814,22 @@ template <std::floating_point T>
 typename Particles<T>::PointOwnership
 Particles<T>::determine_point_ownership(
   const dolfinx::mesh::Mesh<T>& mesh,
-  std::span<const std::int32_t> pidxs,
-  T padding)
+  std::span<const std::int32_t> pidxs)
 {
   using namespace dolfinx;
   using namespace dolfinx::geometry;
 
   dolfinx::common::Timer timer("leopart::Particles::determine_point_ownership");
-  
+
   MPI_Comm comm = mesh.comm();
+  if (mesh.geometry().cmaps().size() > 1)
+    throw std::runtime_error("Mixed topology not supported");
+
+  // Cells' bounding boxes are padded by at least the distance at which
+  // the containment test accepts a point outside a cell
+  const bool reference = walk::ReferenceContainment<T>::supported(mesh);
+  const T padding = reference ? walk::ReferenceContainment<T>::padding(mesh)
+                              : static_cast<T>(gjk_tol);
 
   dolfinx::common::Timer timer1("leopart::Particles::determine_point_ownership global collisions");
   // Create a global bounding-box tree to find candidate processes with
@@ -928,56 +1006,35 @@ Particles<T>::determine_point_ownership(
   timer2.stop();
   timer2.flush();
   // -----------------------------------------------------------------------
-  // Compute closest entities on the owning ranks
+  // Locate the received points in this process's cells
   // -----------------------------------------------------------------------
-  dolfinx::common::Timer timer3("leopart::Particles::determine_point_ownership Compute closest entities on owning ranks");
+  dolfinx::common::Timer timer3("leopart::Particles::determine_point_ownership Locate points in owned cells");
 
-  // Get mesh geometry for closest entity
-  const mesh::Geometry<T>& geometry = mesh.geometry();
-  if (geometry.cmaps().size() > 1)
-    throw std::runtime_error("Mixed topology not supported");
-  std::span<const T> geom_dofs = geometry.x();
-  auto x_dofmap = geometry.dofmaps().front();
-
-  // Compute candidate cells for collisions (and extrapolation)
+  // For each received point, the candidate cells whose padded bounding
+  // boxes contain it, and the first of them that contains it, or -1
   const graph::AdjacencyList<std::int32_t> candidate_collisions
       = compute_collisions(bb, std::span<const T>(res_x.received_data.data(),
                                                   res_x.received_data.size()));
+  const std::vector<std::int32_t> found_cells
+    = reference
+        ? containing_cells(mesh, candidate_collisions,
+                           std::span<const T>(res_x.received_data))
+        : colliding_cells_gjk(mesh, candidate_collisions,
+                              std::span<const T>(res_x.received_data));
 
-  // Squared distance within which a point collides with a cell. The
-  // same as in dolfinx::geometry::compute_colliding_cells, which serial
-  // relocation uses, so that a particle near a facet is given the same
-  // cell whatever the number of processes. It does not depend on T:
-  // 10 * epsilon, as DOLFINx uses here, would accept a float point up to
-  // 1e-3 from a cell.
-  constexpr T collision_tol2 = 1e-12;
-
-  // Each process checks which local cell is closest and computes the squared
-  // distance to the cell
+  // For each received point, this process's rank if it found the point,
+  // or else -1, to send back to the point's process
   const int rank = dolfinx::MPI::rank(comm);
-  std::vector<std::int32_t> cell_indicator(res_x.received_data.size() / 3);
-  std::vector<std::int32_t> closest_cells(res_x.received_data.size() / 3);
-  for (std::size_t p = 0; p < res_x.received_data.size(); p += 3)
-  {
-    std::array<T, 3> point;
-    std::copy_n(std::next(res_x.received_data.begin(), p), 3, point.begin());
-    // Find first collding cell among the cells with colliding bounding boxes
-    const int colliding_cell = geometry::compute_first_colliding_cell(
-        mesh, candidate_collisions.links(p / 3), point, collision_tol2);
-    // If a collding cell is found, store the rank of the current process
-    // which will be sent back to the owner of the point
-    cell_indicator[p / 3] = (colliding_cell >= 0) ? rank : -1;
-    // Store the cell index for lookup once the owning processes has determined
-    // the ownership of the point
-    closest_cells[p / 3] = colliding_cell;
-  }
+  std::vector<std::int32_t> cell_indicator(found_cells.size());
+  std::ranges::transform(found_cells, cell_indicator.begin(),
+                         [rank](std::int32_t c) { return c >= 0 ? rank : -1; });
 
   timer3.stop();
   timer3.flush();
   // -----------------------------------------------------------------------
-  // Communicate reverse the squared differences
+  // Communicate back which processes found each point
   // -----------------------------------------------------------------------
-  dolfinx::common::Timer timer4("leopart::Particles::determine_point_ownership Communicate reverse the squared differences");
+  dolfinx::common::Timer timer4("leopart::Particles::determine_point_ownership Communicate back the processes finding each point");
 
   // Create neighborhood communicator in the reverse direction: send
   // back col to requesting processes
@@ -1013,27 +1070,18 @@ Particles<T>::determine_point_ownership(
   timer4.stop();
   timer4.flush();
   // -----------------------------------------------------------------------
-  // For each point find the owning process which minimises the square
-  // distance to a cell
+  // Each point's owner is the process of lowest rank that found it.
+  // A point no process found is outside the mesh, and has none.
   // -----------------------------------------------------------------------
-  dolfinx::common::Timer timer5("leopart::Particles::determine_point_ownership Find owning process minimise square dist");
+  dolfinx::common::Timer timer5("leopart::Particles::determine_point_ownership Choose the owner of each point");
 
+  // Received entries are in order of neighbour, so of rank
   std::vector<std::int32_t> point_owners(points.size() / 3, -1);
   for (std::size_t i = 0; i < res_x.unpack_map.size(); i++)
   {
     const std::int32_t pos = res_x.unpack_map[i];
-    // Only insert new owner if no owner has previously been found
     if (recv_ranks[i] >= 0 && point_owners[pos] == -1)
       point_owners[pos] = recv_ranks[i];
-  }
-
-  // Create extrapolation marker for those points already sent to other
-  // process
-  std::vector<std::uint8_t> send_extrapolate(res_x.recv_offsets.back());
-  for (std::int32_t i = 0; i < res_x.recv_offsets.back(); i++)
-  {
-    const std::int32_t pos = res_x.unpack_map[i];
-    send_extrapolate[i] = point_owners[pos] == -1;
   }
 
   timer5.stop();
@@ -1043,84 +1091,8 @@ Particles<T>::determine_point_ownership(
   // -----------------------------------------------------------------------
   dolfinx::common::Timer timer6("leopart::Particles::determine_point_ownership Communicate forward destination ranks");
 
-  // Swap communication direction, to send extrapolation marker to other
-  // processes
-  std::swap(res_x.send_sizes, res_x.recv_sizes);
-  std::swap(res_x.send_offsets, res_x.recv_offsets);
-  std::vector<std::uint8_t> dest_extrapolate(res_x.recv_offsets.back());
-  MPI_Neighbor_alltoallv(send_extrapolate.data(), res_x.send_sizes.data(),
-                         res_x.send_offsets.data(), MPI_UINT8_T,
-                         dest_extrapolate.data(), res_x.recv_sizes.data(),
-                         res_x.recv_offsets.data(), MPI_UINT8_T, forward_comm);
-  
-  std::vector<T> squared_distances(res_x.received_data.size() / 3, -1);
-
-  for (std::size_t i = 0; i < dest_extrapolate.size(); i++)
-  {
-    if (dest_extrapolate[i] == 1)
-    {
-      assert(closest_cells[i] == -1);
-      std::array<T, 3> point;
-      std::copy_n(std::next(res_x.received_data.begin(), 3 * i), 3, point.begin());
-
-      // Find shortest distance among cells with colldiing bounding box
-      T shortest_distance = std::numeric_limits<T>::max();
-      std::int32_t closest_cell = -1;
-      for (auto cell : candidate_collisions.links(i))
-      {
-        auto dofs = md::submdspan(x_dofmap, cell, md::full_extent);
-        std::vector<T> nodes(3 * dofs.size());
-        for (std::size_t j = 0; j < dofs.size(); ++j)
-        {
-          const std::size_t pos = 3 * dofs[j];
-          for (std::size_t k = 0; k < 3; ++k)
-            nodes[3 * j + k] = geom_dofs[pos + k];
-        }
-        const std::array<T, 3> d = compute_distance_gjk<T>(
-            std::span<const T>(point.data(), point.size()),
-            std::span<const T>(nodes));
-        if (T current_distance = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            current_distance < shortest_distance)
-        {
-          shortest_distance = current_distance;
-          closest_cell = cell;
-        }
-      }
-      closest_cells[i] = closest_cell;
-      squared_distances[i] = shortest_distance;
-    }
-  }
-
-  std::swap(res_x.recv_sizes, res_x.send_sizes);
-  std::swap(res_x.recv_offsets, res_x.send_offsets);
-
-  // Get distances from closest entity of points that were on the other process
-  std::vector<T> recv_distances(res_x.recv_offsets.back());
-  MPI_Neighbor_alltoallv(
-      squared_distances.data(), res_x.send_sizes.data(), res_x.send_offsets.data(),
-      dolfinx::MPI::mpi_t<T>, recv_distances.data(), res_x.recv_sizes.data(),
-      res_x.recv_offsets.data(), dolfinx::MPI::mpi_t<T>, reverse_comm);
-
-  // Update point ownership with extrapolation information
-  std::vector<T> closest_distance(res_x.unpack_map.size(),
-                                  std::numeric_limits<T>::max());
-  for (std::size_t i = 0; i < out_ranks.size(); i++)
-  {
-    for (std::int32_t j = res_x.recv_offsets[i]; j < res_x.recv_offsets[i + 1]; j++)
-    {
-      const std::int32_t pos = res_x.unpack_map[j];
-      auto current_dist = recv_distances[j];
-      // Update if closer than previous guess and was found
-      if (auto d = closest_distance[pos];
-          (current_dist > 0) and (current_dist < d))
-      {
-        point_owners[pos] = out_ranks[i];
-        closest_distance[pos] = current_dist;
-      }
-    }
-  }
-
-  // Communication is reversed again to send dest ranks to all processes
+  // Communication is forward again, to send each point's owner to every
+  // process it was sent to
   std::swap(res_x.send_sizes, res_x.recv_sizes);
   std::swap(res_x.send_offsets, res_x.recv_offsets);
 
@@ -1171,7 +1143,7 @@ Particles<T>::determine_point_ownership(
         owned_recv_points.insert(
             owned_recv_points.end(), std::next(res_x.received_data.cbegin(), 3 * j),
             std::next(res_x.received_data.cbegin(), 3 * (j + 1)));
-        owned_recv_cells.push_back(closest_cells[j]);
+        owned_recv_cells.push_back(found_cells[j]);
         owned_recv_entries.push_back(j);
       }
     }
