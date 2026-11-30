@@ -50,13 +50,16 @@ struct Handover
 /// dolfinx::geometry::compute_colliding_cells
 constexpr double gjk_tol = 1.0e-6;
 
-/// Whether the components of a point padded to 3 beyond a mesh's gdim
-/// are zero, so that the point lies in the space of the mesh
+/// Whether the components of a point beyond a mesh's gdim, if it has
+/// any, are zero, so that the point lies in the space of the mesh. On a
+/// mesh of lower gdim, a point with a non-zero component beyond it is
+/// outside the mesh, however small the component.
 template <std::floating_point T>
-bool in_gdim(std::span<const T, 3> x, std::size_t gdim)
+bool in_gdim(std::span<const T> x, std::size_t gdim)
 {
-  return std::all_of(x.begin() + gdim, x.end(),
-                     [](T v) { return v == T(0); });
+  return x.size() <= gdim
+         or std::all_of(x.begin() + gdim, x.end(),
+                        [](T v) { return v == T(0); });
 }
 
 /// For each point, the first of its candidate cells that contains it
@@ -75,7 +78,7 @@ std::vector<std::int32_t> containing_cells(
   std::vector<std::int32_t> cells(points.size() / 3, -1);
   for (std::size_t i = 0; i < cells.size(); ++i)
   {
-    std::span<const T, 3> x(points.data() + 3 * i, 3);
+    std::span<const T> x = points.subspan(3 * i, 3);
     if (!in_gdim(x, gdim))
       continue;
     for (const std::int32_t c : candidates.links(i))
@@ -91,7 +94,8 @@ std::vector<std::int32_t> containing_cells(
 }
 
 /// For each point, the first of its candidate cells within gjk_tol of
-/// it, or -1
+/// it, or -1. Points off the space of a mesh of lower gdim are in no
+/// cell, as in containing_cells.
 /// @param points Points padded to 3 components, row-major
 template <std::floating_point T>
 std::vector<std::int32_t> colliding_cells_gjk(
@@ -99,9 +103,12 @@ std::vector<std::int32_t> colliding_cells_gjk(
   const dolfinx::graph::AdjacencyList<std::int32_t>& candidates,
   std::span<const T> points)
 {
+  const std::size_t gdim = mesh.geometry().dim();
   std::vector<std::int32_t> cells(points.size() / 3, -1);
   for (std::size_t i = 0; i < cells.size(); ++i)
   {
+    if (!in_gdim(points.subspan(3 * i, 3), gdim))
+      continue;
     std::array<T, 3> x;
     std::copy_n(points.begin() + 3 * i, 3, x.begin());
     cells[i] = dolfinx::geometry::compute_first_colliding_cell(
@@ -575,12 +582,11 @@ std::int32_t Particles<T>::relocate(
   {
     std::span<const T> xp_all = x.subspan(p * xdim, xdim);
     std::copy_n(xp_all.begin(), ncopy, xp.begin());
-    const bool in_gdim = std::all_of(xp_all.begin() + ncopy, xp_all.end(),
-                                     [](T v) { return v == T(0); });
     const walk::Walk w
-      = in_gdim ? walker.locate(std::span<const T>(xp.data(), gdim),
-                                _particle_to_cell[p])
-                : walk::Walk{};
+      = in_gdim(xp_all, gdim)
+          ? walker.locate(std::span<const T>(xp.data(), gdim),
+                          _particle_to_cell[p])
+          : walk::Walk{};
     const std::int32_t steps = walk::max_walk_steps - w.steps;
     if (w.found and w.cell < num_owned_cells)
       _particle_to_cell[p] = w.cell;

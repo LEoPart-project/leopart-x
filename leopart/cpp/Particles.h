@@ -299,7 +299,8 @@ public:
   /// with more than one cell type, or gdim above tdim) it is within an
   /// absolute distance of 1e-6 instead. On a mesh of lower gdim than
   /// the particles' positions, a particle with a non-zero component
-  /// beyond gdim is outside the mesh.
+  /// beyond gdim is outside the mesh, however small the component, with
+  /// either test.
   ///
   /// Afterwards the particles are indexed over the cells of \p mesh.
   ///
