@@ -337,7 +337,7 @@ def test_relocate_keeps_particles_on_their_cells_vertices(cell_type, dtype):
     x = mesh.geometry.x[dofmap.reshape(-1), :gdim]
     cells = np.repeat(np.arange(dofmap.shape[0], dtype=np.int32),
                       dofmap.shape[1])
-    ptcls = pyleopart.Particles(mesh.comm, np.ascontiguousarray(x), cells)
+    ptcls = pyleopart.Particles(mesh.comm, x, cells)
     ptcls.add_field("cell", [1], np.int32)
     ptcls.field("cell").data()[:, 0] = ptcls.particle_to_cell()
 
