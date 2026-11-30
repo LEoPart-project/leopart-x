@@ -89,8 +89,8 @@ public:
   /// order given only if \p cells is non-decreasing. Particles with a
   /// negative cell are dropped, and are not given a global ID.
   Particles(
-    MPI_Comm comm, const std::vector<T>& x,
-    const std::vector<std::int32_t>& cells, const std::size_t gdim);
+    MPI_Comm comm, std::span<const T> x,
+    std::span<const std::int32_t> cells, const std::size_t gdim);
 
   // Copy constructor
   Particles(const Particles& ptcls) = delete;

@@ -57,7 +57,7 @@ template<std::floating_point T>
 std::tuple<std::vector<T>, std::vector<std::int32_t>>
 mesh_fill(
   const dolfinx::mesh::Mesh<T>& mesh,
-  std::span<const std::size_t> np_per_cell,
+  std::span<const std::int32_t> np_per_cell,
   std::span<const std::int32_t> cells,
   const std::optional<std::size_t>& seed_int = std::nullopt)
 {
@@ -97,7 +97,7 @@ mesh_fill(
   for (std::size_t i = 0; i < idxs; ++i)
   {
     const std::int32_t c = cells[i];
-    const std::size_t np = np_per_cell[i];
+    const std::size_t np = static_cast<std::size_t>(np_per_cell[i]);
 
     // Generate coordinates on reference element
     const std::array<std::size_t, 2> Xshape = {np, tdim};
@@ -154,7 +154,8 @@ mesh_fill(
   const int num_cells = map->size_local();
   std::vector<std::int32_t> cells(num_cells, 0);
   std::iota(cells.begin(), cells.end(), 0);
-  const std::vector<std::size_t> np_per_cell_vec(num_cells, np_per_cell);
+  const std::vector<std::int32_t> np_per_cell_vec(
+    num_cells, static_cast<std::int32_t>(np_per_cell));
   return mesh_fill(mesh, np_per_cell_vec, cells, seed);
 }
 

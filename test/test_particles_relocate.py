@@ -45,7 +45,8 @@ def test_relocate_single_particle_per_process(cell_type, dtype, relocation):
 
     # Every particle starts in cell 0, which for relocate is where its
     # walk starts
-    getattr(ptcls, relocation)(mesh._cpp_object, np.arange(xp.shape[0]))
+    getattr(ptcls, relocation)(
+        mesh._cpp_object, np.arange(xp.shape[0], dtype=np.int32))
 
     num_expected = 4 if mesh.geometry.dim == 2 else 8
     num_expected *= mesh.comm.size
