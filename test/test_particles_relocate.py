@@ -347,11 +347,12 @@ def test_relocate_keeps_particles_on_their_cells_vertices(cell_type, dtype):
                           ptcls.field("cell").data()[:, 0])
 
 
+@pytest.mark.parametrize("off_plane", [0.5, 1e-9])
 @pytest.mark.parametrize("relocation", ["relocate", "relocate_bbox"])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
 def test_relocate_deletes_particles_leaving_the_mesh(cell_type, dtype,
-                                                     relocation):
+                                                     relocation, off_plane):
     mesh = create_mesh(cell_type, dtype, 4)
     gdim = mesh.geometry.dim
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
@@ -363,14 +364,15 @@ def test_relocate_deletes_particles_leaving_the_mesh(cell_type, dtype,
     ptcls.add_field("leaves", [1], np.int8)
 
     # Every third particle leaves the mesh through the boundary. In 2D,
-    # every fifth that stays leaves the plane instead.
+    # every fifth that stays leaves the plane instead, by however little:
+    # a mesh in the plane z = 0 contains no point off it.
     xp = ptcls.x().data()
     leaves = np.arange(xp.shape[0]) % 3 == 0
     xp[leaves, 0] += 2.0
     if gdim == 2:
-        off_plane = ~leaves & (np.arange(xp.shape[0]) % 5 == 0)
-        xp[off_plane, 2] = 0.5
-        leaves |= off_plane
+        lifted = ~leaves & (np.arange(xp.shape[0]) % 5 == 0)
+        xp[lifted, 2] = off_plane
+        leaves |= lifted
     ptcls.field("leaves").data()[:, 0] = leaves
     num_staying = mesh.comm.allreduce(np.count_nonzero(~leaves), op=MPI.SUM)
 
@@ -379,6 +381,51 @@ def test_relocate_deletes_particles_leaving_the_mesh(cell_type, dtype,
     assert mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
         == num_staying
     assert not np.any(ptcls.field("leaves").data())
+
+
+@pytest.mark.parametrize("scale", [1e-3, 1.0, 1e3])
+@pytest.mark.parametrize("relocation", ["relocate", "relocate_bbox"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_tolerance_is_relative_to_cell_size(cell_type, dtype,
+                                                     relocation, scale):
+    # Particles just outside the boundary x = 0 are kept, in a cell next
+    # to it, if they are within a small fraction of a cell width of it,
+    # and deleted if they are further, whatever the scale of the mesh and
+    # on any number of processes. relocate's walk and relocate_bbox, on
+    # one process or several, test containment alike, in reference
+    # coordinates with a tolerance of 1e-6. An absolute tolerance would
+    # keep both kinds of particle on a small mesh and delete both on a
+    # large one.
+    n = 4
+    mesh = create_mesh(cell_type, dtype, n)
+    mesh.geometry.x[:] *= scale
+    gdim = mesh.geometry.dim
+    h = scale / n
+    reference_tol = 1e-6
+
+    # Within 0.01 of the tolerance, scaled by the cell width, and beyond
+    # 100 times it: further than the test accepts on any of these cells,
+    # whose Jacobians have norm at most 3 h
+    tangential = np.array(np.meshgrid(*[[0.3, 0.7]] * (gdim - 1)))
+    tangential = scale * tangential.reshape((gdim - 1, -1)).T
+    offsets = {True: -0.01 * reference_tol * h, False: -100 * reference_tol * h}
+    xp = np.vstack([np.c_[np.full(tangential.shape[0], offsets[kept]),
+                          tangential] for kept in (True, False)])
+    xp = np.ascontiguousarray(xp, dtype=dtype)
+    kept = np.repeat([1, 0], tangential.shape[0]).astype(np.int8)
+    if mesh.comm.rank != 0:
+        xp, kept = xp[:0], kept[:0]
+    ptcls = pyleopart.Particles(mesh.comm, xp,
+                                np.zeros(xp.shape[0], dtype=np.int32))
+    ptcls.add_field("kept", [1], np.int8)
+    ptcls.field("kept").data()[:, 0] = kept
+
+    getattr(ptcls, relocation)(mesh._cpp_object)
+
+    num_kept = mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    assert num_kept == tangential.shape[0]
+    assert all_ranks(mesh.comm, np.all(ptcls.field("kept").data() == 1))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

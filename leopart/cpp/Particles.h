@@ -287,10 +287,19 @@ public:
     const dolfinx::mesh::Mesh<T>& mesh,
     std::span<const std::int32_t> pidxs);
 
-  /// Using a bounding box tree, compute the colliding cells of the
+  /// Using a bounding box tree, find the cell containing each of the
   /// provided process local particles, and assign them to those cells,
   /// sending them to another process if it owns the cell. Particles
   /// outside the mesh are deleted.
+  ///
+  /// A particle is in a cell if its reference coordinates are within
+  /// walk::reference_tol (1e-6) of the reference cell, as in relocate(),
+  /// so within a distance relative to the cell's size. On meshes this
+  /// test does not apply to (see walk::ReferenceContainment::supported:
+  /// with more than one cell type, or gdim above tdim) it is within an
+  /// absolute distance of 1e-6 instead. On a mesh of lower gdim than
+  /// the particles' positions, a particle with a non-zero component
+  /// beyond gdim is outside the mesh.
   ///
   /// Afterwards the particles are indexed over the cells of \p mesh.
   ///
@@ -335,12 +344,10 @@ public:
   /// faster.
   ///
   /// Both methods assign each particle to an owned cell that contains
-  /// it, but may choose differently for a particle on a facet shared by
-  /// two cells or two processes: the walk keeps the cell or process it
-  /// reaches first. They also accept points slightly outside a cell
-  /// differently: the walk within 1e-6 in the cell's reference
-  /// coordinates (walk::reference_tol), so relative to the cell's size,
-  /// and relocate_bbox within an absolute distance of 1e-6.
+  /// it, with the same test (see relocate_bbox), so they keep and delete
+  /// the same particles. They may choose differently for a particle on
+  /// a facet shared by two cells or two processes, which both contain
+  /// it: the walk keeps the cell or process it reaches first.
   ///
   /// Collective over the communicator of \p mesh, as relocate_bbox. On
   /// first use on a mesh, creates its facets and the connectivities
@@ -374,7 +381,7 @@ public:
     /// (dest_owner.size(), 3).
     std::vector<T> dest_points;
 
-    /// Cell of this process containing, or else closest to, each point
+    /// Cell of this process containing each point
     std::vector<std::int32_t> dest_cells;
 
     /// dest_fields[h] holds the values of the field with handle h, as a
@@ -390,20 +397,19 @@ public:
   /// @brief Globally determine cell ownerships of particles' positions,
   /// and send each particle's data to the process owning its position.
   ///
-  /// Ownerships is determined by finding the processes with which
-  /// the provided points collide. Cell collision is then employed
-  /// on the colliding processes' cells to determine ownership.
-  /// If no collision is found, ownership is given to the cell which
-  /// minimises the l2 distance from the cell using the GJK algorithm.
+  /// Each point is sent to the processes whose cells' bounding boxes,
+  /// padded, contain it. Each of those tests the point against its
+  /// candidate cells with the containment test of relocate_bbox, and
+  /// the point's owner is the process of lowest rank that found a cell
+  /// containing it. A point no process found is outside the mesh, and
+  /// has no owner.
   ///
   /// @param[in] mesh The mesh
   /// @param[in] pidxs Particles whose positions to locate
-  /// @param[in] padding Padding of the cells' bounding boxes
   /// @note Only looks through cells owned by the process
   PointOwnership determine_point_ownership(
     const dolfinx::mesh::Mesh<T>& mesh,
-    std::span<const std::int32_t> pidxs,
-    T padding=1.0e-4);
+    std::span<const std::int32_t> pidxs);
 
   /// @brief Generate particles such that a minimum number per mesh cell
   /// is available

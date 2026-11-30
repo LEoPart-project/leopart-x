@@ -13,6 +13,7 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx.h>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -23,8 +24,10 @@ namespace md = dolfinx::md;
 
 /// Tolerance of the containment test in reference coordinates: a point
 /// is in a cell if its reference coordinates are within this distance of
-/// the reference cell. It is relative to the cell's size, unlike
-/// dolfinx::geometry::compute_colliding_cells' absolute distance of 1e-6.
+/// every facet of the reference cell. It is relative to the cell's size,
+/// unlike dolfinx::geometry::compute_colliding_cells' absolute distance
+/// of 1e-6. Every relocation uses it, walking or searching bounding
+/// boxes, on the meshes ReferenceContainment supports.
 constexpr double reference_tol = 1.0e-6;
 
 /// Largest number of cells a walk visits before giving up. A time step
@@ -51,39 +54,26 @@ struct Walk
   int steps = 0;
 };
 
-/// Locates points in the local cells of a mesh, owned and ghost, by
-/// walking from a given cell to its neighbours, through the facet the
-/// point lies beyond, until a cell contains the point.
-///
-/// Each step pulls the point back to the reference coordinates of the
-/// current cell, where containment is a test against the reference
-/// cell's facets, using reference_tol. The walk passes through ghost
-/// cells as through owned ones, so the cell found may be a ghost, which
-/// another process owns. A walk that would leave the local cells
-/// through a facet of a ghost cell stops there, unfound, so that the
-/// ghost cell's owner can continue it. The walk fails, so that the
-/// caller can fall back to a global search, if it would leave the local
-/// cells through a facet of an owned cell: an exterior facet, or on a
-/// mesh without ghost cells a facet on the process boundary. It also
-/// fails if a non-affine pull-back does not converge, or after the
-/// given number of cells.
+/// Tests whether points are in cells of a mesh, in the cells' reference
+/// coordinates: a point is in a cell if, pulled back to the reference
+/// cell, it is within reference_tol of every reference facet.
 ///
 /// The pull-back uses coordinates relative to the cell's first node, so
 /// that its rounding is at the scale of the cell rather than of the
 /// coordinates (see utils::cell_nodes_relative_to_first). Otherwise, in
-/// float32, on fine meshes or far from the origin, the walk can misjudge
+/// float32, on fine meshes or far from the origin, the test can misjudge
 /// which side of a facet the point is on. On a non-affine cell the error
-/// still grows with how far the point is
-/// outside the cell, so in float32 a pull-back from around ten cells
-/// away may not converge, and the walk fails.
+/// still grows with how far the point is outside the cell, so in float32
+/// a pull-back from around ten cells away may not converge, and the
+/// point is taken to be outside.
 ///
-/// Consecutive calls from the same cell reuse its geometry, so
-/// locating points in the order of their cells is fastest.
+/// Consecutive tests in the same cell reuse its geometry, so testing
+/// points in the order of their cells is fastest.
 template <std::floating_point T>
-class CellWalker
+class ReferenceContainment
 {
 public:
-  /// Whether CellWalker supports the mesh: one cell type, with the
+  /// Whether the test applies to the mesh: one cell type, with the
   /// topological and geometric dimensions equal. Elsewhere a point
   /// within tolerance of a cell's reference coordinates could be far
   /// from the cell.
@@ -94,26 +84,59 @@ public:
            and mesh.topology()->dim() == mesh.geometry().dim();
   }
 
-  /// @pre supported(mesh), and the mesh's facet-to-cell and
-  /// cell-to-facet connectivities exist
-  explicit CellWalker(const dolfinx::mesh::Mesh<T>& mesh)
+  /// Padding of the bounding boxes of a supported mesh's cells within
+  /// which every point the test accepts in the cell lies, so that a
+  /// search of the padded boxes finds every cell that may contain a
+  /// point. Relative to the largest cell on this process, like the
+  /// tolerance.
+  ///
+  /// A point accepted in a cell is within 4 reference_tol of the
+  /// reference cell (near the vertices of the reference tetrahedron
+  /// other than its origin; less on other cells), so on an affine cell
+  /// within 4 reference_tol |J| of the cell. |J| is at most sqrt(tdim)
+  /// times the longest edge, which is at most the diagonal of the
+  /// cell's bounding box. The factor of 16 leaves room for non-affine
+  /// cells, whose Jacobian varies.
+  static T padding(const dolfinx::mesh::Mesh<T>& mesh)
+  {
+    const std::size_t gdim = mesh.geometry().dim();
+    std::span<const T> x_g = mesh.geometry().x();
+    auto x_dofmap = mesh.geometry().dofmaps().front();
+    const std::int32_t num_cells
+      = mesh.topology()->index_map(mesh.topology()->dim())->size_local();
+    T diag2 = 0;
+    for (std::int32_t c = 0; c < num_cells; ++c)
+    {
+      std::array<T, 3> lo, hi;
+      lo.fill(std::numeric_limits<T>::max());
+      hi.fill(std::numeric_limits<T>::lowest());
+      for (std::size_t n = 0; n < x_dofmap.extent(1); ++n)
+      {
+        const std::size_t pos = 3 * x_dofmap(c, n);
+        for (std::size_t j = 0; j < gdim; ++j)
+        {
+          lo[j] = std::min(lo[j], x_g[pos + j]);
+          hi[j] = std::max(hi[j], x_g[pos + j]);
+        }
+      }
+      T d2 = 0;
+      for (std::size_t j = 0; j < gdim; ++j)
+        d2 += (hi[j] - lo[j]) * (hi[j] - lo[j]);
+      diag2 = std::max(diag2, d2);
+    }
+    return static_cast<T>(16 * reference_tol) * std::sqrt(diag2);
+  }
+
+  /// @pre supported(mesh)
+  explicit ReferenceContainment(const dolfinx::mesh::Mesh<T>& mesh)
       : _cmap(mesh.geometry().cmaps().front()),
         _x_dofmap(mesh.geometry().dofmaps().front()),
         _x_g(mesh.geometry().x()), _gdim(mesh.geometry().dim()),
-        _tdim(mesh.topology()->dim()),
-        _num_owned_cells(
-          mesh.topology()->index_map(_tdim)->size_local()),
-        _num_cells(_num_owned_cells
-                   + mesh.topology()->index_map(_tdim)->num_ghosts()),
-        _c_to_f(mesh.topology()->connectivity(_tdim, _tdim - 1)),
-        _f_to_c(mesh.topology()->connectivity(_tdim - 1, _tdim)),
-        _coords_b(_cmap.dim() * _gdim)
+        _tdim(mesh.topology()->dim()), _coords_b(_cmap.dim() * _gdim)
   {
     if (!supported(mesh))
-      throw std::invalid_argument("Mesh not supported by CellWalker");
-    if (!_c_to_f or !_f_to_c)
-      throw std::runtime_error(
-        "CellWalker needs the mesh's cell-facet connectivities");
+      throw std::invalid_argument(
+        "Mesh not supported by ReferenceContainment");
 
     // Reference facets as planes n . X = n . v, with unit outward
     // normal n and v a vertex of the facet. Local facet f of a cell is
@@ -160,62 +183,57 @@ public:
     }
   }
 
-  /// Walk from \p cell to the cell containing a point
+  /// Where a point lies relative to a cell
+  struct Position
+  {
+    /// Whether the point is in the cell
+    bool inside = false;
+
+    /// If not inside, the local facet of the cell the point is furthest
+    /// beyond, or -1 if there is none: the pull-back failed or gave NaN
+    int exit = -1;
+  };
+
+  /// Where the point \p x, gdim components, lies relative to the local
+  /// cell \p cell
   ///
-  /// @param x The point, gdim components
-  /// @param cell The local cell to start from. A negative cell fails the
-  /// walk.
-  /// @param max_steps The largest number of cells to visit
-  /// @return Where the walk ended (see Walk and the class description).
-  /// A failed walk has cell -1, though the point may still be in the
-  /// mesh.
-  Walk locate(std::span<const T> x, std::int32_t cell,
-              int max_steps = max_walk_steps)
+  /// Always inlined: called from CellWalker::locate's loop, it was
+  /// otherwise not inlined there, and the small-step walk took 10-15%
+  /// longer than with the test written in the loop.
+  [[gnu::always_inline]] Position locate(std::span<const T> x,
+                                         std::int32_t cell)
   {
     std::array<T, 3> X;
-    for (int step = 0; step < max_steps; ++step)
+    if (!pull_back(cell, x, X))
+      return {};
+
+    // Signed distance of X beyond each reference facet. The point is
+    // inside if no distance exceeds the tolerance, and otherwise
+    // leaves through the facet it is furthest beyond. A NaN distance
+    // is neither inside nor an exit.
+    bool inside = true;
+    int exit = -1;
+    double furthest = reference_tol;
+    for (std::size_t f = 0; f < _num_facets; ++f)
     {
-      if (cell < 0 or cell >= _num_cells or !pull_back(cell, x, X))
-        return {};
-
-      // Signed distance of X beyond each reference facet. The point is
-      // inside if no distance exceeds the tolerance, and otherwise
-      // leaves through the facet it is furthest beyond. A NaN distance
-      // is neither inside nor an exit.
-      bool inside = true;
-      int exit = -1;
-      double furthest = reference_tol;
-      for (std::size_t f = 0; f < _num_facets; ++f)
+      double d = -_offsets[f];
+      for (std::size_t i = 0; i < _tdim; ++i)
+        d += _normals[f * _tdim + i] * X[i];
+      inside = inside and d <= reference_tol;
+      if (d > furthest)
       {
-        double d = -_offsets[f];
-        for (std::size_t i = 0; i < _tdim; ++i)
-          d += _normals[f * _tdim + i] * X[i];
-        inside = inside and d <= reference_tol;
-        if (d > furthest)
-        {
-          furthest = d;
-          exit = static_cast<int>(f);
-        }
+        furthest = d;
+        exit = static_cast<int>(f);
       }
-      if (inside)
-        return {.cell = cell, .found = true, .steps = step + 1};
-      if (exit < 0)
-        return {};
-
-      // A facet with one local cell is exterior, on the process
-      // boundary, or on the outside of the ghost cells. Beyond a ghost
-      // cell, its owner can continue the walk.
-      const std::int32_t facet = _c_to_f->links(cell)[exit];
-      std::span<const std::int32_t> cells = _f_to_c->links(facet);
-      if (cells.size() != 2)
-      {
-        if (cell >= _num_owned_cells)
-          return {.cell = cell, .found = false, .steps = step + 1};
-        return {};
-      }
-      cell = cells[0] == cell ? cells[1] : cells[0];
     }
-    return {};
+    return {.inside = inside, .exit = inside ? -1 : exit};
+  }
+
+  /// Whether the point \p x, gdim components, is in the local cell
+  /// \p cell
+  bool contains(std::span<const T> x, std::int32_t cell)
+  {
+    return locate(x, cell).inside;
   }
 
 private:
@@ -288,10 +306,6 @@ private:
   std::span<const T> _x_g;
   std::size_t _gdim;
   std::size_t _tdim;
-  std::int32_t _num_owned_cells;
-  std::int32_t _num_cells;
-  std::shared_ptr<const dolfinx::graph::AdjacencyList<std::int32_t>> _c_to_f;
-  std::shared_ptr<const dolfinx::graph::AdjacencyList<std::int32_t>> _f_to_c;
 
   // Reference facet f is the plane _normals[f] . X = _offsets[f]
   std::size_t _num_facets = 0;
@@ -309,6 +323,102 @@ private:
   std::array<T, 3> _origin{};
   std::vector<T> _coords_b;
   std::array<T, 9> _K{};
+};
+
+/// Locates points in the local cells of a mesh, owned and ghost, by
+/// walking from a given cell to its neighbours, through the facet the
+/// point lies beyond, until a cell contains the point.
+///
+/// Each step tests the point against the current cell in reference
+/// coordinates (see ReferenceContainment). The walk passes through
+/// ghost cells as through owned ones, so the cell found may be a ghost,
+/// which another process owns. A walk that would leave the local cells
+/// through a facet of a ghost cell stops there, unfound, so that the
+/// ghost cell's owner can continue it. The walk fails, so that the
+/// caller can fall back to a global search, if it would leave the local
+/// cells through a facet of an owned cell: an exterior facet, or on a
+/// mesh without ghost cells a facet on the process boundary. It also
+/// fails if a non-affine pull-back does not converge, or after the
+/// given number of cells.
+///
+/// Consecutive calls from the same cell reuse its geometry, so
+/// locating points in the order of their cells is fastest.
+template <std::floating_point T>
+class CellWalker
+{
+public:
+  /// Whether CellWalker supports the mesh (see
+  /// ReferenceContainment::supported)
+  static bool supported(const dolfinx::mesh::Mesh<T>& mesh)
+  {
+    return ReferenceContainment<T>::supported(mesh);
+  }
+
+  /// @pre supported(mesh), and the mesh's facet-to-cell and
+  /// cell-to-facet connectivities exist
+  explicit CellWalker(const dolfinx::mesh::Mesh<T>& mesh)
+      : _containment(mesh),
+        _num_owned_cells(mesh.topology()
+                           ->index_map(mesh.topology()->dim())
+                           ->size_local()),
+        _num_cells(_num_owned_cells
+                   + mesh.topology()
+                       ->index_map(mesh.topology()->dim())
+                       ->num_ghosts()),
+        _c_to_f(mesh.topology()->connectivity(mesh.topology()->dim(),
+                                              mesh.topology()->dim() - 1)),
+        _f_to_c(mesh.topology()->connectivity(mesh.topology()->dim() - 1,
+                                              mesh.topology()->dim()))
+  {
+    if (!_c_to_f or !_f_to_c)
+      throw std::runtime_error(
+        "CellWalker needs the mesh's cell-facet connectivities");
+  }
+
+  /// Walk from \p cell to the cell containing a point
+  ///
+  /// @param x The point, gdim components
+  /// @param cell The local cell to start from. A negative cell fails the
+  /// walk.
+  /// @param max_steps The largest number of cells to visit
+  /// @return Where the walk ended (see Walk and the class description).
+  /// A failed walk has cell -1, though the point may still be in the
+  /// mesh.
+  Walk locate(std::span<const T> x, std::int32_t cell,
+              int max_steps = max_walk_steps)
+  {
+    for (int step = 0; step < max_steps; ++step)
+    {
+      if (cell < 0 or cell >= _num_cells)
+        return {};
+      const auto [inside, exit] = _containment.locate(x, cell);
+      if (inside)
+        return {.cell = cell, .found = true, .steps = step + 1};
+      if (exit < 0)
+        return {};
+
+      // A facet with one local cell is exterior, on the process
+      // boundary, or on the outside of the ghost cells. Beyond a ghost
+      // cell, its owner can continue the walk.
+      const std::int32_t facet = _c_to_f->links(cell)[exit];
+      std::span<const std::int32_t> cells = _f_to_c->links(facet);
+      if (cells.size() != 2)
+      {
+        if (cell >= _num_owned_cells)
+          return {.cell = cell, .found = false, .steps = step + 1};
+        return {};
+      }
+      cell = cells[0] == cell ? cells[1] : cells[0];
+    }
+    return {};
+  }
+
+private:
+  ReferenceContainment<T> _containment;
+  std::int32_t _num_owned_cells;
+  std::int32_t _num_cells;
+  std::shared_ptr<const dolfinx::graph::AdjacencyList<std::int32_t>> _c_to_f;
+  std::shared_ptr<const dolfinx::graph::AdjacencyList<std::int32_t>> _f_to_c;
 };
 
 } // namespace leopart::walk
