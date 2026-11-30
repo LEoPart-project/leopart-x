@@ -120,20 +120,12 @@ mesh_fill(
 
     cmap.tabulate(0, X, Xshape, phi_b);
 
-    // Extract cell geometry, relative to the cell's first node. Rounding
-    // in the push-forward then scales with the size of the cell, rather
-    // than with its coordinates, which in single precision far from the
-    // origin can place points outside their cell. Adding the first node
-    // back rounds once, and not past a node's coordinates.
-    auto x_dofs = md::submdspan(x_dofmap, c, md::full_extent);
-    std::array<T, 3> origin{};
-    for (std::size_t j = 0; j < gdim; ++j)
-      origin[j] = x_g[3 * x_dofs[0] + j];
-    for (std::size_t k = 0; k < x_dofs.size(); ++k)
-      for (std::size_t j = 0; j < gdim; ++j)
-        coordinate_dofs(k, j) = x_g[3 * x_dofs[k] + j] - origin[j];
-
-    // Tabulate physical coordinates on cell
+    // Push forward relative to the cell's first node, so that float32
+    // points are not rounded outside their cell (see
+    // utils::cell_nodes_relative_to_first)
+    const std::array<T, 3> origin
+      = leopart::utils::cell_nodes_relative_to_first<T>(
+        x_g, x_dofmap, c, gdim, coordinate_dofs_b);
     cmap.push_forward(x, coordinate_dofs, phi);
     for (std::size_t p = 0; p < np; ++p)
       for (std::size_t j = 0; j < gdim; ++j)

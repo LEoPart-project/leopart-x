@@ -68,13 +68,12 @@ struct Walk
 /// fails if a non-affine pull-back does not converge, or after the
 /// given number of cells.
 ///
-/// The pull-back uses coordinates relative to the cell's first node.
-/// Tabulated basis values are not exact, and multiplying them by
-/// absolute coordinates scales their error by the cell's distance from
-/// the origin in cell widths. In float32, on fine meshes or far from the
-/// origin, that is enough to misjudge which side of a facet the point
-/// is on. Relative coordinates keep the error at the scale of the cell.
-/// On a non-affine cell the error still grows with how far the point is
+/// The pull-back uses coordinates relative to the cell's first node, so
+/// that its rounding is at the scale of the cell rather than of the
+/// coordinates (see utils::cell_nodes_relative_to_first). Otherwise, in
+/// float32, on fine meshes or far from the origin, the walk can misjudge
+/// which side of a facet the point is on. On a non-affine cell the error
+/// still grows with how far the point is
 /// outside the cell, so in float32 a pull-back from around ten cells
 /// away may not converge, and the walk fails.
 ///
@@ -268,12 +267,8 @@ private:
   {
     using mdspan2_t = md::mdspan<T, md::dextents<std::size_t, 2>>;
     using cmdspan2_t = md::mdspan<const T, md::dextents<std::size_t, 2>>;
-    auto dofs = md::submdspan(_x_dofmap, cell, md::full_extent);
-    for (std::size_t j = 0; j < _gdim; ++j)
-      _origin[j] = _x_g[3 * dofs[0] + j];
-    for (std::size_t i = 0; i < dofs.size(); ++i)
-      for (std::size_t j = 0; j < _gdim; ++j)
-        _coords_b[i * _gdim + j] = _x_g[3 * dofs[i] + j] - _origin[j];
+    _origin = utils::cell_nodes_relative_to_first<T>(_x_g, _x_dofmap, cell,
+                                                     _gdim, _coords_b);
     _cell = cell;
 
     if (_cmap.is_affine())
