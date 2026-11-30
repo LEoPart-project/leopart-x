@@ -58,7 +58,7 @@ def test_advect_exact_space(tableau):
     dt_vals = t_max / n_steps_vals
     for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
         xp_arr = xp if mesh.comm.rank == 0 else np.array([], dtype=np.double)
-        ptcls = pyleopart.Particles(xp_arr, [0] * xp_arr.shape[0])
+        ptcls = pyleopart.Particles(mesh.comm, xp_arr, [0] * xp_arr.shape[0])
         ptcls.add_field("idx", [1])
         if mesh.comm.rank == 0:
             ptcls.field("idx").data().T[:] = np.arange(xp.shape[0],
@@ -97,7 +97,7 @@ def test_tableau_check_and_create_fields(gdim, tableau):
     xp, p2c = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
     if gdim == 2:
         xp = np.c_[xp, np.zeros_like(xp[:, 0])]
-    ptcls = pyleopart.Particles(xp, p2c)
+    ptcls = pyleopart.Particles(mesh.comm, xp, p2c)
 
     tableau.check_and_create_fields(ptcls)
 

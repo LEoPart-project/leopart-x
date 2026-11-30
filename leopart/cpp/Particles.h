@@ -16,6 +16,7 @@
 #include <tuple>
 #include <vector>
 
+#include <dolfinx/common/MPI.h>
 
 namespace dolfinx
 {
@@ -41,6 +42,14 @@ namespace leopart
 /// Process local particle and cell indices, and counts of them, are
 /// std::int32_t, as are DOLFINx's local indices. A process holds at most
 /// std::numeric_limits<std::int32_t>::max() particles.
+///
+/// Every particle has a global ID, a std::int64_t unique across the
+/// processes of the communicator, which stays with the particle when it
+/// is sorted or sent to another process. IDs are assigned collectively
+/// when particles are created, numbering them in order: the particles
+/// of process 0 in the order given, then those of process 1, and so on,
+/// continuing from the largest ID previously assigned. IDs of deleted
+/// particles are not reused.
 template <std::floating_point T>
 class Particles
 {
@@ -51,12 +60,14 @@ public:
   /// which interface with DOLFINx geometry pad these to three components
   /// internally.
   ///
+  /// Collective over \p comm, which is duplicated.
+  ///
   /// @note The particles are stored sorted by cell, so they are in the
   /// order given only if \p cells is non-decreasing. Particles with a
-  /// negative cell are dropped.
+  /// negative cell are dropped, and are not given a global ID.
   Particles(
-    const std::vector<T>& x, const std::vector<std::int32_t>& cells,
-    const std::size_t gdim);
+    MPI_Comm comm, const std::vector<T>& x,
+    const std::vector<std::int32_t>& cells, const std::size_t gdim);
 
   // Copy constructor
   Particles(const Particles& ptcls) = delete;
@@ -94,7 +105,18 @@ public:
     return _particle_to_cell;
   }
 
-  /// Add particles. Every field of a new particle is zero.
+  /// Global ID of each particle (see the class description)
+  std::span<const std::int64_t> global_ids() const
+  {
+    return _global_ids.data();
+  }
+
+  /// The communicator over which global IDs are unique
+  MPI_Comm comm() const { return _comm.comm(); }
+
+  /// Add particles. Every field of a new particle is zero. Collective:
+  /// every process calls it, possibly with no particles, to assign the
+  /// new particles' global IDs.
   ///
   /// @param x Positions, shape `(cells.size(), x().value_size())`,
   /// row-major
@@ -164,6 +186,10 @@ public:
   ///
   /// Afterwards the particles are indexed over the cells of \p mesh.
   ///
+  /// Collective over the communicator of \p mesh, which must have the
+  /// same processes, in the same order, as comm(); otherwise
+  /// std::invalid_argument is thrown.
+  ///
   /// @note Changes particle indices (see the class description).
   void relocate_bbox(
     const dolfinx::mesh::Mesh<T>& mesh,
@@ -186,19 +212,20 @@ public:
   /// @param[in] points Points to check for collision (`shape=(num_points,
   /// 3)`). Storage is row-major.
   /// @return Tuple (src_owner, dest_owner, dest_points,
-  /// dest_cells, dest_data). src_owner is a list of the ranks on which
+  /// dest_cells, dest_data, dest_global_ids). src_owner is a list of the ranks on which
   /// each input point is initialised. dest_owner is a list of ranks found to own
   /// the input ranks. dest_points is the original point data communicated to 
   /// the dest_owner rank. dest_cells contains the corresponding cell owning each
   /// point entry in dest_points. dest_data is any corresponding data from
-  /// the particles' fields.
+  /// the particles' fields, and dest_global_ids the particles' global IDs.
   ///
   /// @note dest_owner is sorted
   /// @note Returns -1 if no colliding process is found
   /// @note dest_points is flattened row-major, shape (dest_owner.size(), 3)
   /// @note Only looks through cells owned by the process
   std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>, std::vector<T>,
-            std::vector<std::int32_t>, std::map<std::string, std::vector<T>>>
+            std::vector<std::int32_t>, std::map<std::string, std::vector<T>>,
+            std::vector<std::int64_t>>
   determine_point_ownership(
     const dolfinx::mesh::Mesh<T>& mesh,
     std::span<const std::int32_t> pidxs,
@@ -209,6 +236,8 @@ public:
   ///
   /// @note The underlying particles are assumed to be configured for
   ///       the provided mesh. Consider relocating particles prior to call.
+  /// @note Collective over comm(), to assign the new particles' global
+  ///       IDs.
   ///
   /// @param[in] np_per_cell Minimum number of particles per cell
   void generate_minimum_particles_per_cell(
@@ -221,12 +250,21 @@ private:
   /// Throw std::out_of_range unless every index is that of a particle
   void check_indices(std::span<const std::int32_t> pidxs) const;
 
-  /// Append n particles to the end of storage, with every field zero
-  /// and cell zero, leaving the storage unsorted until sort_by_cell().
+  /// Append n particles to the end of storage, with every field zero,
+  /// cell zero and global ID zero, leaving the storage unsorted until
+  /// sort_by_cell().
   /// @return Index of the first new particle
   /// @throws std::overflow_error if the number of particles would exceed
   /// the largest std::int32_t
   std::int32_t append(std::size_t n);
+
+  /// Give each entry of \p ids a new global ID, in order. Collective
+  /// over comm().
+  void assign_new_global_ids(std::span<std::int64_t> ids);
+
+  /// Throw std::invalid_argument unless \p comm has the same processes,
+  /// in the same order, as comm()
+  void check_comm(MPI_Comm comm) const;
 
   /// Reorder the particles so that each cell's particles are a
   /// contiguous range of indices, in increasing cell order, and drop
@@ -250,5 +288,14 @@ private:
   // Data in fields over particles
   Field<T> _x;
   std::map<std::string, Field<T>> _fields;
+
+  // Global ID of each particle, permuted with the fields
+  Field<std::int64_t> _global_ids;
+
+  // Communicator over which global IDs are unique
+  dolfinx::MPI::Comm _comm;
+
+  // The next global ID to assign. The same on every process.
+  std::int64_t _next_global_id = 0;
 };
 } // namespace leopart

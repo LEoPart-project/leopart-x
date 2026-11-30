@@ -28,11 +28,13 @@ void check_num_particles(std::size_t n)
 } // namespace
 
 template <std::floating_point T>
-Particles<T>::Particles(const std::vector<T>& x,
+Particles<T>::Particles(MPI_Comm comm, const std::vector<T>& x,
                         const std::vector<std::int32_t>& cells,
                         const std::size_t gdim) :
                         _particle_to_cell(cells),
-                        _x("x", {gdim}, cells.size())
+                        _x("x", {gdim}, cells.size()),
+                        _global_ids("global_id", {}, cells.size()),
+                        _comm(comm)
 {
   if (x.size() != cells.size() * gdim)
     throw std::invalid_argument(
@@ -40,10 +42,49 @@ Particles<T>::Particles(const std::vector<T>& x,
   check_num_particles(cells.size());
   std::copy(x.cbegin(), x.cend(), _x.data().begin());
 
-  // Negative cells, conventionally -1, mark particles to drop
+  // Negative cells, conventionally -1, mark particles to drop. The rest
+  // are given global IDs in the order given.
+  std::vector<std::int64_t> ids;
   for (std::int32_t& c : _particle_to_cell)
     c = std::max(c, INVALID_CELL);
+  ids.resize(std::ranges::count_if(
+    _particle_to_cell, [](std::int32_t c) { return c != INVALID_CELL; }));
+  assign_new_global_ids(ids);
+  std::span<std::int64_t> gids = _global_ids.data();
+  for (std::size_t p = 0, i = 0; p < _particle_to_cell.size(); ++p)
+  {
+    if (_particle_to_cell[p] != INVALID_CELL)
+      gids[p] = ids[i++];
+  }
+
   sort_by_cell(0);
+}
+//------------------------------------------------------------------------
+template <std::floating_point T>
+void Particles<T>::assign_new_global_ids(std::span<std::int64_t> ids)
+{
+  // Processes number their new particles consecutively, in rank order
+  const std::int64_t num_local = ids.size();
+  std::int64_t offset = 0;
+  MPI_Exscan(&num_local, &offset, 1, MPI_INT64_T, MPI_SUM, _comm.comm());
+  if (dolfinx::MPI::rank(_comm.comm()) == 0)
+    offset = 0; // MPI_Exscan leaves rank 0's result undefined
+  std::int64_t num_global = 0;
+  MPI_Allreduce(&num_local, &num_global, 1, MPI_INT64_T, MPI_SUM,
+                _comm.comm());
+
+  std::iota(ids.begin(), ids.end(), _next_global_id + offset);
+  _next_global_id += num_global;
+}
+//------------------------------------------------------------------------
+template <std::floating_point T>
+void Particles<T>::check_comm(MPI_Comm comm) const
+{
+  int result = MPI_UNEQUAL;
+  MPI_Comm_compare(_comm.comm(), comm, &result);
+  if (result != MPI_IDENT and result != MPI_CONGRUENT)
+    throw std::invalid_argument(
+      "Communicator differs from the particles' communicator");
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
@@ -64,6 +105,7 @@ std::int32_t Particles<T>::append(std::size_t n)
   _x.resize(first + n);
   for (auto& [name, f] : _fields)
     f.resize(first + n);
+  _global_ids.resize(first + n);
   _particle_to_cell.resize(first + n, 0);
   return static_cast<std::int32_t>(first);
 }
@@ -82,6 +124,7 @@ std::vector<std::int32_t> Particles<T>::add_particles(
   const std::int32_t first = append(cells.size());
   std::copy(x.begin(), x.end(), _x.data().begin() + first * xdim);
   std::copy(cells.begin(), cells.end(), _particle_to_cell.begin() + first);
+  assign_new_global_ids(_global_ids.data().subspan(first));
   sort_by_cell(num_cells());
 
   // The sort is stable and the new particles were appended, so in each
@@ -162,6 +205,7 @@ void Particles<T>::sort_by_cell(std::int32_t num_cells)
     _x.gather(src);
     for (auto& [name, f] : _fields)
       f.gather(src);
+    _global_ids.gather(src);
   }
 
   _particle_to_cell.resize(num_particles);
@@ -232,6 +276,7 @@ void Particles<T>::relocate_bbox(
 {
   dolfinx::common::Timer timer("leopart::Particles::relocate_bbox");
   check_indices(pidxs);
+  check_comm(mesh.comm());
 
   if (dolfinx::MPI::size(mesh.comm()) == 1)
   {
@@ -247,8 +292,8 @@ void Particles<T>::relocate_bbox(
   const std::int32_t total_cells = map->size_local();
 
   // Find ownership of the geometry points
-  const auto [src_owner, dest_owner, dest_points, dest_cells, dest_data] =
-    determine_point_ownership(mesh, pidxs);
+  const auto [src_owner, dest_owner, dest_points, dest_cells, dest_data,
+              dest_global_ids] = determine_point_ownership(mesh, pidxs);
   std::span<const T> dest_points_span(dest_points);
 
   // Particles leaving this process, to another process or out of the
@@ -280,6 +325,7 @@ void Particles<T>::relocate_bbox(
   // components.
   std::int32_t p_new = append(num_incoming);
   std::span<T> x_data = _x.data();
+  std::span<std::int64_t> gids = _global_ids.data();
   for (std::size_t i = 0; i < dest_owner.size(); ++i)
   {
     if (dest_owner[i] == rank)
@@ -287,6 +333,7 @@ void Particles<T>::relocate_bbox(
     std::copy_n(dest_points_span.begin() + i * 3, xdim,
                 x_data.begin() + p_new * xdim);
     _particle_to_cell[p_new] = dest_cells[i];
+    gids[p_new] = dest_global_ids[i];
     for (const auto& [field_name, field_data] : dest_data)
     {
       Field<T>& f = field(field_name);
@@ -322,7 +369,8 @@ void Particles<T>::relocate_bbox(
 /// @note Only looks through cells owned by the process
 template <std::floating_point T>
 std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>, std::vector<T>,
-           std::vector<std::int32_t>, std::map<std::string, std::vector<T>>>
+           std::vector<std::int32_t>, std::map<std::string, std::vector<T>>,
+           std::vector<std::int64_t>>
 Particles<T>::determine_point_ownership(
   const dolfinx::mesh::Mesh<T>& mesh,
   std::span<const std::int32_t> pidxs,
@@ -462,6 +510,34 @@ Particles<T>::determine_point_ownership(
   };
 
   forward_comm_result res_x = send_data_foward(points, 3);
+
+  // Send the global IDs in the same pattern as the points, one value
+  // per point rather than three
+  std::vector<std::int64_t> received_ids;
+  {
+    auto per_point = [](const std::vector<std::int32_t>& v)
+    {
+      std::vector<std::int32_t> w(v.size());
+      std::ranges::transform(v, w.begin(), [](std::int32_t e) { return e / 3; });
+      return w;
+    };
+    const std::vector<std::int32_t> send_sizes = per_point(res_x.send_sizes);
+    const std::vector<std::int32_t> send_offsets = per_point(res_x.send_offsets);
+    const std::vector<std::int32_t> recv_sizes = per_point(res_x.recv_sizes);
+    const std::vector<std::int32_t> recv_offsets = per_point(res_x.recv_offsets);
+
+    // Entry j of the send buffer is input point unpack_map[j]
+    std::span<const std::int64_t> gids = _global_ids.data();
+    std::vector<std::int64_t> send_ids(res_x.unpack_map.size());
+    for (std::size_t j = 0; j < send_ids.size(); ++j)
+      send_ids[j] = gids[pidxs[res_x.unpack_map[j]]];
+
+    received_ids.resize(recv_offsets.back());
+    MPI_Neighbor_alltoallv(
+      send_ids.data(), send_sizes.data(), send_offsets.data(), MPI_INT64_T,
+      received_ids.data(), recv_sizes.data(), recv_offsets.data(),
+      MPI_INT64_T, forward_comm);
+  }
 
   std::map<std::string, const forward_comm_result> field_comm_data;
   for (const auto& [field_name, field] : _fields)
@@ -706,6 +782,7 @@ Particles<T>::determine_point_ownership(
   std::vector<std::int32_t> owned_recv_cells;
 
   std::map<std::string, std::vector<T>> owned_recv_data;
+  std::vector<std::int64_t> owned_recv_ids;
 
   for (std::size_t i = 0; i < in_ranks.size(); i++)
   {
@@ -718,6 +795,7 @@ Particles<T>::determine_point_ownership(
             owned_recv_points.end(), std::next(res_x.received_data.cbegin(), 3 * j),
             std::next(res_x.received_data.cbegin(), 3 * (j + 1)));
         owned_recv_cells.push_back(closest_cells[j]);
+        owned_recv_ids.push_back(received_ids[j]);
 
         for (const auto& [field_name, field_comm_res] : field_comm_data)
         {
@@ -739,7 +817,7 @@ Particles<T>::determine_point_ownership(
   return std::make_tuple(
     std::move(point_owners), std::move(owned_recv_ranks),
     std::move(owned_recv_points), std::move(owned_recv_cells),
-    std::move(owned_recv_data));
+    std::move(owned_recv_data), std::move(owned_recv_ids));
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
@@ -779,6 +857,7 @@ void Particles<T>::generate_minimum_particles_per_cell(
                 x_data.begin() + (first + i) * xdim);
     _particle_to_cell[first + i] = p2cell_new[i];
   }
+  assign_new_global_ids(_global_ids.data().subspan(first));
   sort_by_cell(num_cells);
 }
 //------------------------------------------------------------------------

@@ -81,7 +81,7 @@ else:
 
 # Create particles and associate chemistry data with each particle
 pprint(f"num paticles: {xp.shape[0]}")
-ptcls = pyleopart.Particles(xp, p2cell)
+ptcls = pyleopart.Particles(mesh0.comm, xp, p2cell)
 ptcls.relocate_bbox(mesh0._cpp_object)
 tableau.check_and_create_fields(ptcls)
 chem_label = "C"
