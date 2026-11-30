@@ -66,7 +66,8 @@ def test_advect_exact_space(tableau, dtype):
     for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
         xp_arr = xp if mesh.comm.rank == 0 else np.zeros((0, 3))
         ptcls = pyleopart.Particles(
-            mesh.comm, xp_arr.astype(dtype), [0] * xp_arr.shape[0])
+            mesh.comm, xp_arr.astype(dtype),
+            np.zeros(xp_arr.shape[0], dtype=np.int32))
         ptcls.add_field("idx", [1])
         if mesh.comm.rank == 0:
             ptcls.field("idx").data().T[:] = np.arange(xp.shape[0],

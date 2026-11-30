@@ -41,6 +41,20 @@ using leopart::Particles;
 
 namespace
 {
+/// Array data argument: a C-contiguous array of exactly value type T
+/// and \p ndim dimensions, viewed rather than copied. Bind it with
+/// nb::arg(...).noconvert(), so that anything else is rejected rather
+/// than converted.
+template <typename T, std::size_t ndim = 1>
+using array_view = nb::ndarray<const T, nb::ndim<ndim>, nb::c_contig>;
+
+/// The data of an array_view, flattened row-major
+template <typename T, typename... Args>
+std::span<const T> as_span(const nb::ndarray<const T, Args...>& a)
+{
+  return std::span<const T>(a.data(), a.size());
+}
+
 /// Create a numpy array which takes ownership of the data of a
 /// std::vector.
 template <typename V>
@@ -60,13 +74,14 @@ auto as_nbarray(V&& x, std::initializer_list<std::size_t> shape)
 }
 
 /// Return generated points as a 2D numpy array and the associated cells
+/// as a 1D numpy array
 template <std::floating_point T>
 auto points_and_cells(std::vector<T>&& x, std::vector<std::int32_t>&& cells,
                       const std::size_t xdim)
 {
-  const std::size_t n = (xdim == 0) ? 0 : x.size() / xdim;
+  const std::size_t n = cells.size();
   return std::make_tuple(as_nbarray(std::move(x), {n, xdim}),
-                         std::move(cells));
+                         as_nbarray(std::move(cells), {n}));
 }
 
 /// Bind Field<T> as the Python class Field_<NumPy name of T>
@@ -145,40 +160,25 @@ void declare_particles(nb::module_& m)
   nb::class_<Particles<T>>(m, pyname.c_str(), class_doc.c_str())
       .def("__init__",
            [](Particles<T>* self, dolfinx_wrappers::MPICommWrapper comm,
-              nb::ndarray<const T, nb::c_contig> px,
-              const std::vector<std::int32_t>& p_cells)
+              array_view<T, 2> px, array_view<std::int32_t> p_cells)
            {
              // Number of components stored per particle position
-             const std::size_t xdim = (px.ndim() == 2) ? px.shape(1) : 3;
-
-             if (p_cells.empty())
-             {
-               if (px.size() != 0)
-                 throw std::invalid_argument(
-                   "Number of particles and particle cells should be "
-                   "equivalent");
-               new (self) Particles<T>(comm.get(), {}, {}, xdim);
-               return;
-             }
-
-             if (px.ndim() != 2)
-               throw std::invalid_argument(
-                 "Particle positions must be a 2D array");
-             if (px.shape(0) != p_cells.size())
+             const std::size_t xdim = px.shape(1);
+             if (px.shape(0) != p_cells.shape(0))
                throw std::invalid_argument(
                  "Number of particles and particle cells should be "
                  "equivalent");
              if ((xdim != 2) and (xdim != 3))
                throw std::invalid_argument(
                  "Particle position value size expected to be 2 or 3");
-
-             std::vector<T> p_data(px.data(), px.data() + px.size());
-             new (self) Particles<T>(comm.get(), p_data, p_cells, xdim);
+             new (self) Particles<T>(comm.get(), as_span(px),
+                                     as_span(p_cells), xdim);
            },
-           nb::arg("comm"), nb::arg("x"), nb::arg("cells"),
+           nb::arg("comm"), nb::arg("x").noconvert(),
+           nb::arg("cells").noconvert(),
            "Particles at positions x, shape (num_particles, 2 or 3), in "
-           "the given cells. Collective over comm, over which the "
-           "particles' global IDs are unique.")
+           "the given cells, an int32 array. Collective over comm, over "
+           "which the particles' global IDs are unique.")
       .def_prop_ro("comm",
                    [](const Particles<T>& self)
                    { return dolfinx_wrappers::MPICommWrapper(self.comm()); },
@@ -217,27 +217,22 @@ void declare_particles(nb::module_& m)
            nb::arg("name"), nb::arg("shape"),
            nb::arg("dtype").none() = nb::none(), add_field_doc.c_str())
       .def("add_particles",
-          [](Particles<T>& self,
-             nb::ndarray<const T, nb::ndim<2>, nb::c_contig> px,
-             const std::vector<std::int32_t>& cells,
-             std::optional<nb::dict> values)
+          [](Particles<T>& self, array_view<T, 2> px,
+             array_view<std::int32_t> cells, std::optional<nb::dict> values)
           {
-            if (px.shape(0) != cells.size()
-                or px.shape(1) != self.x().value_size())
+            const std::size_t n = cells.shape(0);
+            if (px.shape(0) != n or px.shape(1) != self.x().value_size())
               throw std::invalid_argument(
                 "Particle positions must have shape (len(cells), "
                 "x().value_size)");
 
-            // Convert each field's values to a C-contiguous array of the
-            // field's dtype. The arrays own or reference the data, and
-            // live until add_particles returns.
+            // View each field's values, a C-contiguous array of the
+            // field's dtype. values keeps the arrays alive until
+            // add_particles returns.
             using InitialValues = Particles<T>::InitialValues;
             std::vector<InitialValues> initial;
-            std::vector<nb::object> keep_alive;
             if (values)
             {
-              nb::object asarray
-                = nb::module_::import_("numpy").attr("ascontiguousarray");
               for (auto [key, value] : *values)
               {
                 if (!nb::isinstance<nb::str>(key))
@@ -248,43 +243,43 @@ void declare_particles(nb::module_& m)
                 std::visit(
                   [&]<class U>(const Field<U>& f)
                   {
-                    nb::object arr = asarray(
-                      value, nb::arg("dtype")
-                               = std::string(leopart::value_type_name<U>()));
-                    auto a = nb::cast<nb::ndarray<const U, nb::c_contig>>(
-                      arr, false);
-                    if (a.ndim() == 0 or a.shape(0) != cells.size()
-                        or a.size() != cells.size() * f.value_size())
+                    nb::ndarray<const U, nb::c_contig> a;
+                    if (!nb::try_cast(value, a, false))
+                      throw nb::type_error(
+                        ("Initial values of field \"" + name
+                         + "\" must be a C-contiguous array of dtype "
+                         + std::string(leopart::value_type_name<U>()))
+                          .c_str());
+                    if (a.ndim() == 0 or a.shape(0) != n
+                        or a.size() != n * f.value_size())
                       throw std::invalid_argument(
                         "Initial values of field \"" + name
                         + "\" must have shape (len(cells), *value_shape)");
                     initial.emplace_back(
                       handle, std::span<const U>(a.data(), a.size()));
-                    keep_alive.push_back(std::move(arr));
                   },
                   self.any_field(handle));
               }
             }
 
-            std::vector<std::int32_t> pidxs = self.add_particles(
-              std::span<const T>(px.data(), px.size()), cells, initial);
-            const std::size_t n = pidxs.size();
+            std::vector<std::int32_t> pidxs
+              = self.add_particles(as_span(px), as_span(cells), initial);
             return as_nbarray(std::move(pidxs), {n});
           },
-          nb::arg("x"), nb::arg("cells"),
+          nb::arg("x").noconvert(), nb::arg("cells").noconvert(),
           nb::arg("values").none() = nb::none(),
-          "Add particles and return their indices. values optionally "
-          "maps field names to the new particles' values, of shape "
-          "(len(cells), *value_shape), converted to the field's dtype; "
-          "fields not named are zero. Changes the indices of existing "
-          "particles. Collective: every process calls it, possibly with "
-          "no particles.")
+          "Add particles in the given cells, an int32 array, and return "
+          "their indices. values optionally maps field names to the new "
+          "particles' values, C-contiguous arrays of the field's dtype "
+          "and shape (len(cells), *value_shape); fields not named are "
+          "zero. Changes the indices of existing particles. Collective: "
+          "every process calls it, possibly with no particles.")
       .def("delete_particles",
-           [](Particles<T>& self, const std::vector<std::int32_t>& pidxs)
+           [](Particles<T>& self, array_view<std::int32_t> pidxs)
            {
-             self.delete_particles(pidxs);
+             self.delete_particles(as_span(pidxs));
            },
-           nb::arg("pidxs"),
+           nb::arg("pidxs").noconvert(),
            "Delete particles. Changes the indices of the remaining "
            "particles.")
       .def("field",
@@ -345,11 +340,11 @@ void declare_particles(nb::module_& m)
       .def("relocate_bbox",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
-              const std::vector<std::int32_t>& pidxs)
+              array_view<std::int32_t> pidxs)
            {
-             self.relocate_bbox(mesh, pidxs);
+             self.relocate_bbox(mesh, as_span(pidxs));
            },
-           nb::arg("mesh"), nb::arg("pidxs"))
+           nb::arg("mesh"), nb::arg("pidxs").noconvert())
       .def("relocate",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh)
@@ -366,20 +361,20 @@ void declare_particles(nb::module_& m)
       .def("relocate",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
-              const std::vector<std::int32_t>& pidxs)
+              array_view<std::int32_t> pidxs)
            {
-             return self.relocate(mesh, pidxs);
+             return self.relocate(mesh, as_span(pidxs));
            },
-           nb::arg("mesh"), nb::arg("pidxs"),
+           nb::arg("mesh"), nb::arg("pidxs").noconvert(),
            "As relocate(mesh), for the given particles only.")
       .def("relocate_bbox_on_proc",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
-              const std::vector<std::int32_t>& pidxs)
+              array_view<std::int32_t> pidxs)
            {
-             self.relocate_bbox_on_proc(mesh, pidxs);
+             self.relocate_bbox_on_proc(mesh, as_span(pidxs));
            },
-           nb::arg("mesh"), nb::arg("pidxs"))
+           nb::arg("mesh"), nb::arg("pidxs").noconvert())
       .def("generate_minimum_particles_per_cell",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
@@ -407,18 +402,20 @@ void declare_particles(nb::module_& m)
         nb::arg("seed").none() = nb::none());
   m.def("mesh_fill",
         [](const dolfinx::mesh::Mesh<T>& mesh,
-           const std::vector<std::size_t>& np_per_cell,
-           const std::vector<std::int32_t>& cells,
+           array_view<std::int32_t> np_per_cell,
+           array_view<std::int32_t> cells,
            const std::optional<std::size_t>& seed)
         {
           auto [xp_all, np_cells] = leopart::generation::mesh_fill(
-            mesh, std::span<const std::size_t>(np_per_cell),
-            std::span<const std::int32_t>(cells), seed);
+            mesh, as_span(np_per_cell), as_span(cells), seed);
           return points_and_cells(std::move(xp_all), std::move(np_cells),
                                   mesh.geometry().dim());
         },
-        nb::arg("mesh"), nb::arg("np_per_cell"), nb::arg("cells"),
-        nb::arg("seed").none() = nb::none());
+        nb::arg("mesh"), nb::arg("np_per_cell").noconvert(),
+        nb::arg("cells").noconvert(), nb::arg("seed").none() = nb::none(),
+        "Generate np_per_cell[i] particles at random positions in each "
+        "cells[i], both int32 arrays. Returns the positions, shape "
+        "(num_particles, gdim), and their cells, an int32 array.");
   m.def("generate_at_dof_coords",
         [](const dolfinx::fem::FunctionSpace<T>& V)
         {
@@ -433,7 +430,10 @@ void declare_particles(nb::module_& m)
         [](std::shared_ptr<dolfinx::fem::Function<T>> f,
            const Particles<T>& pax)
         {
-          return leopart::transfer::find_deficient_cells<T, T>(f, pax);
+          std::vector<std::int32_t> cells
+            = leopart::transfer::find_deficient_cells<T, T>(f, pax);
+          const std::size_t n = cells.size();
+          return as_nbarray(std::move(cells), {n});
         },
         nb::arg("f"), nb::arg("particles"));
   m.def("transfer_to_particles",
@@ -500,14 +500,14 @@ void declare_particles(nb::module_& m)
   // Utility functions
   m.def("evaluate_basis_functions",
         [](const dolfinx::fem::FunctionSpace<T>& V,
-           nb::ndarray<const T, nb::ndim<2>, nb::c_contig> x,
-           const std::vector<std::int32_t>& cells)
+           array_view<T, 2> x, array_view<std::int32_t> cells)
         {
           auto [basis, shape] = leopart::utils::evaluate_basis_functions<T>(
-            V, std::span<const T>(x.data(), x.size()), x.shape(1), cells);
+            V, as_span(x), x.shape(1), as_span(cells));
           return as_nbarray(std::move(basis), shape.size(), shape.data());
         },
-        nb::arg("V"), nb::arg("x"), nb::arg("cells"));
+        nb::arg("V"), nb::arg("x").noconvert(),
+        nb::arg("cells").noconvert());
 }
 } // namespace
 
@@ -535,10 +535,10 @@ NB_MODULE(cpp, m)
           bool single = false;
           if (x.is_valid())
           {
-            nb::object dtype = nb::module_::import_("numpy")
-                                 .attr("asarray")(x)
-                                 .attr("dtype");
-            single = nb::cast<std::string>(dtype.attr("name")) == "float32";
+            nb::object dtype = nb::getattr(x, "dtype", nb::none());
+            single = !dtype.is_none()
+                     and nb::cast<std::string>(dtype.attr("name"))
+                           == "float32";
           }
           nb::handle cls = single ? nb::type<Particles<float>>()
                                   : nb::type<Particles<double>>();
@@ -577,8 +577,7 @@ NB_MODULE(cpp, m)
            nb::arg("order"), nb::arg("a"), nb::arg("b"), nb::arg("c"))
       .def("__init__",
            [](Tableau* self,
-              nb::ndarray<const double, nb::ndim<2>, nb::c_contig> a,
-              const std::vector<double>& b,
+              array_view<double, 2> a, const std::vector<double>& b,
               const std::vector<double>& c)
            {
              const auto arg_shape_check = [](
@@ -596,7 +595,7 @@ NB_MODULE(cpp, m)
              const std::size_t order = b.size();
              new (self) Tableau(order, a_vec, b, c);
            },
-           nb::arg("a"), nb::arg("b"), nb::arg("c"))
+           nb::arg("a").noconvert(), nb::arg("b"), nb::arg("c"))
       .def_prop_ro("a",
           [](const Tableau& self)
           {
@@ -652,10 +651,23 @@ NB_MODULE(cpp, m)
 
   // Utility functions
   m.def("create_bbox_pointcloud",
-        [](std::vector<std::pair<std::array<double, 3>, std::int32_t>> points)
+        [](array_view<double, 2> x, array_view<std::int32_t> indices)
         {
+          const std::size_t n = indices.shape(0);
+          if (x.shape(0) != n or x.shape(1) != 3)
+            throw std::invalid_argument(
+              "Points must have shape (len(indices), 3)");
+          std::vector<std::pair<std::array<double, 3>, std::int32_t>> points(
+            n);
+          for (std::size_t i = 0; i < n; ++i)
+          {
+            std::copy_n(x.data() + 3 * i, 3, points[i].first.begin());
+            points[i].second = indices.data()[i];
+          }
           return dolfinx::geometry::BoundingBoxTree<double>(
             std::move(points));
         },
-        nb::arg("points"));
+        nb::arg("x").noconvert(), nb::arg("indices").noconvert(),
+        "Bounding box tree of the points x, shape (n, 3), each a leaf "
+        "identified by the int32 indices[i].");
 }

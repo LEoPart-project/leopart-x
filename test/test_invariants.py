@@ -78,7 +78,7 @@ def pad_to_3d(x):
 
 def active_indices(ptcls):
     """Process local indices of the particles that exist."""
-    return np.arange(ptcls.num_particles())
+    return np.arange(ptcls.num_particles(), dtype=np.int32)
 
 
 def particle_cells(ptcls, pidxs):
@@ -97,7 +97,8 @@ def cell_particle_lists(ptcls):
 def delete_cell_particles(ptcls, cell):
     """Delete every particle in a cell."""
     offsets = ptcls.cell_offsets()
-    ptcls.delete_particles(np.arange(offsets[cell], offsets[cell + 1]))
+    ptcls.delete_particles(
+        np.arange(offsets[cell], offsets[cell + 1], dtype=np.int32))
 
 
 def payload(gid):
@@ -193,7 +194,6 @@ def test_generated_particles_lie_in_their_cells(cell_type, dtype):
     mesh = create_mesh(cell_type, dtype=dtype)
     np_per_cell = 3
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
-    cells = np.asarray(cells, dtype=np.int32)
 
     comm = mesh.comm
     n_cells = num_local_cells(mesh)
@@ -436,7 +436,6 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
     np_per_cell = 2 * Q.dofmap.dof_layout.num_dofs
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
     x = pad_to_3d(x)
-    cells = np.asarray(cells, dtype=np.int32)
 
     # Same particles, given in a different order. Storage is sorted by
     # cell, so this changes the order of the particles within each cell.

@@ -47,10 +47,10 @@ struct Handover
 } // namespace
 
 template <std::floating_point T>
-Particles<T>::Particles(MPI_Comm comm, const std::vector<T>& x,
-                        const std::vector<std::int32_t>& cells,
+Particles<T>::Particles(MPI_Comm comm, std::span<const T> x,
+                        std::span<const std::int32_t> cells,
                         const std::size_t gdim) :
-                        _particle_to_cell(cells),
+                        _particle_to_cell(cells.begin(), cells.end()),
                         _x("x", {gdim}, cells.size()),
                         _global_ids("global_id", {}, cells.size()),
                         _comm(comm)
@@ -59,7 +59,7 @@ Particles<T>::Particles(MPI_Comm comm, const std::vector<T>& x,
     throw std::invalid_argument(
       "Number of particle positions and cells differ");
   check_num_particles(cells.size());
-  std::copy(x.cbegin(), x.cend(), _x.data().begin());
+  std::ranges::copy(x, _x.data().begin());
 
   // Negative cells, conventionally -1, mark particles to drop. The rest
   // are given global IDs in the order given.
@@ -1204,7 +1204,7 @@ void Particles<T>::generate_minimum_particles_per_cell(
     mesh.topology()->dim())->size_local();
 
   std::vector<std::int32_t> cells_to_populate;
-  std::vector<std::size_t> np_per_cell_vec;
+  std::vector<std::int32_t> np_per_cell_vec;
   for (std::int32_t c = 0; c < num_cells; ++c)
   {
     const std::size_t np_cell = (c < this->num_cells())
@@ -1213,7 +1213,8 @@ void Particles<T>::generate_minimum_particles_per_cell(
       continue;
 
     cells_to_populate.push_back(c);
-    np_per_cell_vec.push_back(np_per_cell - np_cell);
+    np_per_cell_vec.push_back(
+      static_cast<std::int32_t>(np_per_cell - np_cell));
   }
 
   const auto [xp_new, p2cell_new] = leopart::generation::mesh_fill(

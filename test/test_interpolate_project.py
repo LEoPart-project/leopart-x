@@ -51,7 +51,8 @@ def test_find_deficient_cells(k, dtype, cell_type, shape):
         offsets = ptcls.cell_offsets()
         np_cell = offsets[c + 1] - offsets[c]
         ptcls.delete_particles(
-            np.arange(offsets[c], offsets[c] + num_to_delete))
+            np.arange(offsets[c], offsets[c] + num_to_delete,
+                      dtype=np.int32))
         offsets = ptcls.cell_offsets()
         assert offsets[c + 1] - offsets[c] == np_cell - num_to_delete
 

@@ -29,10 +29,10 @@ if mesh.comm.rank == 0:
     xp = np.c_[x.ravel(), y.ravel(), np.zeros_like(x.ravel())]
 else:
     img_size = None
-    xp = np.zeros(0, dtype=np.double)
+    xp = np.zeros((0, 3), dtype=np.double)
     data = np.zeros((0, 0, 3), dtype=np.double)
 
-p2c = [0] * xp.shape[0]
+p2c = np.zeros(xp.shape[0], dtype=np.int32)
 ptcls = pyleopart.Particles(mesh.comm, xp, p2c)
 ptcls.add_field("data", [3])
 ptcls.add_field("r", [1])
@@ -44,7 +44,7 @@ if mesh.comm.rank == 0:
     ptcls.field("c").data().T[:] = indices[1].ravel()
 
 # Distribute data across processes
-ptcls.relocate_bbox(mesh._cpp_object, np.arange(len(p2c)))
+ptcls.relocate_bbox(mesh._cpp_object, np.arange(len(p2c), dtype=np.int32))
 
 # Compute grayscale of data and add artificial noise
 gray_label = "gray"
