@@ -194,6 +194,72 @@ def test_add_particles():
     assert p.num_particles() == n + 4
 
 
+def test_add_particles_with_initial_values():
+    # One particle in each of cells 0, ..., 9
+    n = 10
+    p = tagged_particles(np.arange(n))
+    p.field("tag").data()[:, 0] += 1
+    p.add_field("v", [2, 3])
+    p.add_field("i64", [1], np.int64)
+    p.add_field("f32", [], np.float32)
+    p.add_field("untouched", [2])
+
+    cells = [7, 2, 7]
+    x_new = np.random.default_rng().random((3, 3))
+    v_new = np.arange(18, dtype=np.float64).reshape((3, 2, 3)) + 0.5
+    new = p.add_particles(x_new, cells, {
+        "tag": [[-1.0], [-2.0], [-3.0]],
+        "v": v_new,
+        "i64": np.array([[2**40], [-5], [7]]),
+        # Converted to the field's dtype, as numpy assignment would
+        "f32": np.array([0.25, 1.5, -2.0]),
+    })
+    check_sorted_and_compact(p)
+    assert p.num_particles() == n + 3
+    assert np.array_equal(new, [9, 3, 10])
+    assert np.array_equal(p.x().data()[new], x_new)
+
+    # New particles take the given values, and fields not named are zero
+    assert np.array_equal(p.field("tag").data()[new, 0], [-1, -2, -3])
+    assert np.array_equal(p.field("v").data()[new], v_new.reshape((3, 6)))
+    assert np.array_equal(p.field("i64").data()[new, 0], [2**40, -5, 7])
+    assert p.field("f32").data().dtype == np.float32
+    assert np.array_equal(p.field("f32").data()[new, 0], [0.25, 1.5, -2.0])
+    assert not np.any(p.field("untouched").data())
+
+    # Existing particles keep their data
+    old = np.setdiff1d(np.arange(n + 3), new)
+    assert np.array_equal(tags(p)[old], np.arange(1, n + 1))
+    assert not np.any(p.field("v").data()[old])
+    assert not np.any(p.field("i64").data()[old])
+
+    # An empty dict, or no particles, are allowed
+    p.add_particles(np.zeros((1, 3)), [0], {})
+    p.add_particles(np.zeros((0, 3)), [], {"v": np.zeros((0, 6))})
+    assert p.num_particles() == n + 4
+
+
+def test_add_particles_rejects_bad_initial_values():
+    p = tagged_particles([0, 1])
+    p.add_field("v", [3])
+    x = np.zeros((2, 3))
+    with pytest.raises(IndexError):
+        p.add_particles(x, [0, 1], {"missing": np.zeros((2, 1))})
+    with pytest.raises(ValueError, match="shape"):
+        p.add_particles(x, [0, 1], {"v": np.zeros((2, 2))})
+    with pytest.raises(ValueError, match="shape"):
+        p.add_particles(x, [0, 1], {"v": np.zeros((3, 3))})
+    with pytest.raises(ValueError, match="shape"):
+        p.add_particles(x, [0, 1], {"v": np.zeros(6)})
+    with pytest.raises(TypeError, match="field names"):
+        p.add_particles(x, [0, 1], {0: np.zeros((2, 3))})
+    # Nothing was added, and existing data is intact
+    check_sorted_and_compact(p)
+    assert p.num_particles() == 2
+    assert np.array_equal(tags(p), [0, 1])
+    assert np.array_equal(p.global_ids(), [0, 1])
+
+
 def test_delete_particles():
     p = tagged_particles([2, 0, 1, 0, 2, 1])
     assert np.array_equal(tags(p), [1, 3, 2, 5, 0, 4])

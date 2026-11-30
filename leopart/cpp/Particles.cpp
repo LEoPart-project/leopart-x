@@ -96,23 +96,9 @@ void Particles<T>::check_indices(std::span<const std::int32_t> pidxs) const
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-std::int32_t Particles<T>::append(std::size_t n)
-{
-  // Growing a std::vector value-initialises the new entries, so every
-  // field of a new particle is zero
-  const std::size_t first = _particle_to_cell.size();
-  check_num_particles(first + n);
-  _x.resize(first + n);
-  for (AnyField& f : _fields)
-    std::visit([n = first + n](auto& g) { g.resize(n); }, f);
-  _global_ids.resize(first + n);
-  _particle_to_cell.resize(first + n, 0);
-  return static_cast<std::int32_t>(first);
-}
-//------------------------------------------------------------------------
-template <std::floating_point T>
 std::vector<std::int32_t> Particles<T>::add_particles(
-  std::span<const T> x, std::span<const std::int32_t> cells)
+  std::span<const T> x, std::span<const std::int32_t> cells,
+  std::span<const InitialValues> values)
 {
   const std::size_t xdim = _x.value_size();
   if (x.size() != cells.size() * xdim)
@@ -121,14 +107,44 @@ std::vector<std::int32_t> Particles<T>::add_particles(
   if (std::ranges::any_of(cells, [](std::int32_t c) { return c < 0; }))
     throw std::invalid_argument("Particle cells must be non-negative");
 
-  const std::int32_t first = append(cells.size());
-  std::copy(x.begin(), x.end(), _x.data().begin() + first * xdim);
-  std::copy(cells.begin(), cells.end(), _particle_to_cell.begin() + first);
-  assign_new_global_ids(_global_ids.data().subspan(first));
-  sort_by_cell(num_cells());
+  // Initial values indexed by field handle. A default AnyValues is empty,
+  // so fields without values are zero.
+  std::vector<AnyValues> field_values(_fields.size());
+  std::vector<bool> given(_fields.size(), false);
+  for (const auto& [handle, v] : values)
+  {
+    const AnyField& f = any_field(handle);
+    if (given[handle])
+      throw std::invalid_argument(
+        "Initial values of field \"" + leopart::name(f) + "\" given twice");
+    given[handle] = true;
+    std::visit(
+      [&]<class U>(const Field<U>& g)
+      {
+        const auto* s = std::get_if<std::span<const U>>(&v);
+        if (!s)
+          throw std::invalid_argument(
+            "Initial values of field \"" + g.name + "\" must have value "
+            "type " + std::string(value_type_name<U>()));
+        if (s->size() != cells.size() * g.value_size())
+          throw std::invalid_argument(
+            "Initial values of field \"" + g.name + "\" must have "
+            + std::to_string(g.value_size()) + " values per new particle");
+      },
+      f);
+    field_values[handle] = v;
+  }
 
-  // The sort is stable and the new particles were appended, so in each
-  // cell they are the last particles, in the order given
+  std::vector<std::int64_t> ids(cells.size());
+  assign_new_global_ids(ids);
+  sort_by_cell(num_cells(), {.cells = cells,
+                             .x = x,
+                             .x_stride = xdim,
+                             .global_ids = ids,
+                             .fields = field_values});
+
+  // The sort is stable and places rows after the existing particles, so
+  // in each cell the new particles are the last, in the order given
   std::vector<std::int32_t> next(num_cells(), 0);
   for (const std::int32_t c : cells)
     ++next[c];
@@ -150,49 +166,71 @@ void Particles<T>::delete_particles(std::span<const std::int32_t> pidxs)
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-void Particles<T>::sort_by_cell(std::int32_t num_cells)
+void Particles<T>::sort_by_cell(std::int32_t num_cells, const NewRows& rows)
 {
   dolfinx::common::Timer timer("leopart::Particles::sort_by_cell");
 
-  // Includes particles marked INVALID_CELL. append() and the constructor
-  // keep this within std::int32_t.
+  // Particles, including those marked INVALID_CELL, then rows: source s
+  // is particle s if s < num_slots, and otherwise row s - num_slots
   const std::int32_t num_slots = this->num_particles();
-  for (const std::int32_t c : _particle_to_cell)
-    num_cells = std::max(num_cells, c + 1);
+  check_num_particles(num_slots + rows.cells.size());
+  auto cell_of = [&](std::int32_t s)
+  {
+    return s < num_slots ? _particle_to_cell[s] : rows.cells[s - num_slots];
+  };
+  const std::int32_t num_sources
+    = num_slots + static_cast<std::int32_t>(rows.cells.size());
+
+  for (std::int32_t s = 0; s < num_sources; ++s)
+    num_cells = std::max(num_cells, cell_of(s) + 1);
 
   // Count the particles in each cell, then offsets[c] is the new index
   // of the first particle in cell c
   std::vector<std::int32_t> offsets(num_cells + 1, 0);
-  for (const std::int32_t c : _particle_to_cell)
+  for (std::int32_t s = 0; s < num_sources; ++s)
   {
-    if (c != INVALID_CELL)
+    if (const std::int32_t c = cell_of(s); c != INVALID_CELL)
       ++offsets[c + 1];
   }
   std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
   const std::int32_t num_particles = offsets.back();
 
-  // src[i] is the current index of the particle that moves to index i.
-  // Visiting particles in index order makes the sort stable.
+  // src[i] is the source of the particle that moves to index i.
+  // Visiting sources in order makes the sort stable.
   std::vector<std::int32_t> src(num_particles);
   {
     std::vector<std::int32_t> next(offsets.begin(), offsets.end() - 1);
-    for (std::int32_t p = 0; p < num_slots; ++p)
+    for (std::int32_t s = 0; s < num_sources; ++s)
     {
-      const std::int32_t c = _particle_to_cell[p];
-      if (c != INVALID_CELL)
-        src[next[c]++] = p;
+      if (const std::int32_t c = cell_of(s); c != INVALID_CELL)
+        src[next[c]++] = s;
     }
   }
 
-  // Move the particle data, unless it is already in place
+  // Move the particle data, unless it is already in place. Sources
+  // beyond num_slots are rows, which every Field::gather reads from the
+  // given arrays.
   const bool identity = num_particles == num_slots
     and std::ranges::equal(src, std::views::iota(std::int32_t(0), num_slots));
   if (!identity)
   {
-    _x.gather(src);
-    for (AnyField& f : _fields)
-      std::visit([&src](auto& g) { g.gather(src); }, f);
-    _global_ids.gather(src);
+    _x.gather(src, rows.x, rows.x_stride);
+    for (std::size_t h = 0; h < _fields.size(); ++h)
+    {
+      std::visit(
+        [&]<class U>(Field<U>& f)
+        {
+          std::span<const U> values;
+          if (h < rows.fields.size())
+          {
+            if (auto* v = std::get_if<std::span<const U>>(&rows.fields[h]))
+              values = *v;
+          }
+          f.gather(src, values);
+        },
+        _fields[h]);
+    }
+    _global_ids.gather(src, rows.global_ids);
   }
 
   _particle_to_cell.resize(num_particles);
@@ -271,7 +309,6 @@ void Particles<T>::relocate_bbox(
     return;
   }
   const std::int32_t rank = dolfinx::MPI::rank(mesh.comm());
-  const std::size_t xdim = _x.value_size();
 
   // TODO: Handle ghosts
   std::shared_ptr<const dolfinx::common::IndexMap> map =
@@ -292,51 +329,38 @@ void Particles<T>::relocate_bbox(
       _particle_to_cell[pidxs[i]] = INVALID_CELL;
   }
 
-  // Assign particles staying on this process their new cell, and list
-  // the entries of those arriving from other processes
-  std::vector<std::int32_t> incoming;
-  incoming.reserve(own.dest_owner.size());
+  // Assign particles staying on this process their new cell. The
+  // received entries are added as rows, except those this process sent
+  // to itself, which are already in storage.
+  std::vector<std::int32_t> row_cells(own.dest_owner.size());
   {
     std::size_t on_proc_offset = 0;
     for (std::size_t i = 0; i < own.dest_owner.size(); ++i)
     {
       if (own.dest_owner[i] == rank)
+      {
         _particle_to_cell[pidxs_on_proc[on_proc_offset++]] = own.dest_cells[i];
+        row_cells[i] = INVALID_CELL;
+      }
       else
-        incoming.push_back(static_cast<std::int32_t>(i));
+        row_cells[i] = own.dest_cells[i];
     }
   }
 
-  // Append the arriving particles: particle first + k is entry
-  // incoming[k] of the received data. Communicated points are padded to
-  // 3 components.
-  const std::int32_t first = append(incoming.size());
-  std::span<const T> dest_points(own.dest_points);
-  std::span<T> x_data = _x.data();
-  for (std::size_t k = 0; k < incoming.size(); ++k)
+  std::vector<AnyValues> row_fields;
+  row_fields.reserve(own.dest_fields.size());
+  for (const AnyField& f : own.dest_fields)
   {
-    const std::int32_t i = incoming[k];
-    const std::int32_t p = first + static_cast<std::int32_t>(k);
-    std::copy_n(dest_points.begin() + i * 3, xdim, x_data.begin() + p * xdim);
-    _particle_to_cell[p] = own.dest_cells[i];
+    row_fields.push_back(std::visit(
+      []<class U>(const Field<U>& g) -> AnyValues { return g.data(); }, f));
   }
 
-  auto copy_incoming = [&]<class U>(Field<U>& dst, const Field<U>& received)
-  {
-    for (std::size_t k = 0; k < incoming.size(); ++k)
-      std::ranges::copy(received.data(incoming[k]),
-                        dst.data(first + k).begin());
-  };
-  copy_incoming(_global_ids, own.dest_global_ids);
-  for (std::size_t h = 0; h < _fields.size(); ++h)
-  {
-    std::visit(
-      [&]<class U>(Field<U>& f)
-      { copy_incoming(f, std::get<Field<U>>(own.dest_fields[h])); },
-      _fields[h]);
-  }
-
-  sort_by_cell(total_cells);
+  // Communicated points are padded to 3 components
+  sort_by_cell(total_cells, {.cells = row_cells,
+                             .x = own.dest_points,
+                             .x_stride = 3,
+                             .global_ids = own.dest_global_ids.data(),
+                             .fields = row_fields});
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
@@ -813,20 +837,16 @@ void Particles<T>::generate_minimum_particles_per_cell(
     mesh, np_per_cell_vec, cells_to_populate);
 
   // Generated points have gdim components, whereas the particles may
-  // store a different number (e.g. 2D positions padded to 3 components)
-  const std::size_t gdim = mesh.geometry().dim();
-  const std::size_t xdim = _x.value_size();
-  const std::size_t ncopy = std::min(gdim, xdim);
-  const std::int32_t first = append(p2cell_new.size());
-  std::span<T> x_data = _x.data();
-  for (std::size_t i = 0; i < p2cell_new.size(); ++i)
-  {
-    std::copy_n(xp_new.begin() + i * gdim, ncopy,
-                x_data.begin() + (first + i) * xdim);
-    _particle_to_cell[first + i] = p2cell_new[i];
-  }
-  assign_new_global_ids(_global_ids.data().subspan(first));
-  sort_by_cell(num_cells);
+  // store a different number (e.g. 2D positions padded to 3 components),
+  // which Field::gather truncates or pads with zeros
+  std::vector<std::int64_t> ids(p2cell_new.size());
+  assign_new_global_ids(ids);
+  sort_by_cell(num_cells, {.cells = p2cell_new,
+                           .x = xp_new,
+                           .x_stride = static_cast<std::size_t>(
+                             mesh.geometry().dim()),
+                           .global_ids = ids,
+                           .fields = {}});
 }
 //------------------------------------------------------------------------
 template class leopart::Particles<double>;

@@ -121,24 +121,36 @@ public:
   /// the cached value_size.
   std::size_t value_size() const { return _value_size; };
 
-  /// Total size of data - should be number of particles or more
-  /// if some have been deleted (this will leave some unindexed, invalid
-  /// entries).
+  /// Number of particles the field holds values for
   std::size_t size() const { return _data.size() / _value_size; };
-
-  /// Resize. Increase storage for data for new particles.
-  void resize(std::size_t n)  { _data.resize(n * _value_size); };
 
   /// Replace the data with that of particles src[0], src[1], ..., in
   /// that order. Particles not listed in src are dropped.
+  ///
+  /// An index s >= size() refers to row r = s - size() of \p rows,
+  /// which holds \p stride values per row (value_size() if \p stride is
+  /// zero). The first min(stride, value_size()) values of the row are
+  /// copied and any further values are zero. If \p rows is empty, such
+  /// particles are zero.
   /// @note Reallocates storage, so spans and views of the data are
   /// invalidated.
-  void gather(std::span<const std::int32_t> src)
+  void gather(std::span<const std::int32_t> src, std::span<const T> rows = {},
+              std::size_t stride = 0)
   {
+    if (stride == 0)
+      stride = _value_size;
+    const std::size_t num_own = size();
+    const std::size_t ncopy = std::min(stride, _value_size);
     std::vector<T> gathered(src.size() * _value_size);
     for (std::size_t i = 0; i < src.size(); ++i)
-      std::copy_n(_data.begin() + src[i] * _value_size, _value_size,
-                  gathered.begin() + i * _value_size);
+    {
+      const std::size_t s = src[i];
+      auto dst = gathered.begin() + i * _value_size;
+      if (s < num_own)
+        std::copy_n(_data.begin() + s * _value_size, _value_size, dst);
+      else if (!rows.empty())
+        std::copy_n(rows.begin() + (s - num_own) * stride, ncopy, dst);
+    }
     _data = std::move(gathered);
   }
 
@@ -168,6 +180,22 @@ struct any_field<type_list<U...>>
 
 /// A field of any of particle_value_types
 using AnyField = impl::any_field<particle_value_types>::type;
+
+namespace impl
+{
+template <class L>
+struct any_values;
+
+template <class... U>
+struct any_values<type_list<U...>>
+{
+  using type = std::variant<std::span<const U>...>;
+};
+} // namespace impl
+
+/// Read-only values of any of particle_value_types, such as the initial
+/// values of a field for particles being added
+using AnyValues = impl::any_values<particle_value_types>::type;
 
 /// Name of the field
 inline const std::string& name(const AnyField& f)

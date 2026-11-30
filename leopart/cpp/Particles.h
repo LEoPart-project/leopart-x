@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <dolfinx/common/MPI.h>
@@ -143,18 +144,32 @@ public:
   /// The communicator over which global IDs are unique
   MPI_Comm comm() const { return _comm.comm(); }
 
-  /// Add particles. Every field of a new particle is zero. Collective:
-  /// every process calls it, possibly with no particles, to assign the
-  /// new particles' global IDs.
+  /// Initial values of one field for particles being added: the field's
+  /// handle, and its values for each new particle, of the field's value
+  /// type, shape `(num_new, value_size)`, row-major
+  using InitialValues = std::pair<std::int32_t, AnyValues>;
+
+  /// Add particles. Each new particle's fields take the values given in
+  /// \p values, written directly into their final storage, and any
+  /// field not listed is zero. Collective: every process calls it,
+  /// possibly with no particles, to assign the new particles' global
+  /// IDs.
   ///
   /// @param x Positions, shape `(cells.size(), x().value_size())`,
   /// row-major
   /// @param cells Cell containing each new particle
+  /// @param values Initial values of some fields, each field at most
+  /// once
   /// @return Index of each new particle, in the order given
+  /// @throws std::out_of_range if a handle is not that of a field
+  /// @throws std::invalid_argument if the sizes of \p x and \p cells
+  /// differ, a cell is negative, or an entry of \p values repeats a
+  /// field or has the wrong value type or size
   /// @note Changes particle indices (see the class description).
   /// New particles follow the existing particles of their cell.
   std::vector<std::int32_t> add_particles(
-    std::span<const T> x, std::span<const std::int32_t> cells);
+    std::span<const T> x, std::span<const std::int32_t> cells,
+    std::span<const InitialValues> values = {});
 
   /// Delete particles
   ///
@@ -360,13 +375,24 @@ private:
   /// Throw std::out_of_range unless every index is that of a particle
   void check_indices(std::span<const std::int32_t> pidxs) const;
 
-  /// Append n particles to the end of storage, with every field zero,
-  /// cell zero and global ID zero, leaving the storage unsorted until
-  /// sort_by_cell().
-  /// @return Index of the first new particle
-  /// @throws std::overflow_error if the number of particles would exceed
-  /// the largest std::int32_t
-  std::int32_t append(std::size_t n);
+  /// Particles for sort_by_cell() to add, as the rows of arrays held by
+  /// the caller. Row r is added if cells[r] is not INVALID_CELL.
+  struct NewRows
+  {
+    /// Cell of each row's particle, or INVALID_CELL to skip the row
+    std::span<const std::int32_t> cells;
+
+    /// Positions, x_stride values per row (see Field::gather)
+    std::span<const T> x;
+    std::size_t x_stride;
+
+    /// Global ID of each row's particle
+    std::span<const std::int64_t> global_ids;
+
+    /// Indexed by field handle: values of the field, value_size() per
+    /// row. A field without an entry, or whose entry is empty, is zero.
+    std::span<const AnyValues> fields;
+  };
 
   /// Give each entry of \p ids a new global ID, in order. Collective
   /// over comm().
@@ -377,19 +403,27 @@ private:
   void check_comm(MPI_Comm comm) const;
 
   /// Reorder the particles so that each cell's particles are a
-  /// contiguous range of indices, in increasing cell order, and drop
-  /// particles whose cell is INVALID_CELL. Particles in the same cell
-  /// keep their relative order. Restores the storage invariant after
-  /// append() or after changing particles' cells.
+  /// contiguous range of indices, in increasing cell order, add the
+  /// particles of \p rows, and drop particles whose cell is
+  /// INVALID_CELL. Restores the storage invariant after changing
+  /// particles' cells.
+  ///
+  /// The sort is stable, and the rows follow the existing particles in
+  /// it, in order: in each cell, the existing particles keep their
+  /// relative order, followed by the added particles in row order. Each
+  /// value is copied once, into its final position.
   ///
   /// @param num_cells Number of cells to index over. Increased if a
   /// particle is in a cell beyond it.
+  /// @param rows Particles to add
+  /// @throws std::overflow_error if the number of particles plus rows
+  /// exceeds the largest std::int32_t
   /// @note Changes particle indices, and reallocates the data of every
   /// field, so previously obtained indices, spans and views are invalid.
-  void sort_by_cell(std::int32_t num_cells);
+  void sort_by_cell(std::int32_t num_cells, const NewRows& rows = {});
 
-  // Cell containing each particle. Non-decreasing, except between
-  // append() or a change of cell and the following sort_by_cell().
+  // Cell containing each particle. Non-decreasing, except between a
+  // change of cell and the following sort_by_cell().
   std::vector<std::int32_t> _particle_to_cell;
 
   // The particles of cell c are [_cell_offsets[c], _cell_offsets[c + 1])

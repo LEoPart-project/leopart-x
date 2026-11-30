@@ -156,13 +156,11 @@ def balance_ptcls(ptcls, mesh, np_min, np_max):
         mesh._cpp_object, np_per_cell_vec, cells_to_populate.tolist())
     xp_new = np.c_[xp_new, np.zeros_like(xp_new[:, 0])]
 
-    # Add new particles where their data is assigned to be identical to the
-    # data of the closest existing particle. Adding particles changes the
-    # indices of existing ones, so look up the data first.
+    # Add new particles whose data is that of the closest existing
+    # particle
     kdtree = scipy.spatial.cKDTree(ptcls.x().data())
     C_new = ptcls.field("C").data()[kdtree.query(xp_new)[1]]
-    new_pidxs = ptcls.add_particles(xp_new, p2c_new)
-    ptcls.field("C").data()[new_pidxs] = C_new
+    ptcls.add_particles(xp_new, p2c_new, {"C": C_new})
 
 
 class Problem:
