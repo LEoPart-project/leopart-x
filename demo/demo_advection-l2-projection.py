@@ -59,15 +59,9 @@ for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
     pyleopart.transfer_to_particles(
         ptcls, ptcls.field("phi"), phi0._cpp_object)
 
-    # Bounding-box trees of the owned cells, padded as relocation needs,
-    # for particles relocation cannot find by walking. The mesh does not
-    # change, so they are built once.
-    num_owned = mesh.topology.index_map(mesh.topology.dim).size_local
-    tree = dolfinx.geometry.bb_tree(
-        mesh, mesh.topology.dim,
-        padding=pyleopart.containment_padding(mesh._cpp_object),
-        entities=np.arange(num_owned, dtype=np.int32))
-    global_tree = tree.create_global_tree(mesh.comm)
+    # Bounding-box trees for particles relocation cannot find by walking.
+    # The mesh does not change, so they are created once.
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
     t = 0.0
     for j in range(n_steps):
         t += dt
@@ -77,8 +71,7 @@ for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
             u.x.array[:] *= -1
             u.x.scatter_forward()
 
-        pyleopart.rk(mesh._cpp_object, tree._cpp_object,
-                     global_tree._cpp_object, ptcls, tableau,
+        pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls, tableau,
                      lambda _t, u=u: u._cpp_object, t, dt)
 
     phi1 = dolfinx.fem.Function(DG0)

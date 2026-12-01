@@ -344,8 +344,9 @@ void declare_particles(nb::module_& m)
            "tree is a bounding-box tree of the owned cells of mesh, and no "
            "others, as it is now, its boxes padded by at least "
            "containment_padding(mesh), and global_tree is "
-           "tree.create_global_tree(comm). Relocation does not build "
-           "or check them. ""Collective.")
+           "tree.create_global_tree(comm), as create_relocation_trees(mesh) "
+           "creates them. Relocation does not build or check them. "
+           "Collective.")
       .def("relocate_bbox",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
@@ -530,9 +531,30 @@ void declare_particles(nb::module_& m)
         nb::arg("mesh"),
         "The least padding of the boxes of a bounding-box tree of mesh's "
         "cells for relocate_bbox and relocate: the distance from a cell "
-        "within which relocation may treat a point as inside it. Build "
-        "the tree with dolfinx.geometry.bb_tree(mesh, tdim, padding=..., "
-        "entities=owned cells). Not collective.");
+        "within which relocation may treat a point as inside it. "
+        "create_relocation_trees uses it; use it to build trees "
+        "otherwise. Not collective.");
+
+  m.def("create_relocation_trees",
+        &leopart::walk::create_relocation_trees<T>, nb::arg("mesh"),
+        "Create the bounding-box trees relocate_bbox, relocate and rk "
+        "search, and return them as (tree, global_tree), DOLFINx C++ "
+        "BoundingBoxTrees to pass to them as they are.\n\n"
+        "Relocation finds the processes that may contain a point in "
+        "global_tree, of one box per process around all its owned cells, "
+        "and each of them the cells that may contain it in its tree, of "
+        "a box per owned cell. It never builds the trees itself, so that "
+        "building them is an explicit cost, paid once per mesh.\n\n"
+        "The trees must be built in a particular way, which relocation "
+        "does not check and which dolfinx.geometry.bb_tree's defaults are "
+        "not: of owned cells only, since a tree that includes ghost cells "
+        "lets two processes both keep a particle, duplicating it; and "
+        "with each box padded by at least containment_padding(mesh), "
+        "since with less, particles near the boundaries of cells may be "
+        "lost. This function builds them so.\n\n"
+        "The trees are of the mesh as it is now: create them again after "
+        "moving the mesh's nodes or replacing the mesh. Collective over "
+        "the mesh's communicator.");
 
   // Utility functions
   m.def("evaluate_basis_functions",

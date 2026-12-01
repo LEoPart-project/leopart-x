@@ -165,18 +165,6 @@ def fill_mesh(mesh, np_per_cell):
     return pyleopart.Particles(mesh.comm, x, cells)
 
 
-def relocation_trees(mesh):
-    """Bounding-box trees for relocate and relocate_bbox, as C++ objects:
-    of the owned cells, padded as relocation needs, and of every rank's
-    root box. Built once per mesh, outside the timed kernels."""
-    tdim = mesh.topology.dim
-    num_owned = mesh.topology.index_map(tdim).size_local
-    tree = dolfinx.geometry.bb_tree(
-        mesh, tdim, padding=pyleopart.containment_padding(mesh._cpp_object),
-        entities=np.arange(num_owned, dtype=np.int32))
-    return tree._cpp_object, tree.create_global_tree(mesh.comm)._cpp_object
-
-
 def cellular_flow(x, gdim):
     """Divergence free velocity with no flow through the boundary of the
     unit square or cube, so advected particles stay in the domain."""

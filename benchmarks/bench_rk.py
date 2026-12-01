@@ -29,7 +29,7 @@ class RungeKutta(common.Benchmark):
                             default=4)
 
     def setup(self, mesh, args, state):
-        state["trees"] = common.relocation_trees(mesh)
+        state["trees"] = pyleopart.create_relocation_trees(mesh._cpp_object)
         state["u"] = common.velocity_function(mesh, args.degree)
         state["tableau"] = TABLEAUS[args.rk_order]()
         # The flow speed is at most 1

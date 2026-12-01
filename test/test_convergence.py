@@ -7,7 +7,6 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
-from containment import relocation_trees
 
 import dolfinx
 import leopart.cpp as pyleopart
@@ -59,7 +58,7 @@ def test_l2_project_convergence(tableau, dtype, cell_type):
     l2_errors = np.zeros_like(n_steps_vals, dtype=np.double)
 
     mesh = create_mesh(cell_type, dtype, 8)
-    tree, global_tree = relocation_trees(mesh)
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
     dt_vals = t_max / n_steps_vals
     for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
         xp, p2cell = pyleopart.mesh_fill(mesh._cpp_object, 15, seed=1)

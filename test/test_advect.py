@@ -7,7 +7,6 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
-from containment import relocation_trees
 
 import dolfinx
 import leopart.cpp as pyleopart
@@ -64,7 +63,7 @@ def test_advect_exact_space(tableau, dtype):
         n_steps_vals = np.array([40, 60, 80], dtype=int)
     l2_errors = np.zeros((xp.shape[0], n_steps_vals.shape[0]), dtype=np.double)
     dt_vals = t_max / n_steps_vals
-    tree, global_tree = relocation_trees(mesh)
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
     for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
         xp_arr = xp if mesh.comm.rank == 0 else np.zeros((0, 3))
         ptcls = pyleopart.Particles(

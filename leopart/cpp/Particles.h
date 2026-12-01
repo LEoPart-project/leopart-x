@@ -324,7 +324,8 @@ public:
   /// std::invalid_argument is thrown.
   ///
   /// The trees are the caller's to build, once per mesh, and to build
-  /// again after the mesh changes; relocation never builds them, and
+  /// again after the mesh changes, usually with
+  /// walk::create_relocation_trees(); relocation never builds them, and
   /// nothing checks that they are of \p mesh as it is now. Trees of
   /// another mesh, or of other cells, give wrong results.
   ///
@@ -334,10 +335,10 @@ public:
   ///
   /// @param mesh The mesh
   /// @param tree Tree of the owned cells of \p mesh, and of no others,
-  /// as dolfinx::geometry::BoundingBoxTree(mesh, tdim,
-  /// walk::containment_padding(mesh), owned cells), with each box padded
-  /// by at least walk::containment_padding(mesh)
-  /// @param global_tree tree.create_global_tree(mesh.comm())
+  /// each box padded by at least walk::containment_padding(mesh), as
+  /// walk::create_relocation_trees(mesh) creates it
+  /// @param global_tree tree.create_global_tree(mesh.comm()), as
+  /// walk::create_relocation_trees(mesh) creates it
   /// @param pidxs Particles to relocate
   /// @note Changes particle indices (see the class description).
   void relocate_bbox(

@@ -4,14 +4,12 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
 """Relocation's containment test, recomputed in float64, for tests to
-check which cell relocation assigns a particle to, and the bounding-box
-trees relocation searches."""
+check which cell relocation assigns a particle to."""
 
 import numpy as np
 
 import basix
 import dolfinx
-import leopart.cpp as pyleopart
 
 # Distance in a cell's reference coordinates within which relocation,
 # walking or searching bounding boxes, treats a point as inside the
@@ -63,15 +61,3 @@ def reference_distance(mesh, cells, x):
         X = cmap64.pull_back(x[in_c] - nodes[0], nodes - nodes[0])
         dist[in_c] = np.max(X @ normals.T - offsets, axis=1)
     return dist
-
-
-def relocation_trees(mesh):
-    """The bounding-box trees relocate_bbox and relocate search, as C++
-    objects: of the owned cells of the mesh, as it is now, padded by
-    containment_padding, and of every process's root box. Collective."""
-    tdim = mesh.topology.dim
-    num_owned = mesh.topology.index_map(tdim).size_local
-    tree = dolfinx.geometry.bb_tree(
-        mesh, tdim, padding=pyleopart.containment_padding(mesh._cpp_object),
-        entities=np.arange(num_owned, dtype=np.int32))
-    return tree._cpp_object, tree.create_global_tree(mesh.comm)._cpp_object
