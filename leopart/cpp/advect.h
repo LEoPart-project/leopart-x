@@ -340,17 +340,21 @@ void rk(
 
 
 /// As rk(), relocating the particles in \p mesh with
-/// Particles::relocate()
+/// Particles::relocate(), which searches \p tree and \p global_tree
+/// for particles whose walk fails
 template <std::floating_point T, std::floating_point S>
 void rk(
   const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
   leopart::Particles<T>& ptcls,
   const Tableau<S>& tableau,
   std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
   const S t, const S dt)
 {
   std::function<void(leopart::Particles<T>&)> relocation_callback
-    = [&mesh](leopart::Particles<T>& ptcls) { ptcls.relocate(mesh); };
+    = [&mesh, &tree, &global_tree](leopart::Particles<T>& ptcls)
+  { ptcls.relocate(mesh, tree, global_tree); };
   rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
 };
 

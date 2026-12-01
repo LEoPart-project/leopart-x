@@ -43,8 +43,17 @@ if mesh.comm.rank == 0:
     ptcls.field("r").data().T[:] = indices[0].ravel()
     ptcls.field("c").data().T[:] = indices[1].ravel()
 
-# Distribute data across processes
-ptcls.relocate_bbox(mesh._cpp_object, np.arange(len(p2c), dtype=np.int32))
+# Distribute data across processes, searching bounding-box trees of the
+# owned cells, padded as relocation needs
+num_owned = mesh.topology.index_map(mesh.topology.dim).size_local
+tree = dolfinx.geometry.bb_tree(
+    mesh, mesh.topology.dim,
+    padding=pyleopart.containment_padding(mesh._cpp_object),
+    entities=np.arange(num_owned, dtype=np.int32))
+global_tree = tree.create_global_tree(mesh.comm)
+ptcls.relocate_bbox(mesh._cpp_object, tree._cpp_object,
+                    global_tree._cpp_object,
+                    np.arange(len(p2c), dtype=np.int32))
 
 # Compute grayscale of data and add artificial noise
 gray_label = "gray"

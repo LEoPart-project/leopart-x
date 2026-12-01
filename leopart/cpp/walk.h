@@ -325,6 +325,27 @@ private:
   std::array<T, 9> _K{};
 };
 
+/// Distance within which a point is in a cell, on meshes
+/// ReferenceContainment does not support, as in
+/// dolfinx::geometry::compute_colliding_cells
+constexpr double gjk_tol = 1.0e-6;
+
+/// The least padding of the bounding boxes of a mesh's cells in a
+/// dolfinx::geometry::BoundingBoxTree that Particles::relocate_bbox
+/// searches: the distance from a cell within which relocation's
+/// containment test may accept a point. On meshes ReferenceContainment
+/// supports, relative to the largest cell on this process (see
+/// ReferenceContainment::padding), and otherwise gjk_tol. A tree padded
+/// by less may miss particles near the boundaries of cells. Not
+/// collective; computed from every owned cell's nodes.
+template <std::floating_point T>
+T containment_padding(const dolfinx::mesh::Mesh<T>& mesh)
+{
+  return ReferenceContainment<T>::supported(mesh)
+           ? ReferenceContainment<T>::padding(mesh)
+           : static_cast<T>(gjk_tol);
+}
+
 /// Locates points in the local cells of a mesh, owned and ghost, by
 /// walking from a given cell to its neighbours, through the facet the
 /// point lies beyond, until a cell contains the point.

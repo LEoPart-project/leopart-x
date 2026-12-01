@@ -57,6 +57,9 @@ class Relocate(common.Benchmark):
         parser.add_argument("--num-fields", type=int, default=2,
                             help="Scalar fields carried by each particle")
 
+    def setup(self, mesh, args, state):
+        state["trees"] = common.relocation_trees(mesh)
+
     def create_particles(self, mesh, args, state):
         ptcls = common.fill_mesh(
             mesh, common.default_np_per_cell(args, DEFAULT_PPC))
@@ -72,7 +75,8 @@ class Relocate(common.Benchmark):
 
     def run(self, mesh, args, state):
         ptcls = state["ptcls"]
-        getattr(ptcls, METHODS[args.method])(mesh._cpp_object)
+        getattr(ptcls, METHODS[args.method])(mesh._cpp_object,
+                                             *state["trees"])
 
     def config(self, args, state):
         return {"ppc": common.default_np_per_cell(args, DEFAULT_PPC),

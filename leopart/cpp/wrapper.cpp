@@ -8,6 +8,7 @@
 #include "advect.h"
 #include "generation.h"
 #include "transfer.h"
+#include "walk.h"
 
 #include <array>
 #include <concepts>
@@ -332,49 +333,72 @@ void declare_particles(nb::module_& m)
            "deleted or relocated.")
       .def("relocate_bbox",
            [](Particles<T>& self,
-              const dolfinx::mesh::Mesh<T>& mesh)
+              const dolfinx::mesh::Mesh<T>& mesh,
+              const dolfinx::geometry::BoundingBoxTree<T>& tree,
+              const dolfinx::geometry::BoundingBoxTree<T>& global_tree)
            {
-             self.relocate_bbox(mesh);
+             self.relocate_bbox(mesh, tree, global_tree);
            },
-           nb::arg("mesh"))
+           nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
+           "Relocate every particle by searching bounding-box trees: "
+           "tree is a bounding-box tree of the owned cells of mesh, and no "
+           "others, as it is now, its boxes padded by at least "
+           "containment_padding(mesh), and global_tree is "
+           "tree.create_global_tree(comm). Relocation does not build "
+           "or check them. ""Collective.")
       .def("relocate_bbox",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
+              const dolfinx::geometry::BoundingBoxTree<T>& tree,
+              const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
               array_view<std::int32_t> pidxs)
            {
-             self.relocate_bbox(mesh, as_span(pidxs));
+             self.relocate_bbox(mesh, tree, global_tree, as_span(pidxs));
            },
-           nb::arg("mesh"), nb::arg("pidxs").noconvert())
+           nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
+           nb::arg("pidxs").noconvert(),
+           "As relocate_bbox(mesh, tree, global_tree), for the given "
+           "particles only.")
       .def("relocate",
            [](Particles<T>& self,
-              const dolfinx::mesh::Mesh<T>& mesh)
+              const dolfinx::mesh::Mesh<T>& mesh,
+              const dolfinx::geometry::BoundingBoxTree<T>& tree,
+              const dolfinx::geometry::BoundingBoxTree<T>& global_tree)
            {
-             return self.relocate(mesh);
+             return self.relocate(mesh, tree, global_tree);
            },
-           nb::arg("mesh"),
+           nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
            "Relocate every particle after its position changed, walking "
            "from its current cell through neighbouring cells, handing "
            "particles whose walk ends in a ghost cell over to the "
-           "process owning it, and falling back to relocate_bbox for "
-           "particles whose walk fails. Returns the number of particles "
-           "that fell back on this process. Collective.")
+           "process owning it, and falling back to relocate_bbox, with "
+           "tree and global_tree, for particles whose walk fails. "
+           "Returns the number of particles that fell back on this "
+           "process. Collective.")
       .def("relocate",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
+              const dolfinx::geometry::BoundingBoxTree<T>& tree,
+              const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
               array_view<std::int32_t> pidxs)
            {
-             return self.relocate(mesh, as_span(pidxs));
+             return self.relocate(mesh, tree, global_tree, as_span(pidxs));
            },
-           nb::arg("mesh"), nb::arg("pidxs").noconvert(),
-           "As relocate(mesh), for the given particles only.")
+           nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
+           nb::arg("pidxs").noconvert(),
+           "As relocate(mesh, tree, global_tree), for the given particles "
+           "only.")
       .def("relocate_bbox_on_proc",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
+              const dolfinx::geometry::BoundingBoxTree<T>& tree,
               array_view<std::int32_t> pidxs)
            {
-             self.relocate_bbox_on_proc(mesh, as_span(pidxs));
+             self.relocate_bbox_on_proc(mesh, tree, as_span(pidxs));
            },
-           nb::arg("mesh"), nb::arg("pidxs").noconvert())
+           nb::arg("mesh"), nb::arg("tree"), nb::arg("pidxs").noconvert(),
+           "As relocate_bbox, on this process alone, searching tree only. "
+           "Not collective.")
       .def("generate_minimum_particles_per_cell",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
@@ -485,17 +509,30 @@ void declare_particles(nb::module_& m)
         nb::arg("t"), nb::arg("dt"));
   m.def("rk",
         [](const dolfinx::mesh::Mesh<T>& mesh,
+           const dolfinx::geometry::BoundingBoxTree<T>& tree,
+           const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
            Particles<T>& ptcls,
            const Tableau& tableau,
            std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
              velocity_callback,
            const double t, const double dt)
         {
-          leopart::advect::rk<T, double>(
-            mesh, ptcls, tableau, velocity_callback, t, dt);
+          leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
+                                         tableau, velocity_callback, t, dt);
         },
-        nb::arg("mesh"), nb::arg("particles"), nb::arg("tableau"),
-        nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"));
+        nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
+        nb::arg("particles"), nb::arg("tableau"),
+        nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
+        "Advance the particles one step, relocating them in mesh with "
+        "relocate(mesh, tree, global_tree).");
+
+  m.def("containment_padding", &leopart::walk::containment_padding<T>,
+        nb::arg("mesh"),
+        "The least padding of the boxes of a bounding-box tree of mesh's "
+        "cells for relocate_bbox and relocate: the distance from a cell "
+        "within which relocation may treat a point as inside it. Build "
+        "the tree with dolfinx.geometry.bb_tree(mesh, tdim, padding=..., "
+        "entities=owned cells). Not collective.");
 
   // Utility functions
   m.def("evaluate_basis_functions",

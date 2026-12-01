@@ -76,8 +76,6 @@ LEOPART_TIMERS = [
     f"{_BBOX} send particles",
     "leopart::Particles::relocate_bbox_on_proc",
     "leopart::Particles::relocate_bbox_on_proc collisions",
-    "leopart::Particles search trees",
-    "leopart::Particles global search tree",
     "leopart::Particles::sort_by_cell",
 ]
 
@@ -165,6 +163,18 @@ def fill_mesh(mesh, np_per_cell):
     """Particles filling the mesh, with gdim position components."""
     x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
     return pyleopart.Particles(mesh.comm, x, cells)
+
+
+def relocation_trees(mesh):
+    """Bounding-box trees for relocate and relocate_bbox, as C++ objects:
+    of the owned cells, padded as relocation needs, and of every rank's
+    root box. Built once per mesh, outside the timed kernels."""
+    tdim = mesh.topology.dim
+    num_owned = mesh.topology.index_map(tdim).size_local
+    tree = dolfinx.geometry.bb_tree(
+        mesh, tdim, padding=pyleopart.containment_padding(mesh._cpp_object),
+        entities=np.arange(num_owned, dtype=np.int32))
+    return tree._cpp_object, tree.create_global_tree(mesh.comm)._cpp_object
 
 
 def cellular_flow(x, gdim):

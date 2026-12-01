@@ -11,7 +11,6 @@
 #include <iterator>
 #include <limits>
 #include <numeric>
-#include <optional>
 #include <ranges>
 #include <spdlog/spdlog.h>
 
@@ -47,11 +46,6 @@ struct Handover
   /// Whether the particle is in cell (1) or not (0)
   std::int32_t found;
 };
-
-/// On meshes walk::ReferenceContainment does not support, the distance
-/// within which a point is in a cell, as in
-/// dolfinx::geometry::compute_colliding_cells
-constexpr double gjk_tol = 1.0e-6;
 
 /// Whether the components of a point beyond a mesh's gdim, if it has
 /// any, are zero, so that the point lies in the space of the mesh. On a
@@ -96,8 +90,8 @@ std::vector<std::int32_t> containing_cells(
   return cells;
 }
 
-/// For each point, the first of its candidate cells within gjk_tol of
-/// it, or -1. Points off the space of a mesh of lower gdim are in no
+/// For each point, the first of its candidate cells within
+/// walk::gjk_tol of it, or -1. Points off the space of a mesh of lower gdim are in no
 /// cell, as in containing_cells.
 /// @param points Points padded to 3 components, row-major
 template <std::floating_point T>
@@ -115,7 +109,8 @@ std::vector<std::int32_t> colliding_cells_gjk(
     std::array<T, 3> x;
     std::copy_n(points.begin() + 3 * i, 3, x.begin());
     cells[i] = dolfinx::geometry::compute_first_colliding_cell(
-      mesh, candidates.links(i), x, static_cast<T>(gjk_tol * gjk_tol));
+      mesh, candidates.links(i), x,
+      static_cast<T>(walk::gjk_tol * walk::gjk_tol));
   }
   return cells;
 }
@@ -295,74 +290,6 @@ std::vector<std::byte> exchange_records(MPI_Comm comm,
   return received;
 }
 } // namespace
-
-/// The bounding-box trees relocate_bbox searches, of one mesh's owned
-/// cells, their boxes padded by at least the distance at which the
-/// containment test accepts a point outside a cell
-template <std::floating_point T>
-struct Particles<T>::SearchTrees
-{
-  explicit SearchTrees(const dolfinx::mesh::Mesh<T>& mesh)
-      : cell_map(mesh.topology()->index_map(mesh.topology()->dim())),
-        geometry_map(mesh.geometry().index_map()),
-        x(mesh.geometry().x().begin(), mesh.geometry().x().end()),
-        reference(walk::ReferenceContainment<T>::supported(mesh)),
-        local(build_local(mesh, reference))
-  {
-  }
-
-  /// Whether the trees are of \p mesh, with its current geometry
-  bool of(const dolfinx::mesh::Mesh<T>& mesh) const
-  {
-    std::span<const T> mesh_x = mesh.geometry().x();
-    return cell_map.lock()
-             == mesh.topology()->index_map(mesh.topology()->dim())
-           and geometry_map.lock() == mesh.geometry().index_map()
-           and x.size() == mesh_x.size()
-           and std::memcmp(x.data(), mesh_x.data(), x.size() * sizeof(T))
-                 == 0;
-  }
-
-  // The mesh the trees are of: weak pointers to its cell and geometry
-  // index maps, so that a later mesh is not mistaken for it, even if
-  // allocated at the same address, and a copy of its geometry's
-  // coordinates, which may be changed in place
-  std::weak_ptr<const dolfinx::common::IndexMap> cell_map;
-  std::weak_ptr<const dolfinx::common::IndexMap> geometry_map;
-  std::vector<T> x;
-
-  // Whether points are tested with walk::ReferenceContainment, and
-  // otherwise within gjk_tol
-  bool reference;
-
-  // Tree of this process's owned cells
-  dolfinx::geometry::BoundingBoxTree<T> local;
-
-  // Tree of the root boxes of every process's local tree, once built.
-  // Built collectively, by find_owners.
-  std::optional<dolfinx::geometry::BoundingBoxTree<T>> global;
-
-private:
-  static dolfinx::geometry::BoundingBoxTree<T>
-  build_local(const dolfinx::mesh::Mesh<T>& mesh, bool reference)
-  {
-    dolfinx::common::Timer timer("leopart::Particles search trees");
-    const int tdim = mesh.topology()->dim();
-    const T padding = reference ? walk::ReferenceContainment<T>::padding(mesh)
-                                : static_cast<T>(gjk_tol);
-    std::vector<std::int32_t> cells(
-      mesh.topology()->index_map(tdim)->size_local());
-    std::iota(cells.begin(), cells.end(), 0);
-    return dolfinx::geometry::BoundingBoxTree<T>(
-      mesh, tdim, padding, std::span<const std::int32_t>(cells));
-  }
-};
-
-template <std::floating_point T>
-Particles<T>::Particles(Particles&& ptcls) = default;
-
-template <std::floating_point T>
-Particles<T>::~Particles() = default;
 
 template <std::floating_point T>
 Particles<T>::Particles(MPI_Comm comm, std::span<const T> x,
@@ -581,15 +508,15 @@ void Particles<T>::sort_by_cell(std::int32_t num_cells, const NewRows& rows)
 //------------------------------------------------------------------------
 template <std::floating_point T>
 void Particles<T>::relocate_bbox_on_proc(
-  const dolfinx::mesh::Mesh<T>& mesh, std::span<const std::int32_t> pidxs)
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  std::span<const std::int32_t> pidxs)
 {
   dolfinx::common::Timer timer("leopart::Particles::relocate_bbox_on_proc");
   check_indices(pidxs);
 
   const std::int32_t total_cells
     = mesh.topology()->index_map(mesh.topology()->dim())->size_local();
-  const SearchTrees& trees = search_trees(mesh);
-
   // Get positions of required pidxs, padded to 3 components
   const std::vector<T> xp = positions_padded(pidxs);
 
@@ -597,10 +524,9 @@ void Particles<T>::relocate_bbox_on_proc(
   // Particles outside the mesh are dropped by the sort.
   dolfinx::common::Timer timer1("leopart::Particles::relocate_bbox_on_proc collisions");
   dolfinx::graph::AdjacencyList<std::int32_t> cell_candidates =
-    dolfinx::geometry::compute_collisions<T>(trees.local,
-                                             std::span<const T>(xp));
+    dolfinx::geometry::compute_collisions<T>(tree, std::span<const T>(xp));
   const std::vector<std::int32_t> found
-    = trees.reference
+    = walk::ReferenceContainment<T>::supported(mesh)
         ? containing_cells(mesh, cell_candidates, std::span<const T>(xp))
         : colliding_cells_gjk(mesh, cell_candidates, std::span<const T>(xp));
   for (std::size_t l = 0; l < pidxs.size(); ++l)
@@ -612,16 +538,22 @@ void Particles<T>::relocate_bbox_on_proc(
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-void Particles<T>::relocate_bbox(const dolfinx::mesh::Mesh<T>& mesh)
+void Particles<T>::relocate_bbox(
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  const dolfinx::geometry::BoundingBoxTree<T>& global_tree)
 {
   std::vector<std::int32_t> pidxs(num_particles());
   std::iota(pidxs.begin(), pidxs.end(), 0);
-  relocate_bbox(mesh, pidxs);
+  relocate_bbox(mesh, tree, global_tree, pidxs);
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
 void Particles<T>::relocate_bbox(
-  const dolfinx::mesh::Mesh<T>& mesh, std::span<const std::int32_t> pidxs)
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+  std::span<const std::int32_t> pidxs)
 {
   dolfinx::common::Timer timer("leopart::Particles::relocate_bbox");
   check_indices(pidxs);
@@ -629,14 +561,14 @@ void Particles<T>::relocate_bbox(
 
   if (dolfinx::MPI::size(mesh.comm()) == 1)
   {
-    relocate_bbox_on_proc(mesh, pidxs);
+    relocate_bbox_on_proc(mesh, tree, pidxs);
     return;
   }
   const int rank = dolfinx::MPI::rank(mesh.comm());
   const std::int32_t total_cells
     = mesh.topology()->index_map(mesh.topology()->dim())->size_local();
 
-  const Owners own = find_owners(mesh, pidxs);
+  const Owners own = find_owners(mesh, tree, global_tree, pidxs);
 
   // Particles this process owns are assigned their cell. Those another
   // process owns are sent to it, as records whose header is the cell,
@@ -691,24 +623,14 @@ void Particles<T>::relocate_bbox(
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-typename Particles<T>::SearchTrees&
-Particles<T>::search_trees(const dolfinx::mesh::Mesh<T>& mesh)
-{
-  if (!_search_trees or !_search_trees->of(mesh))
-  {
-    // Free the old trees before building the new
-    _search_trees.reset();
-    _search_trees = std::make_unique<SearchTrees>(mesh);
-  }
-  return *_search_trees;
-}
-//------------------------------------------------------------------------
-template <std::floating_point T>
-std::int32_t Particles<T>::relocate(const dolfinx::mesh::Mesh<T>& mesh)
+std::int32_t Particles<T>::relocate(
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  const dolfinx::geometry::BoundingBoxTree<T>& global_tree)
 {
   std::vector<std::int32_t> pidxs(num_particles());
   std::iota(pidxs.begin(), pidxs.end(), 0);
-  return relocate(mesh, pidxs);
+  return relocate(mesh, tree, global_tree, pidxs);
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
@@ -733,7 +655,10 @@ MPI_Comm Particles<T>::handover_comm(
 //------------------------------------------------------------------------
 template <std::floating_point T>
 std::int32_t Particles<T>::relocate(
-  const dolfinx::mesh::Mesh<T>& mesh, std::span<const std::int32_t> pidxs)
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+  std::span<const std::int32_t> pidxs)
 {
   dolfinx::common::Timer timer("leopart::Particles::relocate");
   check_indices(pidxs);
@@ -742,7 +667,7 @@ std::int32_t Particles<T>::relocate(
   // The same on every process, so all take the same branch
   if (!walk::CellWalker<T>::supported(mesh))
   {
-    relocate_bbox(mesh, pidxs);
+    relocate_bbox(mesh, tree, global_tree, pidxs);
     return static_cast<std::int32_t>(pidxs.size());
   }
 
@@ -951,7 +876,7 @@ std::int32_t Particles<T>::relocate(
   if (num_lost_global == 0)
     sort_by_cell(num_owned_cells, rows);
   else if (num_sent == 0 and num_rows == 0)
-    relocate_bbox(mesh, lost);
+    relocate_bbox(mesh, tree, global_tree, lost);
   else
   {
     for (const std::int32_t p : lost)
@@ -961,7 +886,7 @@ std::int32_t Particles<T>::relocate(
                                            - _cell_offsets[parked]);
     std::iota(pidxs_parked.begin(), pidxs_parked.end(),
               _cell_offsets[parked]);
-    relocate_bbox(mesh, pidxs_parked);
+    relocate_bbox(mesh, tree, global_tree, pidxs_parked);
   }
 
   return num_lost;
@@ -969,8 +894,11 @@ std::int32_t Particles<T>::relocate(
 //------------------------------------------------------------------------
 template <std::floating_point T>
 typename Particles<T>::Owners
-Particles<T>::find_owners(const dolfinx::mesh::Mesh<T>& mesh,
-                          std::span<const std::int32_t> pidxs)
+Particles<T>::find_owners(
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+  std::span<const std::int32_t> pidxs)
 {
   MPI_Comm comm = mesh.comm();
   if (mesh.geometry().cmaps().size() > 1)
@@ -981,45 +909,29 @@ Particles<T>::find_owners(const dolfinx::mesh::Mesh<T>& mesh,
   // -----------------------------------------------------------------------
   dolfinx::common::Timer timer1(
     "leopart::Particles::relocate_bbox candidate processes");
-  SearchTrees& trees = search_trees(mesh);
 
   // Positions of the particles, padded to 3 components
   const std::vector<T> points = positions_padded(pidxs);
 
   // The candidate processes of each point, from the global tree, and all
   // of them, sorted
-  std::optional<dolfinx::graph::AdjacencyList<std::int32_t>> candidates;
-  std::vector<int> out_ranks;
-  auto find_candidates = [&]()
+  const dolfinx::graph::AdjacencyList<std::int32_t> candidates
+    = dolfinx::geometry::compute_collisions(global_tree,
+                                            std::span<const T>(points));
+  std::vector<int> out_ranks(candidates.array().begin(),
+                             candidates.array().end());
+  std::ranges::sort(out_ranks);
   {
-    candidates = dolfinx::geometry::compute_collisions(
-      *trees.global, std::span<const T>(points));
-    out_ranks.assign(candidates->array().begin(), candidates->array().end());
-    std::ranges::sort(out_ranks);
     const auto [first, last] = std::ranges::unique(out_ranks);
     out_ranks.erase(first, last);
-  };
+  }
 
-  // Processes agree whether to keep the global tree, which every process
-  // must have kept, of the same geometry, and the communicator, which
-  // every process must send on to neighbours only
-  std::array<int, 2> keep{trees.global.has_value(), 0};
-  if (keep[0])
-  {
-    find_candidates();
-    keep[1] = _search_comm.has_value()
-              and std::ranges::includes(_search_neighbours, out_ranks);
-  }
-  MPI_Allreduce(MPI_IN_PLACE, keep.data(), 2, MPI_INT, MPI_MIN, comm);
-  if (!keep[0])
-  {
-    dolfinx::common::Timer timer("leopart::Particles global search tree");
-    trees.global = trees.local.create_global_tree(comm);
-    timer.stop();
-    timer.flush();
-    find_candidates();
-  }
-  if (!keep[1])
+  // Processes agree whether to keep the communicator: every process
+  // must send to its neighbours only
+  int keep = _search_comm.has_value()
+             and std::ranges::includes(_search_neighbours, out_ranks);
+  MPI_Allreduce(MPI_IN_PLACE, &keep, 1, MPI_INT, MPI_MIN, comm);
+  if (!keep)
   {
     // Neighbours are the processes this one sends to, and those sending
     // to it, so that each is a neighbour of the other
@@ -1053,8 +965,8 @@ Particles<T>::find_owners(const dolfinx::mesh::Mesh<T>& mesh,
   MPI_Comm neighbourhood = _search_comm->comm();
   const std::size_t num_neighbours = _search_neighbours.size();
   const std::size_t num_points = pidxs.size();
-  std::span<const std::int32_t> candidate_ranks = candidates->array();
-  std::span<const std::int32_t> candidate_offsets = candidates->offsets();
+  std::span<const std::int32_t> candidate_ranks = candidates.array();
+  std::span<const std::int32_t> candidate_offsets = candidates.offsets();
 
   // Index in _search_neighbours of each candidate
   std::vector<int> send_counts(num_neighbours, 0);
@@ -1116,9 +1028,9 @@ Particles<T>::find_owners(const dolfinx::mesh::Mesh<T>& mesh,
     "leopart::Particles::relocate_bbox locate points");
   const dolfinx::graph::AdjacencyList<std::int32_t> cell_candidates
     = dolfinx::geometry::compute_collisions(
-      trees.local, std::span<const T>(received_points));
+      tree, std::span<const T>(received_points));
   const std::vector<std::int32_t> found
-    = trees.reference
+    = walk::ReferenceContainment<T>::supported(mesh)
         ? containing_cells(mesh, cell_candidates,
                            std::span<const T>(received_points))
         : colliding_cells_gjk(mesh, cell_candidates,

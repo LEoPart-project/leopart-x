@@ -51,9 +51,19 @@ dt = 0.25
 t = 0.0
 tableau = pyleopart.tableaus.order2.explicit_midpoint()
 tableau.check_and_create_fields(ptcls)
+# Bounding-box trees of the owned cells, padded as relocation needs, for
+# particles relocation cannot find by walking. The mesh does not change,
+# so they are built once.
+num_owned = mesh.topology.index_map(mesh.topology.dim).size_local
+tree = dolfinx.geometry.bb_tree(
+    mesh, mesh.topology.dim,
+    padding=pyleopart.containment_padding(mesh._cpp_object),
+    entities=np.arange(num_owned, dtype=np.int32))
+global_tree = tree.create_global_tree(mesh.comm)
 for step in range(25):
     t += dt
-    pyleopart.rk(mesh._cpp_object, ptcls, tableau,
+    pyleopart.rk(mesh._cpp_object, tree._cpp_object,
+                 global_tree._cpp_object, ptcls, tableau,
                  lambda t: u._cpp_object, t, dt)
     fi.write_particles(ptcls, t, fields_to_write)
 

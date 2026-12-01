@@ -28,6 +28,11 @@ namespace common
 {
   class IndexMap;
 }
+namespace geometry
+{
+  template <std::floating_point T>
+  class BoundingBoxTree;
+}
 namespace mesh
 {
   template <std::floating_point T>
@@ -96,10 +101,10 @@ public:
   Particles(const Particles& ptcls) = delete;
 
   /// Move constructor
-  Particles(Particles&& ptcls);
+  Particles(Particles&& ptcls) = default;
 
   /// Destructor
-  ~Particles();
+  ~Particles() = default;
 
   /// Add a field to the particles, with name, value shape and value
   /// type U. Its values are zero.
@@ -284,13 +289,13 @@ public:
 
   /// As relocate_bbox, on this process alone: the particles are
   /// assigned to cells of this process, and those in none are deleted.
-  /// Not collective. Shares relocate_bbox's bounding-box tree of the
-  /// cells.
+  /// Searches \p tree only. Not collective.
   void relocate_bbox_on_proc(
     const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
     std::span<const std::int32_t> pidxs);
 
-  /// Using a bounding box tree, find the cell containing each of the
+  /// Using bounding-box trees, find the cell containing each of the
   /// provided process local particles, and assign them to those cells,
   /// sending them to another process if it owns the cell. Particles
   /// outside the mesh are deleted.
@@ -305,8 +310,9 @@ public:
   /// beyond gdim is outside the mesh, however small the component, with
   /// either test.
   ///
-  /// Each particle is sent to the processes whose cells' bounding
-  /// boxes, padded, contain it, and they test it against those cells.
+  /// Each particle is sent to the processes whose boxes in
+  /// \p global_tree contain it, and they test it against the cells whose
+  /// boxes in their \p tree contain it.
   /// Its new owner is the process of lowest rank that found a cell
   /// containing it, and only that process is sent the particle's data,
   /// in one message per process.
@@ -317,19 +323,34 @@ public:
   /// same processes, in the same order, as comm(); otherwise
   /// std::invalid_argument is thrown.
   ///
-  /// The bounding-box trees of the mesh's cells are kept for later
-  /// calls, and rebuilt for another mesh, or for the same mesh once its
-  /// geometry's coordinates have changed. The communicator over the
-  /// processes particles are sent between is kept too, and rebuilt when
-  /// a process sends to one outside it.
+  /// The trees are the caller's to build, once per mesh, and to build
+  /// again after the mesh changes; relocation never builds them, and
+  /// nothing checks that they are of \p mesh as it is now. Trees of
+  /// another mesh, or of other cells, give wrong results.
   ///
+  /// The communicator over the processes particles are sent between,
+  /// which depends on where the particles go, is kept for later calls,
+  /// and rebuilt when a process sends to one outside it.
+  ///
+  /// @param mesh The mesh
+  /// @param tree Tree of the owned cells of \p mesh, and of no others,
+  /// as dolfinx::geometry::BoundingBoxTree(mesh, tdim,
+  /// walk::containment_padding(mesh), owned cells), with each box padded
+  /// by at least walk::containment_padding(mesh)
+  /// @param global_tree tree.create_global_tree(mesh.comm())
+  /// @param pidxs Particles to relocate
   /// @note Changes particle indices (see the class description).
   void relocate_bbox(
     const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
+    const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
     std::span<const std::int32_t> pidxs);
 
   /// Relocate every particle, as relocate_bbox.
-  void relocate_bbox(const dolfinx::mesh::Mesh<T>& mesh);
+  void relocate_bbox(
+    const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
+    const dolfinx::geometry::BoundingBoxTree<T>& global_tree);
 
   /// Relocate the provided process local particles after their
   /// positions have changed, searching locally first: each particle
@@ -348,7 +369,7 @@ public:
   /// Particles whose walk fails, for example because they moved further
   /// than a walk is allowed, left the mesh, or crossed a process
   /// boundary of a mesh without ghost cells, are relocated by
-  /// relocate_bbox, which sends them to another process or deletes them
+  /// relocate_bbox, with \p tree and \p global_tree, which sends them to another process or deletes them
   /// if they are outside the mesh. On a mesh without ghost cells on any
   /// process, of more than one process, every particle changing process
   /// takes that path, and the first call logs a warning.
@@ -377,10 +398,15 @@ public:
   /// @note Changes particle indices (see the class description).
   std::int32_t relocate(
     const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
+    const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
     std::span<const std::int32_t> pidxs);
 
   /// Relocate every particle, as relocate.
-  std::int32_t relocate(const dolfinx::mesh::Mesh<T>& mesh);
+  std::int32_t relocate(
+    const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
+    const dolfinx::geometry::BoundingBoxTree<T>& global_tree);
 
   /// @brief Generate particles such that a minimum number per mesh cell
   /// is available
@@ -442,16 +468,6 @@ private:
   /// in the same order, as comm()
   void check_comm(MPI_Comm comm) const;
 
-  /// The bounding-box trees relocate_bbox() searches, of one mesh's
-  /// owned cells, and what they were built from. Defined in
-  /// Particles.cpp.
-  struct SearchTrees;
-
-  /// The search trees of \p mesh: those kept, if they are of the same
-  /// mesh, with the same geometry coordinates, and otherwise new ones,
-  /// without the global tree. Not collective.
-  SearchTrees& search_trees(const dolfinx::mesh::Mesh<T>& mesh);
-
   /// Result of find_owners()
   struct Owners
   {
@@ -468,6 +484,8 @@ private:
   /// _search_comm reaches every owner. Collective over the communicator
   /// of \p mesh.
   Owners find_owners(const dolfinx::mesh::Mesh<T>& mesh,
+                     const dolfinx::geometry::BoundingBoxTree<T>& tree,
+                     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
                      std::span<const std::int32_t> pidxs);
 
   /// The neighbourhood communicator relocate() hands particles over on,
@@ -533,9 +551,6 @@ private:
 
   // Whether relocate() has warned about a mesh without ghost cells
   bool _warned_unghosted = false;
-
-  // See search_trees()
-  std::unique_ptr<SearchTrees> _search_trees;
 
   // The neighbourhood communicator relocate_bbox() sends points and
   // particles over, with the same processes as sources and as
