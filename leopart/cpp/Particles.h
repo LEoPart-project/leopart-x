@@ -96,10 +96,10 @@ public:
   Particles(const Particles& ptcls) = delete;
 
   /// Move constructor
-  Particles(Particles&& ptcls) = default;
+  Particles(Particles&& ptcls);
 
   /// Destructor
-  ~Particles() = default;
+  ~Particles();
 
   /// Add a field to the particles, with name, value shape and value
   /// type U. Its values are zero.
@@ -282,7 +282,10 @@ public:
     return xp;
   }
 
-  /// As relocate_bbox. Non-parallel version.
+  /// As relocate_bbox, on this process alone: the particles are
+  /// assigned to cells of this process, and those in none are deleted.
+  /// Not collective. Shares relocate_bbox's bounding-box tree of the
+  /// cells.
   void relocate_bbox_on_proc(
     const dolfinx::mesh::Mesh<T>& mesh,
     std::span<const std::int32_t> pidxs);
@@ -302,11 +305,23 @@ public:
   /// beyond gdim is outside the mesh, however small the component, with
   /// either test.
   ///
+  /// Each particle is sent to the processes whose cells' bounding
+  /// boxes, padded, contain it, and they test it against those cells.
+  /// Its new owner is the process of lowest rank that found a cell
+  /// containing it, and only that process is sent the particle's data,
+  /// in one message per process.
+  ///
   /// Afterwards the particles are indexed over the cells of \p mesh.
   ///
   /// Collective over the communicator of \p mesh, which must have the
   /// same processes, in the same order, as comm(); otherwise
   /// std::invalid_argument is thrown.
+  ///
+  /// The bounding-box trees of the mesh's cells are kept for later
+  /// calls, and rebuilt for another mesh, or for the same mesh once its
+  /// geometry's coordinates have changed. The communicator over the
+  /// processes particles are sent between is kept too, and rebuilt when
+  /// a process sends to one outside it.
   ///
   /// @note Changes particle indices (see the class description).
   void relocate_bbox(
@@ -367,51 +382,6 @@ public:
   /// Relocate every particle, as relocate.
   std::int32_t relocate(const dolfinx::mesh::Mesh<T>& mesh);
 
-  /// Result of determine_point_ownership(). The dest_ members describe
-  /// the points this process received and owns, one entry per point, in
-  /// the same order.
-  struct PointOwnership
-  {
-    /// Rank owning each input point, or -1 if no process owns it
-    std::vector<std::int32_t> src_owner;
-
-    /// Rank each owned point came from. Sorted.
-    std::vector<std::int32_t> dest_owner;
-
-    /// Owned points, padded to 3 components. Row-major, shape
-    /// (dest_owner.size(), 3).
-    std::vector<T> dest_points;
-
-    /// Cell of this process containing each point
-    std::vector<std::int32_t> dest_cells;
-
-    /// dest_fields[h] holds the values of the field with handle h, as a
-    /// field of the same name, shape and value type
-    std::vector<AnyField> dest_fields;
-
-    /// Global ID of each point's particle
-    Field<std::int64_t> dest_global_ids;
-  };
-
-  /// Adapted from dolfinx::geomety::utils::determine_point_ownership
-  ///
-  /// @brief Globally determine cell ownerships of particles' positions,
-  /// and send each particle's data to the process owning its position.
-  ///
-  /// Each point is sent to the processes whose cells' bounding boxes,
-  /// padded, contain it. Each of those tests the point against its
-  /// candidate cells with the containment test of relocate_bbox, and
-  /// the point's owner is the process of lowest rank that found a cell
-  /// containing it. A point no process found is outside the mesh, and
-  /// has no owner.
-  ///
-  /// @param[in] mesh The mesh
-  /// @param[in] pidxs Particles whose positions to locate
-  /// @note Only looks through cells owned by the process
-  PointOwnership determine_point_ownership(
-    const dolfinx::mesh::Mesh<T>& mesh,
-    std::span<const std::int32_t> pidxs);
-
   /// @brief Generate particles such that a minimum number per mesh cell
   /// is available
   ///
@@ -471,6 +441,34 @@ private:
   /// Throw std::invalid_argument unless \p comm has the same processes,
   /// in the same order, as comm()
   void check_comm(MPI_Comm comm) const;
+
+  /// The bounding-box trees relocate_bbox() searches, of one mesh's
+  /// owned cells, and what they were built from. Defined in
+  /// Particles.cpp.
+  struct SearchTrees;
+
+  /// The search trees of \p mesh: those kept, if they are of the same
+  /// mesh, with the same geometry coordinates, and otherwise new ones,
+  /// without the global tree. Not collective.
+  SearchTrees& search_trees(const dolfinx::mesh::Mesh<T>& mesh);
+
+  /// Result of find_owners()
+  struct Owners
+  {
+    /// Index in _search_neighbours of the process owning each point, or
+    /// -1 if no process owns it
+    std::vector<std::int32_t> neighbour;
+
+    /// Cell of the owning process containing each point, local to it
+    std::vector<std::int32_t> cell;
+  };
+
+  /// Find the process owning the position of each particle in \p pidxs,
+  /// and its cell there, as described for relocate_bbox(). Afterwards
+  /// _search_comm reaches every owner. Collective over the communicator
+  /// of \p mesh.
+  Owners find_owners(const dolfinx::mesh::Mesh<T>& mesh,
+                     std::span<const std::int32_t> pidxs);
 
   /// The neighbourhood communicator relocate() hands particles over on,
   /// for the mesh whose cell index map is \p cell_map: each process
@@ -535,5 +533,16 @@ private:
 
   // Whether relocate() has warned about a mesh without ghost cells
   bool _warned_unghosted = false;
+
+  // See search_trees()
+  std::unique_ptr<SearchTrees> _search_trees;
+
+  // The neighbourhood communicator relocate_bbox() sends points and
+  // particles over, with the same processes as sources and as
+  // destinations, _search_neighbours, sorted. Every process sending to
+  // another is a neighbour of it, so it is one of the other's too. Kept
+  // for later calls while each process sends only to its neighbours.
+  std::optional<dolfinx::MPI::Comm> _search_comm;
+  std::vector<int> _search_neighbours;
 };
 } // namespace leopart

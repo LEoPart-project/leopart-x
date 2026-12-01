@@ -474,3 +474,187 @@ def test_relocate_falls_back_on_manifold_mesh(dtype):
     assert ptcls.relocate(mesh._cpp_object) == 2
     assert mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
         == mesh.comm.size
+
+
+def timer_count(name):
+    """Number of times this process has run a C++ timer section"""
+    try:
+        return dolfinx.common.timing(name)[0]
+    except RuntimeError:
+        return 0
+
+
+SEARCH_TREES = "leopart::Particles search trees"
+GLOBAL_TREE = "leopart::Particles global search tree"
+NEIGHBOURHOOD = "leopart::Particles::relocate_bbox neighbourhood"
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_relocate_bbox_keeps_its_trees_and_communicator(dtype):
+    # relocate_bbox builds bounding-box trees of a mesh's cells, and on
+    # several processes the communicator it sends particles on, once,
+    # and keeps them for later calls. The trees are rebuilt for another
+    # mesh, and for the same mesh once its coordinates have changed. The
+    # communicator is rebuilt only when a process sends outside it.
+    n = 8
+    mesh = create_mesh(dolfinx.mesh.CellType.triangle, dtype, n)
+    other = create_mesh(dolfinx.mesh.CellType.triangle, dtype, n)
+    comm = mesh.comm
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
+    ptcls = pyleopart.Particles(comm, x, cells)
+
+    def builds(relocate):
+        before = [timer_count(t)
+                  for t in (SEARCH_TREES, GLOBAL_TREE, NEIGHBOURHOOD)]
+        relocate()
+        return [timer_count(t) - b for t, b in zip(
+            (SEARCH_TREES, GLOBAL_TREE, NEIGHBOURHOOD), before)]
+
+    def relocate_bbox(m):
+        return lambda: ptcls.relocate_bbox(m._cpp_object)
+
+    parallel = int(comm.size > 1)
+    assert builds(relocate_bbox(mesh)) == [1, parallel, parallel]
+
+    # The particles were generated in their cells, so are sent to the
+    # same processes again
+    assert builds(relocate_bbox(mesh)) == [0, 0, 0]
+
+    # Rewriting the coordinates without changing them keeps the trees
+    mesh.geometry.x[:] = mesh.geometry.x.copy()
+    assert builds(relocate_bbox(mesh)) == [0, 0, 0]
+
+    # A walk that does not fall back does not search
+    assert builds(lambda: ptcls.relocate(mesh._cpp_object)) == [0, 0, 0]
+
+    # Another mesh, and the first again, with the same particles
+    assert builds(relocate_bbox(other))[:2] == [1, parallel]
+    assert builds(relocate_bbox(mesh))[:2] == [1, parallel]
+
+    # Moving the mesh rebuilds the trees on every process
+    mesh.geometry.x[:, 0] += 1.0
+    assert builds(relocate_bbox(mesh))[:2] == [1, parallel]
+
+
+def private_boundary_node(mesh):
+    """A geometry node of this process that no other process has, inside
+    a facet of the boundary of the unit square or cube, and the outward
+    normal of the boundary there; or None.
+
+    Another process has the nodes of this process's ghost cells, and of
+    its owned cells sharing a node with them, which are the cells the
+    other process has as ghosts."""
+    tdim = mesh.topology.dim
+    num_owned = mesh.topology.index_map(tdim).size_local
+    dofmap = mesh.geometry.dofmaps[0]
+    ghost_nodes = np.unique(dofmap[num_owned:])
+    near_ghosts = np.any(np.isin(dofmap[:num_owned], ghost_nodes), axis=1)
+    shared = np.union1d(ghost_nodes, dofmap[:num_owned][near_ghosts])
+    nodes = np.setdiff1d(dofmap[:num_owned], shared)
+    x = mesh.geometry.x[nodes, :tdim]
+    lower, upper = np.isclose(x, 0.0), np.isclose(x, 1.0)
+    on_one_facet = np.flatnonzero(np.sum(lower | upper, axis=1) == 1)
+    if on_one_facet.size == 0:
+        return None
+    i = on_one_facet[0]
+    normal = upper[i].astype(np.float64) - lower[i]
+    return nodes[i], normal
+
+
+@pytest.mark.parametrize("change", ["translate", "one_node"])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_bbox_follows_changes_to_the_geometry(cell_type, dtype,
+                                                       change):
+    # relocate_bbox keeps the bounding-box trees of a mesh for later
+    # calls, and rebuilds them once the mesh's coordinates have changed
+    # in place. Here every process moves the whole mesh, or one process
+    # moves one node of the boundary, which no other process has,
+    # outwards by half a cell. A particle is then placed where the mesh
+    # is now, outside the old trees on every process, so relocated with
+    # them it would be deleted.
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    n = 12 if tdim == 2 else 6
+    mesh = create_mesh(cell_type, dtype, n)
+    comm = mesh.comm
+    gdim = mesh.geometry.dim
+    ptcls = pyleopart.Particles(comm, np.empty((0, gdim), dtype=dtype),
+                                np.empty(0, dtype=np.int32))
+    ptcls.relocate_bbox(mesh._cpp_object)
+
+    point = np.zeros(gdim)
+    if change == "translate":
+        mesh.geometry.x[:, 0] += 2.0
+        point[:] = 0.5
+        point[0] = 2.5
+    else:
+        found = private_boundary_node(mesh)
+        mover = comm.allreduce(comm.size if found is None else comm.rank,
+                               op=MPI.MIN)
+        assert mover < comm.size
+        if comm.rank == mover:
+            node, normal = found
+            mesh.geometry.x[node, :gdim] += 0.5 / n * normal
+            # Near the node, inside a cell around it
+            num_owned = mesh.topology.index_map(tdim).size_local
+            dofmap = mesh.geometry.dofmaps[0][:num_owned]
+            cell = np.flatnonzero(np.any(dofmap == node, axis=1))[0]
+            moved = mesh.geometry.x[node, :gdim].astype(np.float64)
+            centroid = np.mean(mesh.geometry.x[dofmap[cell], :gdim], axis=0)
+            point = moved + 0.1 * (centroid - moved)
+        point = comm.bcast(point, root=mover)
+
+    last = comm.rank == comm.size - 1
+    ptcls.add_particles(
+        np.array([point] if last else np.empty((0, gdim)), dtype=dtype),
+        np.zeros(int(last), dtype=np.int32))
+    ptcls.relocate_bbox(mesh._cpp_object)
+
+    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == 1
+    check_particles_in_their_cells(mesh, ptcls)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_relocate_bbox_sends_particles_with_their_data(cell_type, dtype):
+    # Particles are sent, with all their data, to processes the kept
+    # communicator does and does not reach: first none, as the particles
+    # are added after the first search, then everywhere, then only near
+    # one corner, where they are sent to fewer processes, then
+    # everywhere again
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    n = 8 if tdim == 2 else 4
+    mesh = create_mesh(cell_type, dtype, n)
+    comm = mesh.comm
+    gdim = mesh.geometry.dim
+    ptcls = pyleopart.Particles(comm, np.empty((0, gdim), dtype=dtype),
+                                np.empty(0, dtype=np.int32))
+    for i, fdtype in enumerate(FIELD_DTYPES):
+        ptcls.add_field(f"f{i}", [2], fdtype)
+    ptcls.relocate_bbox(mesh._cpp_object)
+
+    rng = np.random.default_rng(comm.rank)
+    num_new = 50
+    ptcls.add_particles(rng.random((num_new, gdim)).astype(dtype),
+                        np.zeros(num_new, dtype=np.int32))
+    ids = np.asarray(ptcls.global_ids())
+    for i, fdtype in enumerate(FIELD_DTYPES):
+        ptcls.field(f"f{i}").data()[:] = field_values(ids, fdtype)
+    ids_before = np.sort(np.concatenate(comm.allgather(ids)))
+
+    def relocate_and_check():
+        ptcls.relocate_bbox(mesh._cpp_object)
+        ids = np.asarray(ptcls.global_ids())
+        ids_after = np.sort(np.concatenate(comm.allgather(ids)))
+        assert np.array_equal(ids_after, ids_before)
+        assert all_ranks(comm, all(
+            np.array_equal(ptcls.field(f"f{i}").data(),
+                           field_values(ids, fdtype))
+            for i, fdtype in enumerate(FIELD_DTYPES)))
+        check_particles_in_their_cells(mesh, ptcls)
+
+    relocate_and_check()
+    for extent in [0.2, 1.0]:
+        xp = ptcls.x().data()
+        xp[:] = extent * rng.random(xp.shape)
+        relocate_and_check()
