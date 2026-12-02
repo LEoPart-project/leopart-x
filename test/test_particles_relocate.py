@@ -773,7 +773,7 @@ def test_relocate_refined_on_manifold_mesh(dtype):
         mesh, 2, np.arange(num_cells, dtype=np.int32)).astype(dtype)
     ptcls = pyleopart.Particles(mesh.comm, xp,
                                 np.arange(num_cells, dtype=np.int32))
-    mesh1, parent_cell, parent = refine(mesh, uniform=True)
+    mesh1, parent_cell, _ = refine(mesh, uniform=True)
     ptcls.relocate_refined(mesh1._cpp_object, parent_cell)
 
     assert ptcls.num_particles() == num_cells
