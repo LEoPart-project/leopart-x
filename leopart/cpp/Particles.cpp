@@ -1070,6 +1070,110 @@ Particles<T>::find_owners(
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
+void Particles<T>::relocate_refined(const dolfinx::mesh::Mesh<T>& mesh,
+                                    std::span<const std::int32_t> parent_cell)
+{
+  dolfinx::common::Timer timer("leopart::Particles::relocate_refined");
+
+  // Refinement numbers the cells it creates on process r after those
+  // created on processes 0, ..., r - 1. Creating the mesh reorders the
+  // cells, and keeps that number as each cell's original index.
+  const std::int64_t num_created = parent_cell.size();
+  std::int64_t first_created = 0;
+  MPI_Exscan(&num_created, &first_created, 1,
+             dolfinx::MPI::mpi_t<std::int64_t>, MPI_SUM, mesh.comm());
+  if (dolfinx::MPI::rank(mesh.comm()) == 0)
+    first_created = 0;
+
+  const int tdim = mesh.topology()->dim();
+  const std::int32_t num_cells1
+    = mesh.topology()->index_map(tdim)->size_local();
+  std::span<const std::int64_t> original
+    = mesh.topology()->original_cell_index.front();
+
+  // The children of each coarse cell the particles are indexed over, in
+  // increasing order: those of cell c are
+  // children[offsets[c]], ..., children[offsets[c + 1] - 1]
+  const std::int32_t num_cells0 = num_cells();
+  std::vector<std::int32_t> parent(num_cells1);
+  std::vector<std::int32_t> offsets(num_cells0 + 1, 0);
+  for (std::int32_t c = 0; c < num_cells1; ++c)
+  {
+    parent[c] = parent_cell[original[c] - first_created];
+    if (parent[c] < num_cells0)
+      ++offsets[parent[c] + 1];
+  }
+  std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
+  std::vector<std::int32_t> children(offsets.back());
+  {
+    std::vector<std::int32_t> next(offsets.begin(), offsets.end() - 1);
+    for (std::int32_t c = 0; c < num_cells1; ++c)
+    {
+      if (parent[c] < num_cells0)
+        children[next[parent[c]]++] = c;
+    }
+  }
+
+  // How far a particle is outside a cell, and the largest such distance
+  // within which it is inside, as in relocate_bbox's test
+  const std::size_t gdim = mesh.geometry().dim();
+  const std::size_t xdim = _x.value_size();
+  const std::size_t ncopy = std::min<std::size_t>(xdim, 3);
+  std::span<const T> x_all = _x.data();
+  const bool reference = walk::ReferenceContainment<T>::supported(mesh);
+  std::optional<walk::ReferenceContainment<T>> containment;
+  if (reference)
+    containment.emplace(mesh);
+  const double tol
+    = reference ? walk::reference_tol : walk::gjk_tol * walk::gjk_tol;
+  auto distance = [&](std::int32_t p, std::int32_t cell) -> double
+  {
+    std::array<T, 3> x{};
+    std::copy_n(x_all.begin() + p * xdim, ncopy, x.begin());
+    if (reference)
+      return containment->distance_beyond(std::span<const T>(x.data(), gdim),
+                                          cell);
+    return dolfinx::geometry::squared_distance(
+             mesh, tdim, std::span<const std::int32_t>(&cell, 1),
+             std::span<const T>(x))
+      .front();
+  };
+
+  // Test the particles of a cell against one child at a time, so that a
+  // child's geometry is loaded once. A particle takes the first child
+  // containing it, or else the one it is least far outside.
+  std::vector<double> least;
+  for (std::int32_t c = 0; c < num_cells0; ++c)
+  {
+    const std::int32_t p0 = _cell_offsets[c];
+    const std::int32_t p1 = _cell_offsets[c + 1];
+    if (p0 == p1)
+      continue;
+    std::span<const std::int32_t> kids(children.data() + offsets[c],
+                                       offsets[c + 1] - offsets[c]);
+    std::fill(_particle_to_cell.begin() + p0, _particle_to_cell.begin() + p1,
+              kids.empty() ? INVALID_CELL : kids.front());
+    least.assign(p1 - p0, std::numeric_limits<double>::infinity());
+    for (const std::int32_t k : kids)
+    {
+      for (std::int32_t p = p0; p < p1; ++p)
+      {
+        double& d_least = least[p - p0];
+        if (d_least <= tol)
+          continue;
+        if (const double d = distance(p, k); d < d_least)
+        {
+          d_least = d;
+          _particle_to_cell[p] = k;
+        }
+      }
+    }
+  }
+
+  sort_by_cell(num_cells1);
+}
+//------------------------------------------------------------------------
+template <std::floating_point T>
 void Particles<T>::generate_minimum_particles_per_cell(
   const dolfinx::mesh::Mesh<T>& mesh,
   const std::size_t np_per_cell)

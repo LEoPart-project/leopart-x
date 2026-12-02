@@ -400,6 +400,23 @@ void declare_particles(nb::module_& m)
            nb::arg("mesh"), nb::arg("tree"), nb::arg("pidxs").noconvert(),
            "As relocate_bbox, on this process alone, searching tree only. "
            "Not collective.")
+      .def("relocate_refined",
+           [](Particles<T>& self, const dolfinx::mesh::Mesh<T>& mesh,
+              array_view<std::int32_t> parent_cell)
+           { self.relocate_refined(mesh, as_span(parent_cell)); },
+           nb::arg("mesh"), nb::arg("parent_cell").noconvert(),
+           "Relocate every particle into the cells of mesh, refined from "
+           "the mesh the particles are in, testing each particle only "
+           "against the children of its cell. mesh and parent_cell are as "
+           "dolfinx.mesh.refine returns them, with its default "
+           "partitioner, and the particles in their owned cells of the "
+           "coarse mesh; neither is checked. A particle in no child is "
+           "assigned to the child it is least far outside, in the "
+           "child's reference coordinates, so none is deleted or sent "
+           "to another process. The tolerance is relative to cell size, "
+           "so a particle kept just outside the domain may be deleted by "
+           "the next relocation on mesh. Create the relocation trees of "
+           "mesh before relocating on it. Collective.")
       .def("generate_minimum_particles_per_cell",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,

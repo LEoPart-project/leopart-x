@@ -238,6 +238,29 @@ public:
     return locate(x, cell).inside;
   }
 
+  /// How far the point \p x, gdim components, lies beyond the local cell
+  /// \p cell, in the cell's reference coordinates: the largest signed
+  /// distance of its pull-back beyond a reference facet. At most
+  /// reference_tol if contains(x, cell), and negative inside the cell
+  /// away from its facets. Infinite if the pull-back fails or gives NaN.
+  double distance_beyond(std::span<const T> x, std::int32_t cell)
+  {
+    std::array<T, 3> X;
+    if (!pull_back(cell, x, X))
+      return std::numeric_limits<double>::infinity();
+    double furthest = std::numeric_limits<double>::lowest();
+    for (std::size_t f = 0; f < _num_facets; ++f)
+    {
+      double d = -_offsets[f];
+      for (std::size_t i = 0; i < _tdim; ++i)
+        d += _normals[f * _tdim + i] * X[i];
+      if (std::isnan(d))
+        return std::numeric_limits<double>::infinity();
+      furthest = std::max(furthest, d);
+    }
+    return furthest;
+  }
+
 private:
   /// Reference coordinates X of the point x in a local cell
   /// @return false if a non-affine pull-back did not converge
