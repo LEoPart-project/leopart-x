@@ -623,3 +623,161 @@ def test_relocate_bbox_sends_particles_with_their_data(cell_type, dtype):
         xp = ptcls.x().data()
         xp[:] = extent * rng.random(xp.shape)
         relocate_and_check()
+
+
+SIMPLEX_TYPES = [dolfinx.mesh.CellType.triangle,
+                 dolfinx.mesh.CellType.tetrahedron]
+
+
+def refine(mesh, uniform):
+    """Refine a mesh, uniformly or in every third owned cell, with
+    DOLFINx's default partitioner. Returns the refined mesh, the parent
+    cell refinement returns, and the parent of each owned cell of the
+    refined mesh."""
+    tdim = mesh.topology.dim
+    mesh.topology.create_entities(1)
+    edges = None
+    if not uniform:
+        mesh.topology.create_connectivity(tdim, 1)
+        marked = np.arange(0, mesh.topology.index_map(tdim).size_local, 3,
+                           dtype=np.int32)
+        edges = dolfinx.mesh.compute_incident_entities(
+            mesh.topology, marked, tdim, 1)
+    mesh1, parent_cell, _ = dolfinx.mesh.refine(mesh, edges)
+    # Refinement numbers its cells in order of process; the mesh reorders
+    # them, keeping that number as the original index
+    num_owned = mesh1.topology.index_map(tdim).size_local
+    first = mesh.comm.exscan(len(parent_cell)) or 0
+    original = np.asarray(mesh1.topology.original_cell_index)[:num_owned]
+    return mesh1, parent_cell, parent_cell[original - first]
+
+
+@pytest.mark.parametrize("uniform", [True, False])
+@pytest.mark.parametrize("ghost_mode", [dolfinx.mesh.GhostMode.none,
+                                        dolfinx.mesh.GhostMode.shared_facet])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", SIMPLEX_TYPES)
+def test_relocate_refined_moves_particles_into_child_cells(
+        cell_type, dtype, ghost_mode, uniform):
+    # Each particle stays on its process, with all its data, and goes to
+    # a child of its cell that contains it. Relocation on the refined
+    # mesh then works as on any other.
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    n = 6 if tdim == 2 else 3
+    mesh_fn = {2: dolfinx.mesh.create_unit_square,
+               3: dolfinx.mesh.create_unit_cube}[tdim]
+    mesh = mesh_fn(MPI.COMM_WORLD, *[n] * tdim, cell_type=cell_type,
+                   dtype=dtype, ghost_mode=ghost_mode)
+    comm = mesh.comm
+    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 5, seed=comm.rank)
+    ptcls = pyleopart.Particles(comm, x, cells)
+    for i, fdtype in enumerate(FIELD_DTYPES):
+        ptcls.add_field(f"f{i}", [2], fdtype)
+    ids = np.asarray(ptcls.global_ids()).copy()
+    for i, fdtype in enumerate(FIELD_DTYPES):
+        ptcls.field(f"f{i}").data()[:] = field_values(ids, fdtype)
+    cell_of_id = dict(zip(ids, np.asarray(ptcls.particle_to_cell())))
+    x_of_id = dict(zip(ids, ptcls.x().data().copy()))
+
+    mesh1, parent_cell, parent = refine(mesh, uniform)
+    ptcls.relocate_refined(mesh1._cpp_object, parent_cell)
+
+    ids1 = np.asarray(ptcls.global_ids())
+    cells1 = np.asarray(ptcls.particle_to_cell())
+    assert all_ranks(comm, np.array_equal(np.sort(ids1), np.sort(ids)))
+    assert all_ranks(comm, all(
+        np.array_equal(ptcls.field(f"f{i}").data(), field_values(ids1, fdtype))
+        for i, fdtype in enumerate(FIELD_DTYPES)))
+    assert all_ranks(comm, np.array_equal(
+        ptcls.x().data(), np.array([x_of_id[i] for i in ids1]).reshape(
+            ptcls.x().data().shape)))
+    assert all_ranks(comm, np.array_equal(
+        parent[cells1], [cell_of_id[i] for i in ids1]))
+    assert all_ranks(comm, ptcls.num_cells()
+                     == mesh1.topology.index_map(tdim).size_local)
+    check_particles_in_their_cells(mesh1, ptcls)
+
+    tree, global_tree = pyleopart.create_relocation_trees(mesh1._cpp_object)
+    assert ptcls.relocate(mesh1._cpp_object, tree, global_tree) == 0
+    assert all_ranks(comm, np.array_equal(
+        np.asarray(ptcls.particle_to_cell()), cells1))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", SIMPLEX_TYPES)
+def test_relocate_refined_keeps_particles_on_child_boundaries(cell_type,
+                                                              dtype):
+    # Particles on the vertices of their cells, which are on the
+    # boundaries of children, and pushed just beyond them, where a
+    # parent's tolerance may accept a point that is in none of its
+    # children, are kept, each in the first child containing it or else
+    # the child it is least far outside
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    mesh = create_local_mesh(cell_type, dtype, 3)
+    num_cells = mesh.topology.index_map(tdim).size_local
+    dofmap = mesh.geometry.dofmaps[0][:num_cells]
+    nodes = mesh.geometry.x[dofmap, :tdim].astype(np.float64)
+    centroids = nodes.mean(axis=1, keepdims=True)
+    h = 1.0 / 3
+    xs, cells = [], []
+    for push in [0.0, 1e-7, 2e-6, 1e-5]:
+        xs.append((nodes + push * h * (nodes - centroids)).reshape(-1, tdim))
+        cells.append(np.repeat(np.arange(num_cells, dtype=np.int32),
+                               tdim + 1))
+    x = np.concatenate(xs).astype(dtype)
+    cells = np.concatenate(cells)
+    ptcls = pyleopart.Particles(mesh.comm, x, cells)
+    ids = np.asarray(ptcls.global_ids()).copy()
+    cell_of_id = np.asarray(ptcls.particle_to_cell()).copy()[np.argsort(ids)]
+
+    mesh1, parent_cell, parent = refine(mesh, uniform=True)
+    ptcls.relocate_refined(mesh1._cpp_object, parent_cell)
+
+    ids1 = np.asarray(ptcls.global_ids())
+    assert np.array_equal(np.sort(ids1), np.sort(ids))
+    cells1 = np.asarray(ptcls.particle_to_cell())
+    assert np.array_equal(parent[cells1], cell_of_id[ids1 - ids.min()])
+
+    xp = ptcls.x().data()
+    assigned = reference_distance(mesh1, cells1, xp)
+    least = np.full(len(cells1), np.inf)
+    for child in range(len(parent)):
+        mine = parent[cells1] == parent[child]
+        if np.any(mine):
+            least[mine] = np.minimum(
+                least[mine],
+                reference_distance(mesh1, np.full(mine.sum(), child),
+                                   xp[mine]))
+    rounding = containment_tol(mesh1) - REFERENCE_TOL
+    assert np.all(assigned <= np.maximum(least, REFERENCE_TOL) + rounding)
+    # Some particles are in no child, so the last branch is tested
+    assert np.any(least > REFERENCE_TOL)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_relocate_refined_on_manifold_mesh(dtype):
+    # Triangles in 3D, which the reference test does not apply to: each
+    # particle goes to the child nearest it
+    import basix.ufl
+    x = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+                  [1.0, 1.0, 1.0]], dtype=dtype)
+    cells = np.array([[0, 1, 2], [1, 3, 2]], dtype=np.int64)
+    element = basix.ufl.element("Lagrange", "triangle", 1, shape=(3,),
+                                dtype=dtype)
+    if MPI.COMM_WORLD.rank != 0:
+        x, cells = np.empty((0, 3), dtype=dtype), np.empty((0, 3), np.int64)
+    mesh = dolfinx.mesh.create_mesh(MPI.COMM_WORLD, cells, element, x)
+
+    num_cells = mesh.topology.index_map(2).size_local
+    xp = dolfinx.mesh.compute_midpoints(
+        mesh, 2, np.arange(num_cells, dtype=np.int32)).astype(dtype)
+    ptcls = pyleopart.Particles(mesh.comm, xp,
+                                np.arange(num_cells, dtype=np.int32))
+    mesh1, parent_cell, _ = refine(mesh, uniform=True)
+    ptcls.relocate_refined(mesh1._cpp_object, parent_cell)
+
+    assert ptcls.num_particles() == num_cells
+    cells1 = np.asarray(ptcls.particle_to_cell())
+    x1 = ptcls.x().data()
+    dist = dolfinx.geometry.squared_distance(mesh1, 2, cells1, x1)
+    assert np.all(dist <= 1e-12)

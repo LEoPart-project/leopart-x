@@ -409,6 +409,51 @@ public:
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree);
 
+  /// Relocate every particle into the cells of a mesh refined from the
+  /// one the particles are in, without searching: each particle is
+  /// tested only against the children of its cell, and assigned to the
+  /// first that contains it, with the tolerance of relocate_bbox (on
+  /// meshes ReferenceContainment does not support, a squared distance of
+  /// at most walk::gjk_tol squared, where relocate_bbox requires less).
+  /// A particle in no child, e.g. one within tolerance of its cell but
+  /// outside it, is assigned to the child it is least far outside,
+  /// measured in each child's reference coordinates (or as a physical
+  /// distance on meshes ReferenceContainment does not support). With
+  /// the preconditions below met, no particle is deleted or sent to
+  /// another process; otherwise particles in a cell with no child on
+  /// this process are deleted.
+  ///
+  /// \p mesh and \p parent_cell are the refined mesh and the parent
+  /// cells dolfinx::refinement::refine returns, with its default
+  /// partitioner, which keeps each child on the process owning its
+  /// parent. \p parent_cell is in the order of the cells refinement
+  /// creates, not of the cells of \p mesh, which creating the mesh
+  /// reorders; this method maps it through the cells' original indices.
+  /// The particles must be in their owned cells of the coarse mesh, as
+  /// after relocation. Nothing checks either; a \p parent_cell of
+  /// another refinement gives undefined behaviour.
+  ///
+  /// Afterwards the particles are indexed over the cells of \p mesh.
+  /// The relocation trees of the coarse mesh do not apply to \p mesh:
+  /// create those of \p mesh (walk::create_relocation_trees) before
+  /// relocating on it.
+  ///
+  /// The tolerance is relative to the cell's size, so it is smaller in a
+  /// child than in its parent. A particle the coarse mesh kept just
+  /// outside the domain may be further outside its child than the
+  /// tolerance, and is then deleted by the next relocation on \p mesh,
+  /// as it would be had it been located on \p mesh from the start.
+  ///
+  /// Collective over the communicator of \p mesh, to number the
+  /// refinement's cells.
+  ///
+  /// @param mesh The refined mesh
+  /// @param parent_cell The parent cell, a local cell of the coarse mesh,
+  /// of each cell refinement created on this process
+  /// @note Changes particle indices (see the class description).
+  void relocate_refined(const dolfinx::mesh::Mesh<T>& mesh,
+                        std::span<const std::int32_t> parent_cell);
+
   /// @brief Generate particles such that a minimum number per mesh cell
   /// is available
   ///
