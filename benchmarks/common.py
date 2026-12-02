@@ -61,25 +61,22 @@ SIZES = {
 }
 
 # Timer sections recorded by the C++ code (dolfinx::common::Timer)
-_OWNERSHIP = "leopart::Particles::determine_point_ownership"
+_BBOX = "leopart::Particles::relocate_bbox"
 LEOPART_TIMERS = [
     "leopart::advect::rk",
     "leopart::Particles::relocate",
     "leopart::Particles::relocate walk",
     "leopart::Particles::relocate hand-over",
-    "leopart::Particles::relocate_bbox",
+    _BBOX,
+    f"{_BBOX} candidate processes",
+    f"{_BBOX} neighbourhood",
+    f"{_BBOX} send points",
+    f"{_BBOX} locate points",
+    f"{_BBOX} return cells",
+    f"{_BBOX} send particles",
     "leopart::Particles::relocate_bbox_on_proc",
     "leopart::Particles::relocate_bbox_on_proc collisions",
     "leopart::Particles::sort_by_cell",
-    _OWNERSHIP,
-    f"{_OWNERSHIP} global collisions",
-    f"{_OWNERSHIP} Send geometry to global process colliding ranks",
-    f"{_OWNERSHIP} Locate points in owned cells",
-    f"{_OWNERSHIP} Communicate back the processes finding each point",
-    f"{_OWNERSHIP} Choose the owner of each point",
-    f"{_OWNERSHIP} Communicate forward destination ranks",
-    (f"{_OWNERSHIP} On the destination ranks select the appropriate data "
-     "and return"),
 ]
 
 

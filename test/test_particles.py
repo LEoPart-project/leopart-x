@@ -354,7 +354,8 @@ def test_relocation_sorts_by_cell(cell_type):
     n_global = comm.allreduce(p.num_particles(), op=MPI.SUM)
     ids_before = np.sort(np.concatenate(comm.allgather(p.global_ids())))
 
-    p.relocate_bbox(mesh._cpp_object)
+    trees = pyleopart.create_relocation_trees(mesh._cpp_object)
+    p.relocate_bbox(mesh._cpp_object, *trees)
 
     check_sorted_and_compact(p)
     num_cells = mesh.topology.index_map(mesh.topology.dim).size_local
@@ -375,13 +376,14 @@ def test_relocate_rejects_invalid_indices():
     x = np.c_[x, np.zeros_like(x[:, 0])]
     p = pyleopart.Particles(comm, x, c)
     n = p.num_particles()
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
 
     # Every rank throws before any communication, so none is left waiting
     for pidxs in (i32([n]), i32([-1])):
         with pytest.raises(IndexError):
-            p.relocate_bbox(mesh._cpp_object, pidxs)
+            p.relocate_bbox(mesh._cpp_object, tree, global_tree, pidxs)
         with pytest.raises(IndexError):
-            p.relocate_bbox_on_proc(mesh._cpp_object, pidxs)
+            p.relocate_bbox_on_proc(mesh._cpp_object, tree, pidxs)
     assert p.num_particles() == n
     check_sorted_and_compact(p)
 
@@ -445,10 +447,11 @@ def test_relocate_rejects_other_communicator():
     x, c = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
     x = np.c_[x, np.zeros_like(x[:, 0])]
     p = pyleopart.Particles(MPI.COMM_SELF, x, c)
+    trees = pyleopart.create_relocation_trees(mesh._cpp_object)
 
     # Every rank throws before any communication
     with pytest.raises(ValueError, match="communicator"):
-        p.relocate_bbox(mesh._cpp_object)
+        p.relocate_bbox(mesh._cpp_object, *trees)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -504,8 +507,9 @@ def test_relocate_rejects_mesh_of_other_dtype(dtype):
     other = np.float64 if dtype == np.float32 else np.float32
     mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 2, 2, dtype=other)
     p = pyleopart.Particles(mesh.comm, np.zeros((0, 2), dtype=dtype), i32([]))
+    trees = pyleopart.create_relocation_trees(mesh._cpp_object)
     with pytest.raises(TypeError):
-        p.relocate_bbox(mesh._cpp_object)
+        p.relocate_bbox(mesh._cpp_object, *trees)
 
 
 def test_transfer_rejects_field_of_other_dtype():
@@ -534,7 +538,8 @@ def test_float32_positions_kept_through_add_and_relocate():
     # so they come back bit-identical
     x_new = np.array([[1 / 3, 2 / 3]], dtype=np.float32)
     p.add_particles(x_new, i32([0]))
-    p.relocate_bbox(mesh._cpp_object)
+    trees = pyleopart.create_relocation_trees(mesh._cpp_object)
+    p.relocate_bbox(mesh._cpp_object, *trees)
     # Every process added the particle, and it is found exactly once
     # per process
     x_all = np.concatenate(mesh.comm.allgather(p.x().data()))

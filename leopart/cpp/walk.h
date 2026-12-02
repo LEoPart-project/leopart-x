@@ -14,8 +14,10 @@
 #include <cstdint>
 #include <dolfinx.h>
 #include <limits>
+#include <numeric>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace leopart::walk
@@ -324,6 +326,82 @@ private:
   std::vector<T> _coords_b;
   std::array<T, 9> _K{};
 };
+
+/// Distance within which a point is in a cell, on meshes
+/// ReferenceContainment does not support, as in
+/// dolfinx::geometry::compute_colliding_cells
+constexpr double gjk_tol = 1.0e-6;
+
+/// The least padding of the bounding boxes of a mesh's cells in a
+/// dolfinx::geometry::BoundingBoxTree that Particles::relocate_bbox
+/// searches: the distance from a cell within which relocation's
+/// containment test may accept a point. On meshes ReferenceContainment
+/// supports, relative to the largest cell on this process (see
+/// ReferenceContainment::padding), and otherwise gjk_tol. A tree padded
+/// by less may miss particles near the boundaries of cells. Not
+/// collective; computed from every owned cell's nodes.
+template <std::floating_point T>
+T containment_padding(const dolfinx::mesh::Mesh<T>& mesh)
+{
+  return ReferenceContainment<T>::supported(mesh)
+           ? ReferenceContainment<T>::padding(mesh)
+           : static_cast<T>(gjk_tol);
+}
+
+/// Create the bounding-box trees that Particles::relocate_bbox searches,
+/// and Particles::relocate (and advect::rk) for particles whose walk
+/// fails: a tree of this process's owned cells, and a tree of every
+/// process's cells as a whole.
+///
+/// Purpose. Relocation searches two trees. The global tree, of one box
+/// per process around all its owned cells, gives the processes that may
+/// contain a point; each of those searches its own tree, of a box per
+/// owned cell, for the cells that may contain it, and tests them
+/// exactly. Relocation takes the trees as arguments, and never builds
+/// them itself, so that building them is the caller's explicit choice
+/// and cost: once per mesh, rather than on every call.
+///
+/// Utility. The trees must be built in a particular way, which a
+/// default dolfinx::geometry::BoundingBoxTree is not, and relocation
+/// does not check:
+/// - Of owned cells only. A tree that includes ghost cells, as
+///   DOLFINx's does by default, lets two processes both keep a particle
+///   in a cell that one owns and the other ghosts, duplicating it.
+/// - Each box padded by at least containment_padding(mesh), since the
+///   containment test accepts points just outside a cell. With less,
+///   particles near the boundaries of cells may be lost.
+/// - The global tree created from that tree, over the communicator of
+///   the mesh, whose ranks relocation sends to.
+/// This function builds them so. Use it unless the trees need to be
+/// built otherwise, e.g. with more padding.
+///
+/// The trees are of the mesh as it is when they are created, and are
+/// not updated when it changes: create them again after moving the
+/// mesh's nodes or replacing the mesh. Relocating with trees of another
+/// geometry gives wrong results.
+///
+/// Collective over the communicator of \p mesh, which creating the
+/// global tree gathers every process's box over.
+///
+/// @param mesh The mesh particles are to be relocated in
+/// @return The tree of the owned cells, and the global tree
+template <std::floating_point T>
+std::pair<dolfinx::geometry::BoundingBoxTree<T>,
+          dolfinx::geometry::BoundingBoxTree<T>>
+create_relocation_trees(const dolfinx::mesh::Mesh<T>& mesh)
+{
+  dolfinx::common::Timer timer("leopart::walk::create_relocation_trees");
+  const int tdim = mesh.topology()->dim();
+  std::vector<std::int32_t> owned(
+    mesh.topology()->index_map(tdim)->size_local());
+  std::iota(owned.begin(), owned.end(), 0);
+  dolfinx::geometry::BoundingBoxTree<T> tree(
+    mesh, tdim, containment_padding(mesh),
+    std::span<const std::int32_t>(owned));
+  dolfinx::geometry::BoundingBoxTree<T> global_tree
+    = tree.create_global_tree(mesh.comm());
+  return {std::move(tree), std::move(global_tree)};
+}
 
 /// Locates points in the local cells of a mesh, owned and ghost, by
 /// walking from a given cell to its neighbours, through the facet the

@@ -289,12 +289,14 @@ def test_relocation_conserves_particles(cell_type, motion, n_steps, dtype,
     move = MOTIONS[motion]
 
     ptcls, n_global = create_tagged_particles(mesh, np_per_cell=4)
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
 
     for _ in range(n_steps):
         pidxs = active_indices(ptcls)
         x = ptcls.x().data()
         x[pidxs] = move(x[pidxs], gdim)
-        getattr(ptcls, relocation)(mesh._cpp_object, pidxs)
+        getattr(ptcls, relocation)(mesh._cpp_object, tree, global_tree,
+                                   pidxs)
 
     def expected_x(x0):
         for _ in range(n_steps):
@@ -318,7 +320,9 @@ def test_relocation_onto_another_mesh(cell_type, refinement, dtype,
 
     n_new = round(NUM_CELLS[mesh.topology.dim] * refinement)
     new_mesh = create_mesh(cell_type, n_new, dtype=dtype)
-    getattr(ptcls, relocation)(new_mesh._cpp_object, active_indices(ptcls))
+    tree, global_tree = pyleopart.create_relocation_trees(new_mesh._cpp_object)
+    getattr(ptcls, relocation)(new_mesh._cpp_object, tree, global_tree,
+                               active_indices(ptcls))
 
     check_tagged_particles(new_mesh, ptcls, n_global, lambda x0: x0)
 

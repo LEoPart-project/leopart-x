@@ -51,9 +51,12 @@ dt = 0.25
 t = 0.0
 tableau = pyleopart.tableaus.order2.explicit_midpoint()
 tableau.check_and_create_fields(ptcls)
+# Bounding-box trees for particles relocation cannot find by walking. The
+# mesh does not change, so they are created once.
+tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
 for step in range(25):
     t += dt
-    pyleopart.rk(mesh._cpp_object, ptcls, tableau,
+    pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls, tableau,
                  lambda t: u._cpp_object, t, dt)
     fi.write_particles(ptcls, t, fields_to_write)
 

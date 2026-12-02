@@ -63,6 +63,7 @@ def test_advect_exact_space(tableau, dtype):
         n_steps_vals = np.array([40, 60, 80], dtype=int)
     l2_errors = np.zeros((xp.shape[0], n_steps_vals.shape[0]), dtype=np.double)
     dt_vals = t_max / n_steps_vals
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
     for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
         xp_arr = xp if mesh.comm.rank == 0 else np.zeros((0, 3))
         ptcls = pyleopart.Particles(
@@ -72,14 +73,14 @@ def test_advect_exact_space(tableau, dtype):
         if mesh.comm.rank == 0:
             ptcls.field("idx").data().T[:] = np.arange(xp.shape[0],
                                                        dtype=np.double)
-        ptcls.relocate_bbox(mesh._cpp_object)
+        ptcls.relocate_bbox(mesh._cpp_object, tree, global_tree)
         tableau.check_and_create_fields(ptcls)
 
         t = 0.0
         for j in range(n_steps):
             t += dt
-            pyleopart.rk(mesh._cpp_object, ptcls, tableau,
-                         lambda t: u._cpp_object, t, dt)
+            pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls,
+                         tableau, lambda t: u._cpp_object, t, dt)
 
         idxs = ptcls.field("idx").data()[:, 0].astype(int)
         l2_err = np.linalg.norm(ptcls.x().data() - xp[idxs], axis=1)
