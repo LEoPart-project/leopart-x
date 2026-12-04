@@ -464,10 +464,10 @@ def test_relocate_tolerance_is_relative_to_cell_size(cell_type, dtype,
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_relocate_falls_back_on_manifold_mesh(dtype):
+def test_relocate_rejects_manifold_mesh(dtype):
     # Triangles in 3D: a point off the surface may have reference
-    # coordinates inside a cell, so relocate leaves every particle to
-    # relocate_bbox
+    # coordinates inside a cell, so relocate and the rk calling it
+    # raise, and the caller uses relocate_bbox
     import basix.ufl
     x = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
                   [1.0, 1.0, 1.0]], dtype=dtype)
@@ -484,7 +484,30 @@ def test_relocate_falls_back_on_manifold_mesh(dtype):
     xp = np.array([[0.25, 0.25, 0.0], [0.25, 0.25, -0.5]], dtype=dtype)
     ptcls = pyleopart.Particles(mesh.comm, xp, np.zeros(2, dtype=np.int32))
     tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
-    assert ptcls.relocate(mesh._cpp_object, tree, global_tree) == 2
+    pidxs = np.arange(ptcls.num_particles(), dtype=np.int32)
+    with pytest.raises(ValueError, match="relocate_bbox"):
+        ptcls.relocate(mesh._cpp_object, tree, global_tree)
+    with pytest.raises(ValueError, match="relocate_bbox"):
+        ptcls.relocate(mesh._cpp_object, tree, global_tree, pidxs)
+    assert ptcls.num_particles() == 2
+
+    ptcls.relocate_bbox(mesh._cpp_object, tree, global_tree)
+    assert mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
+        == mesh.comm.size
+
+    # rk relocating with relocate raises too; with a callback it takes
+    # relocate_bbox
+    tableau = pyleopart.tableaus.order1.forward_euler()
+    tableau.check_and_create_fields(ptcls)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (3,)))
+    u = dolfinx.fem.Function(V, dtype=dtype)
+    with pytest.raises(ValueError, match="relocate_bbox"):
+        pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls, tableau,
+                     lambda t: u._cpp_object, 0.0, 0.0)
+    pyleopart.rk(
+        ptcls, tableau, lambda t: u._cpp_object,
+        lambda p: p.relocate_bbox(mesh._cpp_object, tree, global_tree),
+        0.0, 0.0)
     assert mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
         == mesh.comm.size
 

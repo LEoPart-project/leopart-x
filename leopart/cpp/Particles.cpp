@@ -659,6 +659,13 @@ std::int32_t Particles<T>::relocate_walk(
   check_indices(pidxs);
   check_comm(mesh.comm());
 
+  // The same on every process, so all throw
+  if (!walk::CellWalker<T>::supported(mesh))
+    throw std::invalid_argument(
+      "Particles::relocate walks between cells, which needs a mesh of one "
+      "cell type with gdim equal to tdim (see walk::CellWalker::supported). "
+      "With gdim above tdim, use relocate_bbox.");
+
   // Fields moved with the positions across periodic facets
   const std::size_t xdim = _x.value_size();
   std::vector<std::span<T>> moved;
@@ -670,13 +677,6 @@ std::int32_t Particles<T>::relocate_walk(
         "Translated field \"" + f.name + "\" must have the value size of "
         "the positions");
     moved.push_back(f.data());
-  }
-
-  // The same on every process, so all take the same branch
-  if (!walk::CellWalker<T>::supported(mesh))
-  {
-    relocate_bbox(mesh, tree, global_tree, pidxs);
-    return static_cast<std::int32_t>(pidxs.size());
   }
 
   const int tdim = mesh.topology()->dim();

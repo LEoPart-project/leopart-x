@@ -399,9 +399,13 @@ public:
   /// are collective too. The communicator is kept for later calls on the
   /// same mesh.
   ///
+  /// @pre walk::CellWalker<T>::supported(mesh). On a mesh with gdim
+  /// above tdim, use relocate_bbox(); no relocation supports more than
+  /// one cell type.
   /// @return The number of particles whose walk failed on this process,
   /// including those handed over to it, and which were relocated by
   /// relocate_bbox
+  /// @throws std::invalid_argument if the walk does not support \p mesh
   /// @note Changes particle indices (see the class description).
   std::int32_t relocate(
     const dolfinx::mesh::Mesh<T>& mesh,
@@ -425,8 +429,7 @@ public:
   /// Only walks cross periodic facets. A particle that falls back to
   /// relocate_bbox, e.g. because it moved further than a walk is
   /// allowed, or crossed a process boundary of a mesh without ghost
-  /// cells, is deleted if it is outside the mesh. On meshes the walk does
-  /// not support, every particle falls back, so none crosses.
+  /// cells, is deleted if it is outside the mesh.
   ///
   /// \p periodic is of \p mesh as it is now, and replaces the
   /// communicator relocate keeps for hand-over. Nothing checks that it
@@ -438,8 +441,8 @@ public:
   /// @param translated_fields Handles of fields translated with the
   /// positions, e.g. a stored earlier position, as advect::rk's. Each has
   /// value type T and the value size of x().
-  /// @throws std::invalid_argument if a translated field has another
-  /// value type or size
+  /// @throws std::invalid_argument if the walk does not support \p mesh,
+  /// or a translated field has another value type or size
   /// @note Changes particle indices (see the class description).
   std::int32_t relocate(
     const dolfinx::mesh::Mesh<T>& mesh,
