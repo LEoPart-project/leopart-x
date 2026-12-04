@@ -698,7 +698,7 @@ std::int32_t Particles<T>::relocate_walk(
   // cell it ended in, or of the cell beyond the periodic facet it crossed
   auto queue = [&](const walk::Walk& w, std::int32_t steps)
   {
-    Handover h{.steps = steps, .found = w.found};
+    Handover h{.cell = -1, .steps = steps, .found = w.found};
     if (w.pair >= 0)
     {
       h.cell = periodic->global_cell(w.pair);

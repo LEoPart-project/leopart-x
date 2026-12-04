@@ -189,8 +189,8 @@ def test_relocate_translates_fields_by_the_translation(dtype):
         op=MPI.SUM) == 0
     u = np.concatenate(comm.allgather(ptcls.field("u").data()))
     assert np.count_nonzero(u[:, 0]) == num_crossing
-    assert np.all((u[:, 0] == 0.0) | (u[:, 0] == 1.0))
-    assert np.all(u[:, 1] == 0.0)
+    assert np.all(np.isin(u[:, 0], (0.0, 1.0)))
+    assert not np.any(u[:, 1])
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
