@@ -39,6 +39,7 @@ namespace nb = nanobind;
 
 using leopart::Field;
 using leopart::Particles;
+using leopart::walk::PeriodicFacetPairing;
 
 namespace
 {
@@ -83,6 +84,19 @@ auto points_and_cells(std::vector<T>&& x, std::vector<std::int32_t>&& cells,
   const std::size_t n = cells.size();
   return std::make_tuple(as_nbarray(std::move(x), {n, xdim}),
                          as_nbarray(std::move(cells), {n}));
+}
+
+/// Handles of the particles' fields with the given names
+/// @throws std::out_of_range if there is no such field
+template <std::floating_point T>
+std::vector<std::int32_t> field_handles(const Particles<T>& ptcls,
+                                        const std::vector<std::string>& names)
+{
+  std::vector<std::int32_t> handles;
+  handles.reserve(names.size());
+  for (const std::string& name : names)
+    handles.push_back(ptcls.field_handle(name));
+  return handles;
 }
 
 /// Bind Field<T> as the Python class Field_<NumPy name of T>
@@ -364,29 +378,53 @@ void declare_particles(nb::module_& m)
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
               const dolfinx::geometry::BoundingBoxTree<T>& tree,
-              const dolfinx::geometry::BoundingBoxTree<T>& global_tree)
+              const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+              const PeriodicFacetPairing<T>* periodic,
+              const std::vector<std::string>& translated_fields)
            {
-             return self.relocate(mesh, tree, global_tree);
+             return periodic
+                      ? self.relocate(mesh, tree, global_tree, *periodic,
+                                      field_handles(self, translated_fields))
+                      : self.relocate(mesh, tree, global_tree);
            },
            nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
+           nb::kw_only(), nb::arg("periodic").none() = nb::none(),
+           nb::arg("translated_fields") = std::vector<std::string>{},
            "Relocate every particle after its position changed, walking "
            "from its current cell through neighbouring cells, handing "
            "particles whose walk ends in a ghost cell over to the "
            "process owning it, and falling back to relocate_bbox, with "
            "tree and global_tree, for particles whose walk fails. "
            "Returns the number of particles that fell back on this "
-           "process. Collective.")
+           "process. Collective.\n\n"
+           "With periodic, a PeriodicFacetPairing of mesh, a walk leaving "
+           "the mesh through a periodic facet is translated and goes on "
+           "from the cell beyond the paired facet, on whichever process "
+           "owns it, and the fields named in translated_fields (dtype and "
+           "value shape of the positions) are translated with the "
+           "positions. Only walks cross periodic facets: a "
+           "particle falling back to relocate_bbox is deleted if it is "
+           "outside the mesh.")
       .def("relocate",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
               const dolfinx::geometry::BoundingBoxTree<T>& tree,
               const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-              array_view<std::int32_t> pidxs)
+              array_view<std::int32_t> pidxs,
+              const PeriodicFacetPairing<T>* periodic,
+              const std::vector<std::string>& translated_fields)
            {
-             return self.relocate(mesh, tree, global_tree, as_span(pidxs));
+             return periodic
+                      ? self.relocate(mesh, tree, global_tree, *periodic,
+                                      field_handles(self, translated_fields),
+                                      as_span(pidxs))
+                      : self.relocate(mesh, tree, global_tree,
+                                      as_span(pidxs));
            },
            nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
-           nb::arg("pidxs").noconvert(),
+           nb::arg("pidxs").noconvert(), nb::kw_only(),
+           nb::arg("periodic").none() = nb::none(),
+           nb::arg("translated_fields") = std::vector<std::string>{},
            "As relocate(mesh, tree, global_tree), for the given particles "
            "only.")
       .def("relocate_bbox_on_proc",
@@ -533,16 +571,60 @@ void declare_particles(nb::module_& m)
            const Tableau& tableau,
            std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
              velocity_callback,
-           const double t, const double dt)
+           const double t, const double dt,
+           const PeriodicFacetPairing<T>* periodic)
         {
-          leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
-                                         tableau, velocity_callback, t, dt);
+          if (periodic)
+          {
+            leopart::advect::rk<T, double>(mesh, tree, global_tree, *periodic,
+                                           ptcls, tableau, velocity_callback,
+                                           t, dt);
+          }
+          else
+          {
+            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
+                                           tableau, velocity_callback, t, dt);
+          }
         },
         nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
         nb::arg("particles"), nb::arg("tableau"),
         nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
+        nb::kw_only(), nb::arg("periodic").none() = nb::none(),
         "Advance the particles one step, relocating them in mesh with "
-        "relocate(mesh, tree, global_tree).");
+        "relocate(mesh, tree, global_tree), with periodic=periodic if "
+        "given, which also translates the step's stored start position.");
+
+  const std::string pairing_name = "PeriodicFacetPairing_" + type_name;
+  nb::class_<PeriodicFacetPairing<T>>(
+    m, pairing_name.c_str(),
+    "Periodic boundaries for relocate and rk: exterior facets of a mesh, "
+    "each with a translation. A walk leaving an owned cell through one "
+    "is translated and goes on from the cell beyond the paired facet, on "
+    "whichever process owns it. Create it with PeriodicFacetPairing().")
+    .def(
+      "__init__",
+      [](PeriodicFacetPairing<T>* self, const dolfinx::mesh::Mesh<T>& mesh,
+         const dolfinx::geometry::BoundingBoxTree<T>& tree,
+         const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+         array_view<std::int32_t> facets, array_view<T, 2> translations)
+      {
+        new (self) PeriodicFacetPairing<T>(mesh, tree, global_tree,
+                                           as_span(facets),
+                                           as_span(translations));
+      },
+      nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
+      nb::arg("facets").noconvert(), nb::arg("translations").noconvert())
+    .def(
+      "facets",
+      [](const PeriodicFacetPairing<T>& self)
+      {
+        std::span<const std::int32_t> f = self.facets();
+        return nb::ndarray<const std::int32_t, nb::numpy>(f.data(),
+                                                          {f.size()});
+      },
+      nb::rv_policy::reference_internal,
+      "Read-only int32 view of the periodic facets of owned cells, "
+      "sorted: those a walk can cross.");
 
   m.def("containment_padding", &leopart::walk::containment_padding<T>,
         nb::arg("mesh"),
@@ -626,6 +708,42 @@ NB_MODULE(cpp, m)
         "Particles_float32 if x has dtype float32, to be located in "
         "meshes of geometry dtype float32, and otherwise a "
         "Particles_float64.");
+
+  m.def("PeriodicFacetPairing",
+        [](nb::args args, nb::kwargs kwargs)
+        {
+          // The translations are the fifth argument, or the keyword
+          // translations
+          nb::handle x;
+          if (args.size() > 4)
+            x = args[4];
+          else if (kwargs.contains("translations"))
+            x = kwargs["translations"];
+          bool single = false;
+          if (x.is_valid())
+          {
+            nb::object dtype = nb::getattr(x, "dtype", nb::none());
+            single = !dtype.is_none()
+                     and nb::cast<std::string>(dtype.attr("name"))
+                           == "float32";
+          }
+          nb::handle cls = single ? nb::type<PeriodicFacetPairing<float>>()
+                                  : nb::type<PeriodicFacetPairing<double>>();
+          return cls(*args, **kwargs);
+        },
+        "PeriodicFacetPairing(mesh, tree, global_tree, facets, "
+        "translations): periodic boundaries for relocate and rk. facets "
+        "are exterior facets of mesh (int32, local indices, e.g. from "
+        "dolfinx.mesh.locate_entities_boundary), and translations, shape "
+        "(len(facets), gdim) and of the mesh's dtype, how a particle "
+        "leaving through each facet is moved, e.g. by (-1, 0) on x = 1 "
+        "and (1, 0) on x = 0 for a unit square periodic in x. Give both "
+        "sides. tree and global_tree are the mesh's relocation trees "
+        "(create_relocation_trees), searched for each facet's translated "
+        "midpoint. Collective. The pairing is of the mesh as it is now: "
+        "create it again, after the trees, when the mesh moves or is "
+        "replaced. Returns a PeriodicFacetPairing_float32 for float32 "
+        "translations, and otherwise a PeriodicFacetPairing_float64.");
 
   // Generation functions
   m.def("random_reference_tetrahedron",

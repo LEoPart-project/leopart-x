@@ -12,6 +12,7 @@
 #include "Particles.h"
 #include "transfer.h"
 #include "utils.h"
+#include "walk.h"
 
 
 namespace leopart
@@ -355,6 +356,30 @@ void rk(
   std::function<void(leopart::Particles<T>&)> relocation_callback
     = [&mesh, &tree, &global_tree](leopart::Particles<T>& ptcls)
   { ptcls.relocate(mesh, tree, global_tree); };
+  rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
+};
+
+/// As rk(), relocating the particles in \p mesh with
+/// Particles::relocate() with the periodic facets of \p periodic, which
+/// translates the stored start position of the step along with the
+/// positions, so that the step ends on the side of the domain the
+/// particles crossed to
+template <std::floating_point T, std::floating_point S>
+void rk(
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+  const leopart::walk::PeriodicFacetPairing<T>& periodic,
+  leopart::Particles<T>& ptcls,
+  const Tableau<S>& tableau,
+  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
+  const S t, const S dt)
+{
+  const std::array<std::int32_t, 1> xn{
+    ptcls.field_handle(tableau.field_name_xn())};
+  std::function<void(leopart::Particles<T>&)> relocation_callback
+    = [&mesh, &tree, &global_tree, &periodic, xn](leopart::Particles<T>& p)
+  { p.relocate(mesh, tree, global_tree, periodic, xn); };
   rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
 };
 
