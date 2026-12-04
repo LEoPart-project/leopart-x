@@ -8,7 +8,9 @@
 #include "advect.h"
 #include "generation.h"
 #include "transfer.h"
-#include "walk.h"
+#include "containment.h"
+#include "periodic.h"
+#include "search.h"
 
 #include <array>
 #include <concepts>
@@ -404,7 +406,8 @@ void declare_particles(nb::module_& m)
            "value shape of the positions) are translated with the "
            "positions. Only walks cross periodic facets: a "
            "particle falling back to relocate_bbox is deleted if it is "
-           "outside the mesh.")
+           "outside the mesh. Without periodic, translated_fields is "
+           "ignored.")
       .def("relocate",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
@@ -576,9 +579,9 @@ void declare_particles(nb::module_& m)
         {
           if (periodic)
           {
-            leopart::advect::rk<T, double>(mesh, tree, global_tree, *periodic,
-                                           ptcls, tableau, velocity_callback,
-                                           t, dt);
+            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
+                                           tableau, velocity_callback, t, dt,
+                                           *periodic);
           }
           else
           {

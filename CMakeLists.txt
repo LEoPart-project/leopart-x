@@ -63,6 +63,7 @@ nanobind_add_module(
   NOMINSIZE
   leopart/cpp/wrapper.cpp
   leopart/cpp/Particles.cpp
+  leopart/cpp/periodic.cpp
   leopart/cpp/external/quadprog_mdspan/QuadProg++.cc)
 
 if(DOLFINX_VERSION VERSION_GREATER_EQUAL "0.12.0.0")
