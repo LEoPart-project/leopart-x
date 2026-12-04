@@ -21,6 +21,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -551,19 +552,21 @@ struct ProcessCells
 /// @param cell_offset Added to the local index of each cell this process
 /// replies with, e.g. 0 for local or the first owned cell's global index
 /// for global indices
+/// @param timer_prefix Start of the names of the timers of the three
+/// stages, the caller's own timer name
 template <std::floating_point T>
 ProcessCells locate_on_processes(
   const dolfinx::mesh::Mesh<T>& mesh,
   const dolfinx::geometry::BoundingBoxTree<T>& tree, MPI_Comm neighbourhood,
   std::span<const int> neighbours,
   const dolfinx::graph::AdjacencyList<std::int32_t>& candidates,
-  std::span<const T> points, std::int64_t cell_offset)
+  std::span<const T> points, std::int64_t cell_offset,
+  const std::string& timer_prefix)
 {
   // -----------------------------------------------------------------------
   // Send each point to its candidate processes
   // -----------------------------------------------------------------------
-  dolfinx::common::Timer timer2(
-    "leopart::Particles::relocate_bbox send points");
+  dolfinx::common::Timer timer2(timer_prefix + " send points");
   const std::size_t num_neighbours = neighbours.size();
   const std::size_t num_points = points.size() / 3;
   std::span<const std::int32_t> candidate_ranks = candidates.array();
@@ -625,8 +628,7 @@ ProcessCells locate_on_processes(
   // -----------------------------------------------------------------------
   // Locate the received points in this process's cells
   // -----------------------------------------------------------------------
-  dolfinx::common::Timer timer3(
-    "leopart::Particles::relocate_bbox locate points");
+  dolfinx::common::Timer timer3(timer_prefix + " locate points");
   const std::vector<std::int32_t> found_local
     = locate_in_tree(mesh, tree, std::span<const T>(received_points));
   std::vector<std::int64_t> found(found_local.size());
@@ -639,8 +641,7 @@ ProcessCells locate_on_processes(
   // Return the cell found for each point, or -1, and choose each point's
   // owner: the process of lowest rank that found it
   // -----------------------------------------------------------------------
-  dolfinx::common::Timer timer4(
-    "leopart::Particles::relocate_bbox return cells");
+  dolfinx::common::Timer timer4(timer_prefix + " return cells");
   std::vector<std::int64_t> replies(sent.size());
   MPI_Neighbor_alltoallv(found.data(), recv_counts.data(), recv_displs.data(),
                          MPI_INT64_T, replies.data(), send_counts.data(),
@@ -812,7 +813,8 @@ public:
       const dolfinx::MPI::Comm search_comm(neighbourhood, false);
       const ProcessCells found = locate_on_processes(
         mesh, tree, search_comm.comm(), std::span<const int>(neighbours),
-        candidates, std::span<const T>(points), first_cell);
+        candidates, std::span<const T>(points), first_cell,
+        "leopart::walk::PeriodicFacetPairing");
       for (std::size_t k = 0; k < _facets.size(); ++k)
       {
         if (found.neighbour[k] >= 0)
@@ -1010,6 +1012,12 @@ public:
                      : walk_cells(x, cell, max_steps);
   }
 
+  /// The sum of the translations of the periodic facets crossed by the
+  /// last walk that crossed any (one whose Walk is `translated`), gdim
+  /// components and zeros. This, rather than the rounded change of the
+  /// point, is what moves anything else with the particle.
+  std::span<const T, 3> translation() const { return _translation; }
+
 private:
   /// The walk of locate(), not crossing periodic facets. A walk failing
   /// at an exterior facet of an owned cell sets _exit_facet to it, and
@@ -1070,8 +1078,13 @@ private:
         return w;
 
       std::span<const T> t = _periodic->translation(pair);
+      if (!translated)
+        _translation.fill(T(0));
       for (std::size_t j = 0; j < t.size(); ++j)
+      {
         x[j] += t[j];
+        _translation[j] += t[j];
+      }
       translated = true;
       steps = w.steps;
       cell = _periodic->cell(pair);
@@ -1085,6 +1098,9 @@ private:
 
   ReferenceContainment<T> _containment;
   const PeriodicFacetPairing<T>* _periodic;
+
+  // See translation()
+  std::array<T, 3> _translation{};
 
   // The facet the last walk_cells failed at, if exterior to an owned
   // cell

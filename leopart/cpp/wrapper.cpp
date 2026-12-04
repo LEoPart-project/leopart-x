@@ -712,21 +712,17 @@ NB_MODULE(cpp, m)
   m.def("PeriodicFacetPairing",
         [](nb::args args, nb::kwargs kwargs)
         {
-          // The translations are the fifth argument, or the keyword
-          // translations
-          nb::handle x;
-          if (args.size() > 4)
-            x = args[4];
-          else if (kwargs.contains("translations"))
-            x = kwargs["translations"];
-          bool single = false;
-          if (x.is_valid())
-          {
-            nb::object dtype = nb::getattr(x, "dtype", nb::none());
-            single = !dtype.is_none()
-                     and nb::cast<std::string>(dtype.attr("name"))
-                           == "float32";
-          }
+          // The mesh is the first argument, or the keyword mesh. Its type
+          // is the same on every process, unlike the dtype of an empty
+          // array of translations may be.
+          nb::handle mesh;
+          if (args.size() > 0)
+            mesh = args[0];
+          else if (kwargs.contains("mesh"))
+            mesh = kwargs["mesh"];
+          const bool single
+            = mesh.is_valid()
+              and nb::isinstance<dolfinx::mesh::Mesh<float>>(mesh);
           nb::handle cls = single ? nb::type<PeriodicFacetPairing<float>>()
                                   : nb::type<PeriodicFacetPairing<double>>();
           return cls(*args, **kwargs);
@@ -742,8 +738,9 @@ NB_MODULE(cpp, m)
         "(create_relocation_trees), searched for each facet's translated "
         "midpoint. Collective. The pairing is of the mesh as it is now: "
         "create it again, after the trees, when the mesh moves or is "
-        "replaced. Returns a PeriodicFacetPairing_float32 for float32 "
-        "translations, and otherwise a PeriodicFacetPairing_float64.");
+        "replaced. Returns a PeriodicFacetPairing_float32 for a mesh "
+        "of geometry dtype float32, and otherwise a "
+        "PeriodicFacetPairing_float64.");
 
   // Generation functions
   m.def("random_reference_tetrahedron",
