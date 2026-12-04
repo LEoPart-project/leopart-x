@@ -46,6 +46,7 @@ namespace walk
 {
   template <std::floating_point T>
   class PeriodicFacetPairing;
+  struct ProcessCells;
 }
 
 /// Particles in the cells of a mesh, each carrying the data of a set of
@@ -561,25 +562,16 @@ private:
   /// in the same order, as comm()
   void check_comm(MPI_Comm comm) const;
 
-  /// Result of find_owners()
-  struct Owners
-  {
-    /// Index in _search_neighbours of the process owning each point, or
-    /// -1 if no process owns it
-    std::vector<std::int32_t> neighbour;
-
-    /// Cell of the owning process containing each point, local to it
-    std::vector<std::int32_t> cell;
-  };
-
   /// Find the process owning the position of each particle in \p pidxs,
-  /// and its cell there, as described for relocate_bbox(). Afterwards
+  /// as its index in _search_neighbours, and its cell there, local to
+  /// that process, as described for relocate_bbox(). Afterwards
   /// _search_comm reaches every owner. Collective over the communicator
   /// of \p mesh.
-  Owners find_owners(const dolfinx::mesh::Mesh<T>& mesh,
-                     const dolfinx::geometry::BoundingBoxTree<T>& tree,
-                     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-                     std::span<const std::int32_t> pidxs);
+  walk::ProcessCells
+  find_owners(const dolfinx::mesh::Mesh<T>& mesh,
+              const dolfinx::geometry::BoundingBoxTree<T>& tree,
+              const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+              std::span<const std::int32_t> pidxs);
 
   /// relocate(), with the periodic facets of \p periodic unless it is
   /// nullptr

@@ -12,7 +12,7 @@
 #include "Particles.h"
 #include "transfer.h"
 #include "utils.h"
-#include "walk.h"
+#include "periodic.h"
 
 
 namespace leopart
@@ -369,11 +369,11 @@ void rk(
   const dolfinx::mesh::Mesh<T>& mesh,
   const dolfinx::geometry::BoundingBoxTree<T>& tree,
   const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-  const leopart::walk::PeriodicFacetPairing<T>& periodic,
   leopart::Particles<T>& ptcls,
   const Tableau<S>& tableau,
   std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
-  const S t, const S dt)
+  const S t, const S dt,
+  const leopart::walk::PeriodicFacetPairing<T>& periodic)
 {
   const std::array<std::int32_t, 1> xn{
     ptcls.field_handle(tableau.field_name_xn())};

@@ -16,6 +16,8 @@
 
 #include "generation.h"
 #include "Particles.h"
+#include "periodic.h"
+#include "search.h"
 #include "walk.h"
 
 using namespace leopart;
@@ -46,6 +48,28 @@ struct Handover
   /// Whether the particle is in cell (1) or not (0)
   std::int32_t found;
 };
+
+/// Add \p dx to the leading values of a particle's entry of a field
+template <typename T>
+void translate(std::span<T> values, std::span<const T> dx)
+{
+  for (std::size_t j = 0; j < dx.size(); ++j)
+    values[j] += dx[j];
+}
+
+/// As translate, for a field's values packed in a record, unaligned, at
+/// \p values
+template <typename T>
+void translate_packed(std::byte* values, std::span<const T> dx)
+{
+  for (std::size_t j = 0; j < dx.size(); ++j)
+  {
+    T v;
+    std::memcpy(&v, values + j * sizeof(T), sizeof(T));
+    v += dx[j];
+    std::memcpy(values + j * sizeof(T), &v, sizeof(T));
+  }
+}
 
 /// Particles unpacked from records (see RecordLayout::unpack), as the
 /// arrays of Particles::NewRows
@@ -499,7 +523,7 @@ void Particles<T>::relocate_bbox(
   const std::int32_t total_cells
     = mesh.topology()->index_map(mesh.topology()->dim())->size_local();
 
-  const Owners own = find_owners(mesh, tree, global_tree, pidxs);
+  const walk::ProcessCells own = find_owners(mesh, tree, global_tree, pidxs);
 
   // Particles this process owns are assigned their cell. Those another
   // process owns are sent to it, as records whose header is the cell,
@@ -514,15 +538,16 @@ void Particles<T>::relocate_bbox(
   {
     const std::int32_t p = pidxs[i];
     const std::int32_t n = own.neighbour[i];
+    const std::int32_t cell = static_cast<std::int32_t>(own.cell[i]);
     if (n >= 0 and _search_neighbours[n] == rank)
-      _particle_to_cell[p] = own.cell[i];
+      _particle_to_cell[p] = cell;
     else
     {
       if (n >= 0)
       {
         const std::size_t pos = outgoing.size();
         outgoing.resize(pos + layout.size());
-        std::memcpy(outgoing.data() + pos, &own.cell[i], sizeof(std::int32_t));
+        std::memcpy(outgoing.data() + pos, &cell, sizeof(std::int32_t));
         layout.write(outgoing.data() + pos, _x, _global_ids, _fields, p);
         outgoing_dest.push_back(n);
       }
@@ -676,9 +701,9 @@ std::int32_t Particles<T>::relocate_walk(
                              : handover_comm(cell_map);
 
   // Processes particles are handed over to (see handover_comm, and
-  // PeriodicFacetPairing::destinations). Sorted.
+  // PeriodicFacetPairing::destination_ranks). Sorted.
   std::span<const int> dest_ranks
-    = periodic ? periodic->destinations() : cell_map->src();
+    = periodic ? periodic->destination_ranks() : cell_map->src();
 
   // A particle handed over is one record, whose header is a Handover
   const std::size_t gdim = mesh.geometry().dim();
@@ -702,7 +727,7 @@ std::int32_t Particles<T>::relocate_walk(
     if (w.pair >= 0)
     {
       h.cell = periodic->global_cell(w.pair);
-      outgoing_dest.push_back(periodic->destination(w.pair));
+      outgoing_dest.push_back(periodic->destination_index(w.pair));
     }
     else
     {
@@ -727,20 +752,6 @@ std::int32_t Particles<T>::relocate_walk(
                        : w.cell >= num_owned_cells and (w.found or steps > 0);
   };
 
-  // A walk crossing periodic facets translated the point xp: translate
-  // the fields in `moved` by the same translations (the walker's sum of
-  // them, not the change of xp, whose rounding would make the fields
-  // drift from the positions), and clear the components of xp beyond
-  // those stored, which the next walk expects to be zero
-  auto translate = [&](std::array<T, 3>& xp,
-                       const walk::CellWalker<T>& walker, auto&& add_to_field)
-  {
-    const std::span<const T> dx = walker.translation().first(ncopy);
-    for (std::size_t i = 0; i < moved.size(); ++i)
-      add_to_field(i, dx);
-    std::fill(xp.begin() + ncopy, xp.end(), T(0));
-  };
-
   // Walk each particle to its new cell. Positions may store more
   // components than the mesh's gdim, e.g. 2D points padded to 3; a
   // particle with a non-zero extra component is outside a mesh of lower
@@ -752,23 +763,40 @@ std::int32_t Particles<T>::relocate_walk(
   std::vector<std::int32_t> lost;
   std::int32_t num_sent = 0;
   std::array<T, 3> xp{};
+
+  // A walk crossing periodic facets translates the point xp, and adds
+  // the translations to `shift`, zero before each walk. The fields in
+  // `moved` are translated by dx, the stored components of `shift`,
+  // rather than by the change of xp, whose rounding would make them
+  // drift from the positions. The components of xp beyond those stored
+  // are then cleared, which the next walk expects to be zero.
+  std::array<T, 3> shift{};
+  const std::span<const T> dx(shift.data(), ncopy);
+  auto locate = [&walker, &xp, &shift, periodic, gdim](std::int32_t cell,
+                                                       int max_steps)
+  {
+    return periodic ? walker.locate_periodic(std::span<T>(xp.data(), gdim),
+                                             cell,
+                                             std::span<T>(shift.data(), gdim),
+                                             max_steps)
+                    : walker.locate(std::span<const T>(xp.data(), gdim), cell,
+                                    max_steps);
+  };
   for (const std::int32_t p : pidxs)
   {
     std::span<T> xp_all = x.subspan(p * xdim, xdim);
     std::copy_n(xp_all.begin(), ncopy, xp.begin());
     const walk::Walk w
       = walk::in_gdim(std::span<const T>(xp_all), gdim)
-          ? walker.locate(std::span<T>(xp.data(), gdim), _particle_to_cell[p])
+          ? locate(_particle_to_cell[p], walk::max_walk_steps)
           : walk::Walk{};
     if (w.translated)
     {
-      translate(xp, walker,
-                [&](std::size_t i, std::span<const T> dx)
-                {
-                  for (std::size_t j = 0; j < dx.size(); ++j)
-                    moved[i][p * xdim + j] += dx[j];
-                });
+      for (std::span<T> f : moved)
+        translate(f.subspan(p * xdim, xdim), dx);
       std::copy_n(xp.begin(), ncopy, xp_all.begin());
+      std::fill(xp.begin() + ncopy, xp.end(), T(0));
+      shift.fill(T(0));
     }
     const std::int32_t steps = walk::max_walk_steps - w.steps;
     if (w.found and w.cell < num_owned_cells)
@@ -852,25 +880,15 @@ std::int32_t Particles<T>::relocate_walk(
       else
       {
         std::memcpy(xp.data(), record + x_offset, ncopy * sizeof(T));
-        w = walker.locate(std::span<T>(xp.data(), gdim),
-                          static_cast<std::int32_t>(cell), h.steps);
+        w = locate(static_cast<std::int32_t>(cell), h.steps);
       }
       if (w.translated)
       {
-        translate(xp, walker,
-                  [&](std::size_t i, std::span<const T> dx)
-                  {
-                    std::byte* f
-                      = record + layout.field_offset(translated_fields[i]);
-                    for (std::size_t j = 0; j < dx.size(); ++j)
-                    {
-                      T v;
-                      std::memcpy(&v, f + j * sizeof(T), sizeof(T));
-                      v += dx[j];
-                      std::memcpy(f + j * sizeof(T), &v, sizeof(T));
-                    }
-                  });
+        for (const std::int32_t f : translated_fields)
+          translate_packed(record + layout.field_offset(f), dx);
         std::memcpy(record + x_offset, xp.data(), ncopy * sizeof(T));
+        std::fill(xp.begin() + ncopy, xp.end(), T(0));
+        shift.fill(T(0));
       }
 
       const std::int32_t steps = h.steps - w.steps;
@@ -933,8 +951,7 @@ std::int32_t Particles<T>::relocate_walk(
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-typename Particles<T>::Owners
-Particles<T>::find_owners(
+walk::ProcessCells Particles<T>::find_owners(
   const dolfinx::mesh::Mesh<T>& mesh,
   const dolfinx::geometry::BoundingBoxTree<T>& tree,
   const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
@@ -1000,14 +1017,10 @@ Particles<T>::find_owners(
 
   // Locate the points on their candidate processes, which reply with
   // local cells
-  walk::ProcessCells found = walk::locate_on_processes(
+  return walk::locate_on_processes(
     mesh, tree, _search_comm->comm(), std::span<const int>(_search_neighbours),
     candidates, std::span<const T>(points), 0,
     "leopart::Particles::relocate_bbox");
-  Owners own{.neighbour = std::move(found.neighbour),
-             .cell = std::vector<std::int32_t>(found.cell.begin(),
-                                               found.cell.end())};
-  return own;
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
