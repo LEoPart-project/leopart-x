@@ -42,6 +42,11 @@ namespace mesh
 
 namespace leopart
 {
+namespace walk
+{
+  template <std::floating_point T>
+  class PeriodicFacetPairing;
+}
 
 /// Particles in the cells of a mesh, each carrying the data of a set of
 /// fields.
@@ -409,6 +414,48 @@ public:
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree);
 
+  /// As relocate, with periodic boundaries: a particle whose walk leaves
+  /// an owned cell through a facet of \p periodic is translated by the
+  /// facet's translation, and walks on from the cell beyond the paired
+  /// facet, handed over to the process owning it if another does (see
+  /// walk::PeriodicFacetPairing). Each crossing counts towards the
+  /// walk's limit of walk::max_walk_steps cells.
+  ///
+  /// Only walks cross periodic facets. A particle that falls back to
+  /// relocate_bbox, e.g. because it moved further than a walk is
+  /// allowed, or crossed a process boundary of a mesh without ghost
+  /// cells, is deleted if it is outside the mesh. On meshes the walk does
+  /// not support, every particle falls back, so none crosses.
+  ///
+  /// \p periodic is of \p mesh as it is now, and replaces the
+  /// communicator relocate keeps for hand-over. Nothing checks that it
+  /// is of \p mesh.
+  ///
+  /// A position stored with fewer components than the mesh's gdim keeps
+  /// only those components of its translation.
+  ///
+  /// @param translated_fields Handles of fields translated with the
+  /// positions, e.g. a stored earlier position, as advect::rk's. Each has
+  /// value type T and the value size of x().
+  /// @throws std::invalid_argument if a translated field has another
+  /// value type or size
+  /// @note Changes particle indices (see the class description).
+  std::int32_t relocate(
+    const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
+    const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+    const walk::PeriodicFacetPairing<T>& periodic,
+    std::span<const std::int32_t> translated_fields,
+    std::span<const std::int32_t> pidxs);
+
+  /// Relocate every particle, as relocate with periodic boundaries.
+  std::int32_t relocate(
+    const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
+    const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+    const walk::PeriodicFacetPairing<T>& periodic,
+    std::span<const std::int32_t> translated_fields);
+
   /// Relocate every particle into the cells of a mesh refined from the
   /// one the particles are in, without searching: each particle is
   /// tested only against the children of its cell, and assigned to the
@@ -533,6 +580,16 @@ private:
                      const dolfinx::geometry::BoundingBoxTree<T>& tree,
                      const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
                      std::span<const std::int32_t> pidxs);
+
+  /// relocate(), with the periodic facets of \p periodic unless it is
+  /// nullptr
+  std::int32_t relocate_walk(
+    const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
+    const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+    const walk::PeriodicFacetPairing<T>* periodic,
+    std::span<const std::int32_t> translated_fields,
+    std::span<const std::int32_t> pidxs);
 
   /// The neighbourhood communicator relocate() hands particles over on,
   /// for the mesh whose cell index map is \p cell_map: each process
