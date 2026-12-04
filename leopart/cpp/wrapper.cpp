@@ -398,7 +398,9 @@ void declare_particles(nb::module_& m)
            "process owning it, and falling back to relocate_bbox, with "
            "tree and global_tree, for particles whose walk fails. "
            "Returns the number of particles that fell back on this "
-           "process. Collective.\n\n"
+           "process. Collective. Raises ValueError on a mesh the walk "
+           "does not support: with gdim above tdim, where relocate_bbox "
+           "is used instead, or with more than one cell type.\n\n"
            "With periodic, a PeriodicFacetPairing of mesh, a walk leaving "
            "the mesh through a periodic facet is translated and goes on "
            "from the cell beyond the paired facet, on whichever process "
@@ -595,7 +597,10 @@ void declare_particles(nb::module_& m)
         nb::kw_only(), nb::arg("periodic").none() = nb::none(),
         "Advance the particles one step, relocating them in mesh with "
         "relocate(mesh, tree, global_tree), with periodic=periodic if "
-        "given, which also translates the step's stored start position.");
+        "given, which also translates the step's stored start position. "
+        "On a mesh with gdim above tdim, which relocate does not "
+        "support, use rk with a relocation_callback calling "
+        "relocate_bbox.");
 
   const std::string pairing_name = "PeriodicFacetPairing_" + type_name;
   nb::class_<PeriodicFacetPairing<T>>(

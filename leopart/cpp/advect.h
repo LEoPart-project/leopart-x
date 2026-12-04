@@ -343,6 +343,10 @@ void rk(
 /// As rk(), relocating the particles in \p mesh with
 /// Particles::relocate(), which searches \p tree and \p global_tree
 /// for particles whose walk fails
+///
+/// @pre walk::CellWalker<T>::supported(mesh), as for
+/// Particles::relocate(). On a mesh with gdim above tdim, use the rk()
+/// taking a relocation callback, with Particles::relocate_bbox().
 template <std::floating_point T, std::floating_point S>
 void rk(
   const dolfinx::mesh::Mesh<T>& mesh,
@@ -364,6 +368,9 @@ void rk(
 /// translates the stored start position of the step along with the
 /// positions, so that the step ends on the side of the domain the
 /// particles crossed to
+///
+/// @pre walk::CellWalker<T>::supported(mesh), as for
+/// Particles::relocate()
 template <std::floating_point T, std::floating_point S>
 void rk(
   const dolfinx::mesh::Mesh<T>& mesh,
