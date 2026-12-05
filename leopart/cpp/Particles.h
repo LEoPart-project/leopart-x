@@ -341,7 +341,9 @@ public:
   ///
   /// The communicator over the processes particles are sent between,
   /// which depends on where the particles go, is kept for later calls,
-  /// and rebuilt when a process sends to one outside it.
+  /// and rebuilt, with the processes it has and those now needed, when
+  /// a process sends to one outside it. It loses processes only in
+  /// drop_search_neighbourhood().
   ///
   /// @param mesh The mesh
   /// @param tree Tree of the owned cells of \p mesh, and of no others,
@@ -362,6 +364,25 @@ public:
     const dolfinx::mesh::Mesh<T>& mesh,
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree);
+
+  /// Drop the communicator relocate_bbox() keeps, and the processes it
+  /// reaches. The next relocate_bbox(), or relocate() with a particle
+  /// falling back to it, builds one over the processes it sends between
+  /// alone.
+  ///
+  /// Each process exchanges messages with every process of the
+  /// communicator on every call, whether or not it has particles for
+  /// them, so call this after sending particles further than they will
+  /// usually go, e.g. after relocating particles created or read on one
+  /// process, or onto another mesh, or after the mesh moved.
+  ///
+  /// Communicates nothing, but must be called on every process of
+  /// comm() if on any.
+  void drop_search_neighbourhood()
+  {
+    _search_comm.reset();
+    _search_neighbours.clear();
+  }
 
   /// Relocate the provided process local particles after their
   /// positions have changed, searching locally first: each particle
@@ -719,7 +740,8 @@ private:
   // particles over, with the same processes as sources and as
   // destinations, _search_neighbours, sorted. Every process sending to
   // another is a neighbour of it, so it is one of the other's too. Kept
-  // for later calls while each process sends only to its neighbours.
+  // for later calls while each process sends only to its neighbours,
+  // and rebuilt with more neighbours, never fewer, when one does not.
   std::optional<dolfinx::MPI::Comm> _search_comm;
   std::vector<int> _search_neighbours;
 };

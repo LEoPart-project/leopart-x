@@ -572,6 +572,59 @@ def test_relocate_bbox_keeps_its_communicator(dtype):
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_relocate_bbox_communicator_gains_processes_until_dropped(dtype):
+    # A communicator rebuilt because a process sent outside it keeps the
+    # processes it had, so sending to those again does not rebuild it.
+    # drop_search_neighbourhood forgets them.
+    mesh = create_mesh(dolfinx.mesh.CellType.triangle, dtype, 16)
+    comm = mesh.comm
+    if comm.size == 1:
+        pytest.skip("One process has no communicator to keep")
+    tdim = mesh.topology.dim
+    gdim = mesh.geometry.dim
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+
+    # Two points, the same on every process, neither of whose candidate
+    # processes include all of the other's
+    num_owned = mesh.topology.index_map(tdim).size_local
+    midpoints = np.concatenate(comm.allgather(dolfinx.mesh.compute_midpoints(
+        mesh, tdim, np.arange(num_owned, dtype=np.int32))))
+    candidates = dolfinx.cpp.geometry.compute_collisions_points(
+        global_tree, midpoints)
+    point_of = {}
+    for i in range(len(midpoints)):
+        point_of.setdefault(frozenset(candidates.links(i).tolist()),
+                            midpoints[i, :gdim])
+    points = next([point_of[a], point_of[b]] for a in point_of
+                  for b in point_of if not a <= b and not b <= a)
+
+    ptcls = pyleopart.Particles(comm, np.empty((0, gdim), dtype=dtype),
+                                np.empty(0, dtype=np.int32))
+
+    def builds(point):
+        # Send one particle from process 0 to the candidates of point
+        ptcls.delete_particles(
+            np.arange(ptcls.num_particles(), dtype=np.int32))
+        num_new = int(comm.rank == 0)
+        ptcls.add_particles(
+            np.tile(point, (num_new, 1)).astype(dtype),
+            np.zeros(num_new, dtype=np.int32))
+        before = timer_count(NEIGHBOURHOOD)
+        ptcls.relocate_bbox(mesh._cpp_object, tree, global_tree)
+        assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == 1
+        return timer_count(NEIGHBOURHOOD) - before
+
+    assert builds(points[0]) == 1
+    assert builds(points[1]) == 1
+    assert builds(points[0]) == 0
+    assert builds(points[1]) == 0
+
+    ptcls.drop_search_neighbourhood()
+    assert builds(points[0]) == 1
+    assert builds(points[1]) == 1
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
 def test_relocate_bbox_searches_the_trees_it_is_given(cell_type, dtype):
     # Trees are of the mesh as it was when built, and relocate_bbox
