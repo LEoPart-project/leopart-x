@@ -436,8 +436,14 @@ void declare_particles(nb::module_& m)
            "first, so a particle it finds in the mesh goes there, and "
            "every particle reaching a stop facet counts as fallen back. "
            "Only walks stop: a particle outside the mesh whose walk "
-           "failed otherwise, e.g. by moving more than a walk allows, is "
-           "deleted. A facet of periodic is periodic even if also in "
+           "failed otherwise is deleted, e.g. by moving more than a walk "
+           "allows, or where a non-affine pull-back did not converge, as "
+           "is one whose walk left this process's cells through the "
+           "process boundary of a mesh without ghost cells. A stopped "
+           "particle does not slide along the boundary: while each move "
+           "takes it further beyond the stop facet than beyond its "
+           "cell's other facets, it gets no further than that cell's "
+           "corner. A facet of periodic is periodic even if also in "
            "stop_facets. Nothing checks that stop_facets is sorted. "
            "Raises ValueError on a mesh of pyramids.")
       .def("relocate",

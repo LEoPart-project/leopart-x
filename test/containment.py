@@ -32,11 +32,9 @@ def containment_tol(mesh):
     return REFERENCE_TOL + PULL_BACK_ROUNDING[mesh.geometry.x.dtype.type]
 
 
-def reference_distance(mesh, cells, x):
-    """Largest signed distance, in reference coordinates, of each point
-    beyond the facets of the reference cell, pulled back to the given
-    local cell in float64. At most REFERENCE_TOL if relocation treats
-    the point as inside the cell.
+def reference_coordinates(mesh, cells, x):
+    """Reference coordinates of each point, pulled back to the given
+    local cell in float64.
 
     x has a row per point, of at least gdim components."""
     tdim, gdim = mesh.topology.dim, mesh.geometry.dim
@@ -45,6 +43,25 @@ def reference_distance(mesh, cells, x):
         mesh.topology.cell_type, cmap.degree,
         basix.LagrangeVariant(cmap.variant), dtype=np.float64)
     dofmap = mesh.geometry.dofmaps[0]
+
+    cells = np.asarray(cells)
+    x = np.asarray(x, dtype=np.float64)[:, :gdim]
+    X = np.empty((x.shape[0], tdim))
+    for c in np.unique(cells):
+        in_c = cells == c
+        nodes = mesh.geometry.x[dofmap[c], :gdim].astype(np.float64)
+        X[in_c] = cmap64.pull_back(x[in_c] - nodes[0], nodes - nodes[0])
+    return X
+
+
+def reference_distance(mesh, cells, x):
+    """Largest signed distance, in reference coordinates, of each point
+    beyond the facets of the reference cell, pulled back to the given
+    local cell in float64. At most REFERENCE_TOL if relocation treats
+    the point as inside the cell.
+
+    x has a row per point, of at least gdim components."""
+    tdim = mesh.topology.dim
     ctype = basix.CellType[mesh.topology.cell_type.name]
     normals = basix.cell.facet_outward_normals(ctype)
     normals /= np.linalg.norm(normals, axis=1)[:, None]
@@ -52,12 +69,5 @@ def reference_distance(mesh, cells, x):
     facet_vertex = vertices[[f[0] for f in basix.topology(ctype)[tdim - 1]]]
     offsets = np.sum(normals * facet_vertex, axis=1)
 
-    cells = np.asarray(cells)
-    x = np.asarray(x, dtype=np.float64)[:, :gdim]
-    dist = np.empty(x.shape[0])
-    for c in np.unique(cells):
-        in_c = cells == c
-        nodes = mesh.geometry.x[dofmap[c], :gdim].astype(np.float64)
-        X = cmap64.pull_back(x[in_c] - nodes[0], nodes - nodes[0])
-        dist[in_c] = np.max(X @ normals.T - offsets, axis=1)
-    return dist
+    X = reference_coordinates(mesh, cells, x)
+    return np.max(X @ normals.T - offsets, axis=1)

@@ -9,8 +9,11 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
-from containment import containment_tol, reference_distance
+from containment import (containment_tol, reference_coordinates,
+                         reference_distance)
 
+import basix
+import basix.ufl
 import dolfinx
 import leopart.cpp as pyleopart
 
@@ -51,6 +54,34 @@ def all_ranks(comm, local_ok):
     return comm.allreduce(bool(local_ok), op=MPI.LAND)
 
 
+def periodic_in_x(mesh, tree, global_tree):
+    """Pairing of the facets of the unit box on x = 0 and x = 1"""
+    dtype = mesh.geometry.x.dtype
+    facets, translations = [], []
+    for side, shift in ((1.0, -1.0), (0.0, 1.0)):
+        f = boundary_facets(mesh, lambda x, side=side: np.isclose(x[0], side))
+        t = np.zeros((f.size, mesh.geometry.dim), dtype=dtype)
+        t[:, 0] = shift
+        facets.append(f)
+        translations.append(t)
+    return pyleopart.PeriodicFacetPairing(
+        mesh._cpp_object, tree, global_tree, np.concatenate(facets),
+        np.concatenate(translations))
+
+
+def skew(mesh):
+    """Map the unit box onto itself, moving each node along one axis by
+    a smooth function vanishing on the faces normal to it, so that the
+    cells are skewed and the boundary is unchanged"""
+    gdim = mesh.geometry.dim
+    x = mesh.geometry.x
+    x0 = x[:, :gdim].copy()
+    for j in range(gdim):
+        k = (j + 1) % gdim
+        x[:, j] += (0.35 / np.pi * np.sin(np.pi * x0[:, j])
+                    * np.sin(2 * np.pi * x0[:, k]))
+
+
 def by_id(comm, ptcls, values):
     """Global IDs of every particle on every process, sorted, and the
     values of each in that order"""
@@ -67,6 +98,14 @@ def create_particles(mesh, np_per_cell=5):
     ptcls.add_field("id", [1], np.int64)
     ptcls.field("id").data()[:, 0] = np.asarray(ptcls.global_ids())
     return ptcls
+
+
+def relocate(ptcls, mesh, tree, global_tree, with_pidxs, **kwargs):
+    """Relocate every particle, naming them all if with_pidxs"""
+    args = (mesh._cpp_object, tree, global_tree)
+    if with_pidxs:
+        args += (np.arange(ptcls.num_particles(), dtype=np.int32),)
+    return ptcls.relocate(*args, **kwargs)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -117,8 +156,9 @@ def test_relocate_stops_particles_at_the_boundary(cell_type, dtype):
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.quadrilateral,
                                        dolfinx.mesh.CellType.hexahedron])
-def test_stopped_particles_move_normal_to_an_axis_aligned_facet(cell_type,
-                                                                dtype):
+@pytest.mark.parametrize("with_pidxs", [False, True])
+def test_stopped_particles_move_normal_to_an_axis_aligned_facet(
+        with_pidxs, cell_type, dtype):
     # On cells that are scaled reference cells, the nearest point in
     # reference coordinates is the nearest in space: a particle leaving
     # through x = 1 keeps its other coordinates.
@@ -133,8 +173,8 @@ def test_stopped_particles_move_normal_to_an_axis_aligned_facet(cell_type,
     ids, target = by_id(comm, ptcls, xp.copy())
 
     tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
-    ptcls.relocate(mesh._cpp_object, tree, global_tree,
-                   stop_facets=boundary_facets(mesh))
+    relocate(ptcls, mesh, tree, global_tree, with_pidxs,
+             stop_facets=boundary_facets(mesh))
 
     ids_after, after = by_id(comm, ptcls, ptcls.x().data())
     assert np.array_equal(ids_after, ids)
@@ -217,7 +257,8 @@ def test_particles_found_in_the_mesh_do_not_stop(dtype):
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
-def test_stop_facets_with_periodic_facets(cell_type, dtype):
+@pytest.mark.parametrize("with_pidxs", [False, True])
+def test_stop_facets_with_periodic_facets(with_pidxs, cell_type, dtype):
     # Periodic in x, with the other boundaries stopping particles: every
     # particle moves most of a cell in each direction, and none is deleted.
     # Those passing x = 1 cross to x = 0, and those passing the other
@@ -230,16 +271,7 @@ def test_stop_facets_with_periodic_facets(cell_type, dtype):
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
     tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
-    facets, translations = [], []
-    for side, shift in ((1.0, -1.0), (0.0, 1.0)):
-        f = boundary_facets(mesh, lambda x, side=side: np.isclose(x[0], side))
-        t = np.zeros((f.size, gdim), dtype=dtype)
-        t[:, 0] = shift
-        facets.append(f)
-        translations.append(t)
-    periodic = pyleopart.PeriodicFacetPairing(
-        mesh._cpp_object, tree, global_tree, np.concatenate(facets),
-        np.concatenate(translations))
+    periodic = periodic_in_x(mesh, tree, global_tree)
 
     shift = dtype(0.9 / n)
     xp = ptcls.x().data()
@@ -250,8 +282,8 @@ def test_stop_facets_with_periodic_facets(cell_type, dtype):
     assert np.count_nonzero(crossing & stopping) > 0
 
     # Every exterior facet: those of the pairing stay periodic
-    ptcls.relocate(mesh._cpp_object, tree, global_tree, periodic=periodic,
-                   stop_facets=boundary_facets(mesh))
+    relocate(ptcls, mesh, tree, global_tree, with_pidxs, periodic=periodic,
+             stop_facets=boundary_facets(mesh))
 
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
@@ -308,6 +340,112 @@ def test_rk_stops_particles_at_a_wall(cell_type, tableau, dtype):
                                   <= 64 * np.finfo(dtype).eps))
     assert all_ranks(comm, np.array_equal(ptcls.field("id").data()[:, 0],
                                           ptcls.global_ids()))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("tableau", TABLEAUS)
+@pytest.mark.parametrize("cell_type", CELL_TYPES)
+def test_rk_stops_particles_with_periodic_facets(cell_type, tableau, dtype):
+    # Periodic in x, with the wall y = 1 stopping particles. A constant
+    # velocity carries every particle round in x and into the wall. None
+    # is deleted, and after enough steps to cross the domain all are on
+    # the wall.
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    n = 8 if tdim == 2 else 4
+    mesh = create_box(cell_type, dtype, n)
+    comm, gdim = mesh.comm, mesh.geometry.dim
+
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (gdim,)))
+    u = dolfinx.fem.Function(V, dtype=dtype)
+    u.interpolate(lambda x: np.vstack(
+        [np.ones(x.shape[1])] * 2 + [np.zeros(x.shape[1])] * (gdim - 2)))
+
+    ptcls = create_particles(mesh, 2)
+    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    tableau.check_and_create_fields(ptcls)
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    periodic = periodic_in_x(mesh, tree, global_tree)
+    walls = boundary_facets(mesh, lambda x: np.isclose(x[1], 1.0))
+
+    dt, num_steps = 0.7 / n, 2 * n
+    for step in range(num_steps):
+        pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls, tableau,
+                     lambda t: u._cpp_object, step * dt, dt,
+                     periodic=periodic, stop_facets=walls)
+        assert (comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+                == num_particles)
+
+    assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
+    assert all_ranks(comm, np.all(np.abs(ptcls.x().data()[:, 1] - 1.0)
+                                  <= 64 * np.finfo(dtype).eps))
+    assert all_ranks(comm, np.array_equal(ptcls.field("id").data()[:, 0],
+                                          ptcls.global_ids()))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
+                                       dolfinx.mesh.CellType.tetrahedron])
+def test_stopped_particles_are_nearest_in_reference_coordinates(cell_type,
+                                                                dtype):
+    # On skewed simplices, whose pull-back cannot fail, no particle is
+    # deleted, and each that left is at the point P of its cell nearest
+    # in reference coordinates to where it moved to, T: the point of the
+    # reference cell with (T - P) . (v - P) <= 0 for every vertex v.
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    n = 8 if tdim == 2 else 4
+    mesh = create_box(cell_type, dtype, n)
+    skew(mesh)
+    comm, gdim = mesh.comm, mesh.geometry.dim
+    ptcls = create_particles(mesh)
+    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+
+    ptcls.add_field("target", [gdim], dtype)
+    xp = ptcls.x().data()
+    xp += (np.array([1.5, 0.7, 0.3][:gdim]) / n).astype(dtype)
+    ptcls.field("target").data()[:] = xp
+    assert comm.allreduce(np.count_nonzero(np.any(xp > 1.0, axis=1)),
+                          op=MPI.SUM) > 0
+
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    ptcls.relocate(mesh._cpp_object, tree, global_tree,
+                   stop_facets=boundary_facets(mesh))
+
+    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
+    assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
+    x, target = ptcls.x().data(), ptcls.field("target").data()
+    left = np.any(target > 1.0, axis=1)
+    assert all_ranks(comm, np.array_equal(x[~left], target[~left]))
+
+    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)[left]
+    P = reference_coordinates(mesh, cells, x[left])
+    T = reference_coordinates(mesh, cells, target[left])
+    vertices = basix.geometry(basix.CellType[cell_type.name])
+    beyond = np.einsum("pi,pvi->pv", T - P, vertices[None] - P[:, None])
+    assert all_ranks(comm, np.all(beyond <= 1024 * np.finfo(dtype).eps))
+
+
+def test_stop_facets_on_pyramids_raise():
+    # A cube of six pyramids, all on the first process, which alone
+    # passes stop facets: every process raises.
+    comm = MPI.COMM_WORLD
+    x = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 1],
+                  [1, 0, 1], [0, 1, 1], [1, 1, 1], [0.5, 0.5, 0.5]],
+                 dtype=np.float64)
+    bases = [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 4, 5], [2, 3, 6, 7],
+             [0, 2, 4, 6], [1, 3, 5, 7]]
+    cells = np.array([base + [8] for base in bases], dtype=np.int64)
+    num_local = 1 if comm.rank == 0 else 0
+    mesh = dolfinx.mesh.create_mesh(
+        comm, cells[:6 * num_local],
+        basix.ufl.element("Lagrange", "pyramid", 1, shape=(3,)),
+        x[:9 * num_local])
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    ptcls = pyleopart.Particles(
+        comm, np.full((num_local, 3), 0.25), np.zeros(num_local, np.int32))
+
+    with pytest.raises(ValueError, match="pyramids"):
+        ptcls.relocate(mesh._cpp_object, tree, global_tree,
+                       stop_facets=np.zeros(num_local, dtype=np.int32))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

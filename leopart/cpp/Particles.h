@@ -411,9 +411,18 @@ public:
   /// re-entrant corner, goes to the cell found and does not stop. So
   /// every walk ending at a stop facet falls back, and is counted in
   /// the value returned. Only walks stop: a particle outside the mesh
-  /// whose walk failed otherwise, e.g. by moving further than a walk is
-  /// allowed, is deleted. A position stored with fewer components than
-  /// the mesh's gdim keeps only those components of the point.
+  /// whose walk failed otherwise is deleted, e.g. by moving further
+  /// than a walk is allowed, or where a non-affine pull-back did not
+  /// converge, which on strongly distorted cells happens to particles
+  /// well outside them. So is one whose walk left this process's cells
+  /// through the process boundary of a mesh without ghost cells, where
+  /// only a hand-over could have taken it on to a stop facet. A stopped
+  /// particle does not slide along the boundary: while each move takes
+  /// it further beyond the stop facet than beyond the other facets of
+  /// its cell, its walk leaves through the stop facet at once, and it
+  /// gets no further than that cell's corner. A position stored with
+  /// fewer components than the mesh's gdim keeps only those components
+  /// of the point.
   ///
   /// @pre walk::CellWalker<T>::supported(mesh). On a mesh with gdim
   /// above tdim, use relocate_bbox(); no relocation supports more than
@@ -613,7 +622,7 @@ private:
   /// walk::ReferenceContainment::move_into), and is assigned to it.
   ///
   /// @param stop_cells Empty, or for each particle of \p pidxs a cell,
-  /// or INVALID_CELL to delete it
+  /// or a negative value to delete it
   void relocate_bbox_on_proc_or_stop(
     const dolfinx::mesh::Mesh<T>& mesh,
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
