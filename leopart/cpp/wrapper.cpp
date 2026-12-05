@@ -392,8 +392,10 @@ void declare_particles(nb::module_& m)
            "otherwise; the next call builds one over the processes it "
            "sends between alone. For use after sending particles further "
            "than they will usually go, e.g. after relocating particles "
-           "created on one process. Communicates nothing, but must be "
-           "called on every process if on any.")
+           "created on one process, and required before relocating on a "
+           "mesh with another communicator. Communicates nothing. A process "
+           "keeps the processes that did not call this and still reach it, "
+           "so call it on every process to drop them all.")
       .def("relocate",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,

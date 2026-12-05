@@ -376,8 +376,13 @@ public:
   /// usually go, e.g. after relocating particles created or read on one
   /// process, or onto another mesh, or after the mesh moved.
   ///
-  /// Communicates nothing, but must be called on every process of
-  /// comm() if on any.
+  /// The processes kept are ranks of the communicator of the mesh they
+  /// were found for, so this must be called before relocating on a mesh
+  /// with another communicator.
+  ///
+  /// Communicates nothing. A process keeps the processes that did not
+  /// call this and still reach it, so call it on every process of
+  /// comm() to drop them all.
   void drop_search_neighbourhood()
   {
     _search_comm.reset();

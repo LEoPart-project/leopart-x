@@ -1119,19 +1119,20 @@ walk::ProcessCells Particles<T>::find_owners(
   MPI_Allreduce(MPI_IN_PLACE, &keep, 1, MPI_INT, MPI_MIN, comm);
   if (!keep)
   {
-    // Neighbours are the processes this one sends to, those sending to
-    // it, and its neighbours so far, so that each is a neighbour of the
-    // other, and the processes of earlier calls are not built for again
+    // Neighbours are the processes this one sends to, its neighbours so
+    // far, so that the processes of earlier calls are not built for
+    // again, and the processes with this one among either of theirs, so
+    // that each is a neighbour of the other whatever neighbours each had
     dolfinx::common::Timer timer(
       "leopart::Particles::relocate_bbox neighbourhood");
+    std::vector<int> dest_ranks;
+    std::ranges::set_union(out_ranks, _search_neighbours,
+                           std::back_inserter(dest_ranks));
     std::vector<int> in_ranks
-      = dolfinx::MPI::compute_graph_edges_nbx(comm, out_ranks);
+      = dolfinx::MPI::compute_graph_edges_nbx(comm, dest_ranks);
     std::ranges::sort(in_ranks);
-    std::vector<int> new_ranks;
-    std::ranges::set_union(out_ranks, in_ranks,
-                           std::back_inserter(new_ranks));
     std::vector<int> neighbours;
-    std::ranges::set_union(new_ranks, _search_neighbours,
+    std::ranges::set_union(dest_ranks, in_ranks,
                            std::back_inserter(neighbours));
 
     _search_comm.reset();

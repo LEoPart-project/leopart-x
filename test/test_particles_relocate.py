@@ -595,8 +595,11 @@ def test_relocate_bbox_communicator_gains_processes_until_dropped(dtype):
     for i in range(len(midpoints)):
         point_of.setdefault(frozenset(candidates.links(i).tolist()),
                             midpoints[i, :gdim])
-    points = next([point_of[a], point_of[b]] for a in point_of
-                  for b in point_of if not a <= b and not b <= a)
+    sets = next(((a, b) for a in point_of for b in point_of
+                 if not a <= b and not b <= a), None)
+    if sets is None:
+        pytest.skip("No two points with differing candidate processes")
+    points = [point_of[a] for a in sets]
 
     ptcls = pyleopart.Particles(comm, np.empty((0, gdim), dtype=dtype),
                                 np.empty(0, dtype=np.int32))
@@ -622,6 +625,14 @@ def test_relocate_bbox_communicator_gains_processes_until_dropped(dtype):
     ptcls.drop_search_neighbourhood()
     assert builds(points[0]) == 1
     assert builds(points[1]) == 1
+
+    # Dropped on process 0 alone, the other processes still have it as a
+    # neighbour, so it has them again when the communicator is rebuilt,
+    # and has forgotten only itself
+    if comm.rank == 0:
+        ptcls.drop_search_neighbourhood()
+    assert builds(points[0]) == 1
+    assert builds(points[1]) == int(0 in sets[1] and 0 not in sets[0])
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
