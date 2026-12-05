@@ -5,7 +5,6 @@
 
 from mpi4py import MPI
 
-import adios2
 import numpy as np
 
 import dolfinx
@@ -32,8 +31,7 @@ ptcls.add_field("vector", [2])
 ptcls.field("vector").data()[:] = np.stack((
     np.sin(xp[:, 0]), np.sin(xp[:, 1]))).T
 
-fi = leopart.io.XDMFParticlesFile(
-    MPI.COMM_WORLD, "example.xdmf", adios2.Mode.Write)
+fi = leopart.io.XDMFParticlesFile(MPI.COMM_WORLD, "example.xdmf", "w")
 
 
 def u_f(x):
