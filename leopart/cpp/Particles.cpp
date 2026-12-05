@@ -81,7 +81,7 @@ public:
   /// \p stop_cells is empty
   /// @param x The particles' positions
   /// @param stop_cells Empty, or for each particle being relocated the
-  /// cell to stop it in, or a negative value for none
+  /// cell to stop it in, or INVALID_CELL for none
   Stopper(const dolfinx::mesh::Mesh<T>& mesh, Field<T>& x,
           std::span<const std::int32_t> stop_cells)
       : _x(x), _gdim(mesh.geometry().dim()), _stop_cells(stop_cells)
@@ -91,18 +91,19 @@ public:
   }
 
   /// Move particle \p p, the i-th being relocated, into its stop cell
-  /// @return The cell, or -1 if it has none, or cannot be moved into it
+  /// @return The cell, or INVALID_CELL if it has none, or cannot be
+  /// moved into it
   std::int32_t stop(std::size_t i, std::int32_t p)
   {
-    if (_stop_cells.empty() or _stop_cells[i] < 0)
-      return -1;
+    if (_stop_cells.empty() or _stop_cells[i] == INVALID_CELL)
+      return INVALID_CELL;
     std::span<T> xp = _x.data(p);
     const std::size_t ncopy = std::min(xp.size(), _gdim);
     std::array<T, 3> x{};
     std::copy_n(xp.begin(), ncopy, x.begin());
     if (!_containment->move_into(std::span<T>(x.data(), _gdim),
                                  _stop_cells[i]))
-      return -1;
+      return INVALID_CELL;
     std::copy_n(x.begin(), ncopy, xp.begin());
     return _stop_cells[i];
   }
@@ -541,9 +542,8 @@ void Particles<T>::relocate_bbox_on_proc_or_stop(
   Stopper<T> stopper(mesh, _x, stop_cells);
   for (std::size_t l = 0; l < pidxs.size(); ++l)
   {
-    const std::int32_t cell
+    _particle_to_cell[pidxs[l]]
       = found[l] >= 0 ? found[l] : stopper.stop(l, pidxs[l]);
-    _particle_to_cell[pidxs[l]] = cell >= 0 ? cell : INVALID_CELL;
   }
   timer1.stop();
   timer1.flush();
@@ -623,10 +623,7 @@ void Particles<T>::relocate_bbox_or_stop(
       _particle_to_cell[p] = INVALID_CELL;
     }
     else
-    {
-      const std::int32_t stop_cell = stopper.stop(i, p);
-      _particle_to_cell[p] = stop_cell >= 0 ? stop_cell : INVALID_CELL;
-    }
+      _particle_to_cell[p] = stopper.stop(i, p);
   }
 
   std::vector<std::byte> received = exchange_records(
@@ -844,7 +841,7 @@ std::int32_t Particles<T>::relocate_walk(
 
   // The cell to stop a particle in if no process finds it in the mesh:
   // that of the facet a walk that ended as w left the mesh through, if
-  // it is a stop facet, which has one cell. Otherwise -1.
+  // it is a stop facet, which has one cell. Otherwise INVALID_CELL.
   const bool stopping = !stop_facets.empty();
   const std::shared_ptr<const dolfinx::graph::AdjacencyList<std::int32_t>>
     f_to_c = mesh.topology()->connectivity(tdim - 1, tdim);
@@ -853,7 +850,20 @@ std::int32_t Particles<T>::relocate_walk(
     return w.exit_facet >= 0
                and std::ranges::binary_search(stop_facets, w.exit_facet)
              ? f_to_c->links(w.exit_facet).front()
-             : -1;
+             : INVALID_CELL;
+  };
+
+  // Particles whose walk failed are gathered past the owned cells for
+  // the global search (see below), in the cell that tells the stop
+  // cell of each: `parked` for none, and 1 + c past it for the cell c
+  const std::int32_t parked = num_owned_cells;
+  auto park = [parked](std::int32_t stop_cell)
+  {
+    return stop_cell == INVALID_CELL ? parked : parked + 1 + stop_cell;
+  };
+  auto unpark = [parked](std::int32_t cell)
+  {
+    return cell == parked ? INVALID_CELL : cell - parked - 1;
   };
 
   // Walk each particle to its new cell. Positions may store more
@@ -924,13 +934,12 @@ std::int32_t Particles<T>::relocate_walk(
 
   // Hand particles over in rounds, until none is left to hand over.
   // Received particles that stay on this process are kept as records,
-  // with their cell: an owned cell, or if their walk failed `parked`,
-  // or the cell 1 + c past it if they are to stop in the owned cell c.
+  // with their cell: an owned cell, or if their walk failed the cell
+  // they are parked in (see `park`).
   // Each round's walks visit at least one cell, out of each particle's
   // budget, so there are at most walk::max_walk_steps rounds.
   dolfinx::common::Timer timer_handover(
     "leopart::Particles::relocate hand-over");
-  const std::int32_t parked = num_owned_cells;
   std::vector<std::byte> staged;
   std::vector<std::int32_t> staged_cells;
   std::int32_t num_staged_lost = 0;
@@ -1012,7 +1021,7 @@ std::int32_t Particles<T>::relocate_walk(
       }
       else
       {
-        staged_cells.push_back(parked + 1 + stop_cell(w));
+        staged_cells.push_back(park(stop_cell(w)));
         ++num_staged_lost;
       }
       staged.insert(staged.end(), record, record + record_size);
@@ -1051,7 +1060,7 @@ std::int32_t Particles<T>::relocate_walk(
     for (std::size_t i = 0; i < lost.size(); ++i)
     {
       _particle_to_cell[lost[i]]
-        = stopping ? parked + 1 + lost_stop_cells[i] : parked;
+        = stopping ? park(lost_stop_cells[i]) : parked;
     }
     sort_by_cell(num_owned_cells + 1, rows);
     std::vector<std::int32_t> pidxs_parked(num_particles()
@@ -1062,7 +1071,7 @@ std::int32_t Particles<T>::relocate_walk(
     if (stopping)
     {
       for (const std::int32_t p : pidxs_parked)
-        stop_cells.push_back(_particle_to_cell[p] - parked - 1);
+        stop_cells.push_back(unpark(_particle_to_cell[p]));
     }
     relocate_bbox_or_stop(mesh, tree, global_tree, pidxs_parked, stop_cells);
   }

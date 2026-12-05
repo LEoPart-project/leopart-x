@@ -49,6 +49,10 @@ namespace walk
   struct ProcessCells;
 }
 
+/// In place of a particle's cell, marks the particle as having none: it
+/// is deleted by the next Particles::sort_by_cell()
+inline constexpr std::int32_t INVALID_CELL = -1;
+
 /// Particles in the cells of a mesh, each carrying the data of a set of
 /// fields.
 ///
@@ -571,9 +575,6 @@ private:
       + std::string(value_type_name<U>()));
   }
 
-  /// Marks a particle for deletion by the next sort_by_cell()
-  static constexpr std::int32_t INVALID_CELL = -1;
-
   /// Throw std::out_of_range unless every index is that of a particle
   void check_indices(std::span<const std::int32_t> pidxs) const;
 
@@ -622,7 +623,7 @@ private:
   /// walk::ReferenceContainment::move_into), and is assigned to it.
   ///
   /// @param stop_cells Empty, or for each particle of \p pidxs a cell,
-  /// or a negative value to delete it
+  /// or INVALID_CELL to delete it
   void relocate_bbox_on_proc_or_stop(
     const dolfinx::mesh::Mesh<T>& mesh,
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
