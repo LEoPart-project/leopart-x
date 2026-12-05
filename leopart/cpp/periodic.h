@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "sentinels.h"
+
 #include <algorithm>
 #include <concepts>
 #include <cstdint>
@@ -91,14 +93,14 @@ public:
   PeriodicFacetPairing& operator=(const PeriodicFacetPairing&) = delete;
   PeriodicFacetPairing& operator=(PeriodicFacetPairing&&) = default;
 
-  /// Index of the pair of the local facet \p facet, or -1 if it is not a
-  /// periodic facet of an owned cell
+  /// Index of the pair of the local facet \p facet, or NO_PAIR if it is
+  /// not a periodic facet of an owned cell
   std::int32_t pair(std::int32_t facet) const
   {
     auto it = std::ranges::lower_bound(_facets, facet);
     return it != _facets.end() and *it == facet
              ? static_cast<std::int32_t>(std::distance(_facets.begin(), it))
-             : -1;
+             : NO_PAIR;
   }
 
   /// The periodic facets of owned cells, local indices, sorted. Pair k
@@ -112,7 +114,7 @@ public:
   }
 
   /// The local cell a particle crossing pair \p k's facet walks on from,
-  /// if this process owns it, and otherwise -1
+  /// if this process owns it, and otherwise NO_CELL
   std::int32_t cell(std::int32_t k) const { return _cells[k]; }
 
   /// Global index of the cell a particle crossing pair \p k's facet
@@ -121,7 +123,7 @@ public:
 
   /// Index in destination_ranks() of the process owning the cell a
   /// particle crossing pair \p k's facet walks on from, if it is another
-  /// process, and otherwise -1
+  /// process, and otherwise NO_PROCESS
   int destination_index(std::int32_t k) const { return _destination_index[k]; }
 
   /// The processes particles are handed over to: the owners of the

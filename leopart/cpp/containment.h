@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "sentinels.h"
 #include "utils.h"
 
 #include <algorithm>
@@ -184,8 +185,9 @@ public:
     bool inside = false;
 
     /// If not inside, the local facet of the cell the point is furthest
-    /// beyond, or -1 if there is none: the pull-back failed or gave NaN
-    int exit = -1;
+    /// beyond, or NO_FACET if there is none: the pull-back failed or gave
+    /// NaN
+    int exit = NO_FACET;
   };
 
   /// Where the point \p x, gdim components, lies relative to the local
@@ -206,7 +208,7 @@ public:
     // leaves through the facet it is furthest beyond. A NaN distance
     // is neither inside nor an exit.
     bool inside = true;
-    int exit = -1;
+    int exit = NO_FACET;
     double furthest = reference_tol;
     for (std::size_t f = 0; f < _num_facets; ++f)
     {
@@ -220,7 +222,7 @@ public:
         exit = static_cast<int>(f);
       }
     }
-    return {.inside = inside, .exit = inside ? -1 : exit};
+    return {.inside = inside, .exit = inside ? NO_FACET : exit};
   }
 
   /// Whether the point \p x, gdim components, is in the local cell
@@ -412,7 +414,7 @@ private:
   // The cell whose geometry is loaded: its first node, its nodes
   // relative to the first, shape (number of geometry nodes, gdim), and
   // on an affine cell the inverse of its Jacobian, shape (tdim, gdim)
-  std::int32_t _cell = -1;
+  std::int32_t _cell = NO_CELL;
   std::array<T, 3> _origin{};
   std::vector<T> _coords_b;
   std::array<T, 9> _K{};

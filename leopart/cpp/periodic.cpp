@@ -89,15 +89,15 @@ std::vector<int> PeriodicFacetPairing<T>::locate_midpoints(
   MPI_Comm comm = mesh.comm();
   const int rank = dolfinx::MPI::rank(comm);
   const bool parallel = dolfinx::MPI::size(comm) > 1;
-  std::vector<int> owners(_facets.size(), -1);
-  _global_cells.assign(_facets.size(), -1);
+  std::vector<int> owners(_facets.size(), NO_PROCESS);
+  _global_cells.assign(_facets.size(), NO_CELL);
   if (!parallel)
   {
     const std::vector<std::int32_t> found
       = locate_in_tree(mesh, tree, std::span<const T>(points));
     for (std::size_t k = 0; k < found.size(); ++k)
     {
-      if (found[k] >= 0)
+      if (exists(found[k]))
       {
         owners[k] = rank;
         _global_cells[k] = found[k];
@@ -134,7 +134,7 @@ std::vector<int> PeriodicFacetPairing<T>::locate_midpoints(
       "leopart::walk::PeriodicFacetPairing");
     for (std::size_t k = 0; k < _facets.size(); ++k)
     {
-      if (found.neighbour[k] >= 0)
+      if (exists(found.neighbour[k]))
       {
         owners[k] = neighbours[found.neighbour[k]];
         _global_cells[k] = found.cell[k];
@@ -142,7 +142,8 @@ std::vector<int> PeriodicFacetPairing<T>::locate_midpoints(
     }
   }
 
-  int missing = std::ranges::any_of(owners, [](int r) { return r < 0; });
+  int missing = std::ranges::any_of(
+    owners, [](int r) { return !exists(r); });
   if (parallel)
     MPI_Allreduce(MPI_IN_PLACE, &missing, 1, MPI_INT, MPI_MAX, comm);
   if (missing)
@@ -164,7 +165,7 @@ void PeriodicFacetPairing<T>::create_handover(
   // Pairs leading to this process continue the walk in the local cell;
   // others hand the particle over to the process holding the cell
   std::vector<int> remote;
-  _cells.assign(_facets.size(), -1);
+  _cells.assign(_facets.size(), NO_CELL);
   for (std::size_t k = 0; k < _facets.size(); ++k)
   {
     if (owners[k] == rank)
@@ -174,7 +175,7 @@ void PeriodicFacetPairing<T>::create_handover(
   }
   std::ranges::sort(remote);
   remote.erase(std::ranges::unique(remote).begin(), remote.end());
-  _destination_index.assign(_facets.size(), -1);
+  _destination_index.assign(_facets.size(), NO_PROCESS);
   if (dolfinx::MPI::size(comm) == 1)
     return;
 
