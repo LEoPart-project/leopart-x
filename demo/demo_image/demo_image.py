@@ -47,6 +47,7 @@ if mesh.comm.rank == 0:
 tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
 ptcls.relocate_bbox(mesh._cpp_object, tree, global_tree,
                     np.arange(len(p2c), dtype=np.int32))
+ptcls.drop_search_neighbourhood()
 
 # Compute grayscale of data and add artificial noise
 gray_label = "gray"
