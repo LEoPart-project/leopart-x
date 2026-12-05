@@ -6,6 +6,7 @@
 #pragma once
 
 #include <iostream>
+#include <numeric>
 #include <ranges>
 #include <dolfinx.h>
 
@@ -344,9 +345,16 @@ void rk(
 /// Particles::relocate(), which searches \p tree and \p global_tree
 /// for particles whose walk fails
 ///
+/// With \p stop_facets, a particle leaving the mesh through one of
+/// them, at a stage or at the end of the step, stops in the facet's
+/// cell (see Particles::relocate()). The stages after it take the
+/// velocity where it stopped, and the step still ends at the start
+/// position plus the step's increment, stopped again if that is outside.
+///
 /// @pre walk::CellWalker<T>::supported(mesh), as for
 /// Particles::relocate(). On a mesh with gdim above tdim, use the rk()
 /// taking a relocation callback, with Particles::relocate_bbox().
+/// @param stop_facets As for Particles::relocate()
 template <std::floating_point T, std::floating_point S>
 void rk(
   const dolfinx::mesh::Mesh<T>& mesh,
@@ -355,11 +363,16 @@ void rk(
   leopart::Particles<T>& ptcls,
   const Tableau<S>& tableau,
   std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
-  const S t, const S dt)
+  const S t, const S dt,
+  std::span<const std::int32_t> stop_facets = {})
 {
   std::function<void(leopart::Particles<T>&)> relocation_callback
-    = [&mesh, &tree, &global_tree](leopart::Particles<T>& ptcls)
-  { ptcls.relocate(mesh, tree, global_tree); };
+    = [&mesh, &tree, &global_tree, stop_facets](leopart::Particles<T>& p)
+  {
+    std::vector<std::int32_t> pidxs(p.num_particles());
+    std::iota(pidxs.begin(), pidxs.end(), 0);
+    p.relocate(mesh, tree, global_tree, pidxs, stop_facets);
+  };
   rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
 };
 
@@ -371,6 +384,7 @@ void rk(
 ///
 /// @pre walk::CellWalker<T>::supported(mesh), as for
 /// Particles::relocate()
+/// @param stop_facets As for the rk() without periodic facets
 template <std::floating_point T, std::floating_point S>
 void rk(
   const dolfinx::mesh::Mesh<T>& mesh,
@@ -380,13 +394,19 @@ void rk(
   const Tableau<S>& tableau,
   std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
   const S t, const S dt,
-  const leopart::walk::PeriodicFacetPairing<T>& periodic)
+  const leopart::walk::PeriodicFacetPairing<T>& periodic,
+  std::span<const std::int32_t> stop_facets = {})
 {
   const std::array<std::int32_t, 1> xn{
     ptcls.field_handle(tableau.field_name_xn())};
   std::function<void(leopart::Particles<T>&)> relocation_callback
-    = [&mesh, &tree, &global_tree, &periodic, xn](leopart::Particles<T>& p)
-  { p.relocate(mesh, tree, global_tree, periodic, xn); };
+    = [&mesh, &tree, &global_tree, &periodic, xn,
+       stop_facets](leopart::Particles<T>& p)
+  {
+    std::vector<std::int32_t> pidxs(p.num_particles());
+    std::iota(pidxs.begin(), pidxs.end(), 0);
+    p.relocate(mesh, tree, global_tree, periodic, xn, pidxs, stop_facets);
+  };
   rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
 };
 

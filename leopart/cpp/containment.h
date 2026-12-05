@@ -14,6 +14,7 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx.h>
+#include <functional>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -109,11 +110,27 @@ public:
       : _cmap(mesh.geometry().cmaps().front()),
         _x_dofmap(mesh.geometry().dofmaps().front()),
         _x_g(mesh.geometry().x()), _gdim(mesh.geometry().dim()),
-        _tdim(mesh.topology()->dim()), _coords_b(_cmap.dim() * _gdim)
+        _tdim(mesh.topology()->dim()), _coords_b(_cmap.dim() * _gdim),
+        _phi(_cmap.dim())
   {
     if (!supported(mesh))
       throw std::invalid_argument(
         "Mesh not supported by ReferenceContainment");
+
+    // The reference cell is a simplex in its leading coordinates and
+    // the unit interval in each of the rest
+    switch (mesh.topology()->cell_type())
+    {
+    case dolfinx::mesh::CellType::triangle:
+    case dolfinx::mesh::CellType::prism:
+      _simplex_dim = 2;
+      break;
+    case dolfinx::mesh::CellType::tetrahedron:
+      _simplex_dim = 3;
+      break;
+    default:
+      _simplex_dim = 0;
+    }
 
     // Reference facets as planes n . X = n . v, with unit outward
     // normal n and v a vertex of the facet. Local facet f of a cell is
@@ -236,6 +253,78 @@ public:
     return furthest;
   }
 
+  /// Whether move_into applies to cells of the type: every type but the
+  /// pyramid, whose reference cell is not a product of a simplex and
+  /// intervals
+  static bool can_move_into(dolfinx::mesh::CellType type)
+  {
+    return type != dolfinx::mesh::CellType::pyramid;
+  }
+
+  /// Move the point \p x, gdim components, to the point of the local
+  /// cell \p cell nearest to it in the cell's reference coordinates:
+  /// its pull-back is projected onto the reference cell and pushed
+  /// forward. That is the nearest point of the cell in space only if
+  /// the cell is the reference cell scaled and rotated; on a skewed
+  /// cell the point moves obliquely to the facet it was beyond. A point
+  /// in the cell is unchanged, up to rounding.
+  ///
+  /// @pre can_move_into the mesh's cell type
+  /// @return false, leaving \p x unchanged, if the pull-back fails or
+  /// gives NaN
+  bool move_into(std::span<T> x, std::int32_t cell)
+  {
+    std::array<T, 3> X{};
+    if (!pull_back(cell, x, X))
+      return false;
+    for (std::size_t i = 0; i < _tdim; ++i)
+    {
+      if (!std::isfinite(X[i]))
+        return false;
+    }
+
+    // Onto the simplex {X >= 0, sum X <= 1} in the leading coordinates.
+    // If the point, with its negative coordinates raised to zero, is
+    // not beyond the facet sum X = 1, that is the nearest point.
+    // Otherwise the nearest point is on that facet: max(X - tau, 0),
+    // with tau such that it sums to one, which is found from the
+    // coordinates in decreasing order.
+    const std::size_t d = _simplex_dim;
+    T sum = 0;
+    for (std::size_t i = 0; i < d; ++i)
+      sum += std::max(X[i], T(0));
+    T tau = 0;
+    if (sum > 1)
+    {
+      std::array<T, 3> u = X;
+      std::sort(u.begin(), u.begin() + d, std::greater<T>());
+      T partial = 0;
+      for (std::size_t j = 0; j < d; ++j)
+      {
+        partial += u[j];
+        if (const T t = (partial - 1) / static_cast<T>(j + 1); u[j] > t)
+          tau = t;
+      }
+    }
+    for (std::size_t i = 0; i < d; ++i)
+      X[i] = std::max(X[i] - tau, T(0));
+
+    // Onto the unit interval in each of the other coordinates
+    for (std::size_t i = d; i < _tdim; ++i)
+      X[i] = std::clamp(X[i], T(0), T(1));
+
+    // Push forward, relative to the cell's first node as the pull-back
+    _cmap.tabulate(0, std::span<const T>(X.data(), _tdim), {1, _tdim}, _phi);
+    for (std::size_t j = 0; j < _gdim; ++j)
+    {
+      T xj = 0;
+      for (std::size_t n = 0; n < _phi.size(); ++n)
+        xj += _phi[n] * _coords_b[n * _gdim + j];
+      x[j] = _origin[j] + xj;
+    }
+    return true;
+  }
+
 private:
   /// Reference coordinates X of the point x in a local cell
   /// @return false if a non-affine pull-back did not converge
@@ -307,6 +396,10 @@ private:
   std::size_t _gdim;
   std::size_t _tdim;
 
+  // Number of leading reference coordinates in which the reference cell
+  // is a simplex. It is the unit interval in each of the others.
+  std::size_t _simplex_dim = 0;
+
   // Reference facet f is the plane _normals[f] . X = _offsets[f]
   std::size_t _num_facets = 0;
   std::vector<double> _normals;
@@ -323,6 +416,9 @@ private:
   std::array<T, 3> _origin{};
   std::vector<T> _coords_b;
   std::array<T, 9> _K{};
+
+  // The geometry basis at a point, for move_into's push-forward
+  std::vector<T> _phi;
 };
 
 /// Distance within which a point is in a cell, on meshes

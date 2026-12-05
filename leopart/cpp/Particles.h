@@ -49,6 +49,10 @@ namespace walk
   struct ProcessCells;
 }
 
+/// In place of a particle's cell, marks the particle as having none: it
+/// is deleted by the next Particles::sort_by_cell()
+inline constexpr std::int32_t INVALID_CELL = -1;
+
 /// Particles in the cells of a mesh, each carrying the data of a set of
 /// fields.
 ///
@@ -399,21 +403,51 @@ public:
   /// are collective too. The communicator is kept for later calls on the
   /// same mesh.
   ///
+  /// A particle that leaves the mesh is deleted, unless its walk left
+  /// through a facet of \p stop_facets: it then stops in the cell of
+  /// that facet, at the point of the cell nearest to it in the cell's
+  /// reference coordinates, which is on the cell's boundary, keeping
+  /// its global ID and data. On a skewed cell that point is not the
+  /// nearest in space, nor is it where the particle's path crossed the
+  /// facet (see walk::ReferenceContainment::move_into). The walk leaves
+  /// through the facet the particle is furthest beyond, and the global
+  /// search comes first: a particle it finds in the mesh, e.g. round a
+  /// re-entrant corner, goes to the cell found and does not stop. So
+  /// every walk ending at a stop facet falls back, and is counted in
+  /// the value returned. Only walks stop: a particle outside the mesh
+  /// whose walk failed otherwise is deleted, e.g. by moving further
+  /// than a walk is allowed, or where a non-affine pull-back did not
+  /// converge, which on strongly distorted cells happens to particles
+  /// well outside them. So is one whose walk left this process's cells
+  /// through the process boundary of a mesh without ghost cells, where
+  /// only a hand-over could have taken it on to a stop facet. A stopped
+  /// particle does not slide along the boundary: while each move takes
+  /// it further beyond the stop facet than beyond the other facets of
+  /// its cell, its walk leaves through the stop facet at once, and it
+  /// gets no further than that cell's corner. A position stored with
+  /// fewer components than the mesh's gdim keeps only those components
+  /// of the point.
+  ///
   /// @pre walk::CellWalker<T>::supported(mesh). On a mesh with gdim
   /// above tdim, use relocate_bbox(); no relocation supports more than
   /// one cell type.
+  /// @param stop_facets Facets of \p mesh, local indices, sorted, at
+  /// which particles leaving the mesh stop: exterior facets of owned
+  /// cells. Others have no effect. Nothing checks that they are sorted.
   /// @return The number of particles whose walk failed on this process,
   /// including those handed over to it, and which were relocated by
   /// relocate_bbox
-  /// @throws std::invalid_argument if the walk does not support \p mesh
+  /// @throws std::invalid_argument if the walk does not support
+  /// \p mesh, or with \p stop_facets on a mesh of pyramids
   /// @note Changes particle indices (see the class description).
   std::int32_t relocate(
     const dolfinx::mesh::Mesh<T>& mesh,
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-    std::span<const std::int32_t> pidxs);
+    std::span<const std::int32_t> pidxs,
+    std::span<const std::int32_t> stop_facets = {});
 
-  /// Relocate every particle, as relocate.
+  /// Relocate every particle, as relocate without stop facets.
   std::int32_t relocate(
     const dolfinx::mesh::Mesh<T>& mesh,
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
@@ -438,11 +472,18 @@ public:
   /// A position stored with fewer components than the mesh's gdim keeps
   /// only those components of its translation.
   ///
+  /// A facet in both \p periodic and \p stop_facets is periodic. A
+  /// particle stopping after crossing periodic facets stays translated,
+  /// with the translated fields; stopping itself moves the position
+  /// only.
+  ///
   /// @param translated_fields Handles of fields translated with the
   /// positions, e.g. a stored earlier position, as advect::rk's. Each has
   /// value type T and the value size of x().
+  /// @param stop_facets As for relocate without periodic boundaries
   /// @throws std::invalid_argument if the walk does not support \p mesh,
-  /// or a translated field has another value type or size
+  /// a translated field has another value type or size, or with
+  /// \p stop_facets on a mesh of pyramids
   /// @note Changes particle indices (see the class description).
   std::int32_t relocate(
     const dolfinx::mesh::Mesh<T>& mesh,
@@ -450,9 +491,11 @@ public:
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
     const walk::PeriodicFacetPairing<T>& periodic,
     std::span<const std::int32_t> translated_fields,
-    std::span<const std::int32_t> pidxs);
+    std::span<const std::int32_t> pidxs,
+    std::span<const std::int32_t> stop_facets = {});
 
-  /// Relocate every particle, as relocate with periodic boundaries.
+  /// Relocate every particle, as relocate with periodic boundaries,
+  /// without stop facets.
   std::int32_t relocate(
     const dolfinx::mesh::Mesh<T>& mesh,
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
@@ -532,9 +575,6 @@ private:
       + std::string(value_type_name<U>()));
   }
 
-  /// Marks a particle for deletion by the next sort_by_cell()
-  static constexpr std::int32_t INVALID_CELL = -1;
-
   /// Throw std::out_of_range unless every index is that of a particle
   void check_indices(std::span<const std::int32_t> pidxs) const;
 
@@ -576,6 +616,30 @@ private:
               const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
               std::span<const std::int32_t> pidxs);
 
+  /// relocate_bbox_on_proc(), except that a particle in no cell stays
+  /// if its entry of \p stop_cells is a cell, an owned cell of a mesh
+  /// walk::ReferenceContainment supports: it moves to the point of that
+  /// cell nearest to it in reference coordinates (see
+  /// walk::ReferenceContainment::move_into), and is assigned to it.
+  ///
+  /// @param stop_cells Empty, or for each particle of \p pidxs a cell,
+  /// or INVALID_CELL to delete it
+  void relocate_bbox_on_proc_or_stop(
+    const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
+    std::span<const std::int32_t> pidxs,
+    std::span<const std::int32_t> stop_cells);
+
+  /// relocate_bbox(), except that a particle no process finds stays if
+  /// its entry of \p stop_cells is a cell, as for
+  /// relocate_bbox_on_proc_or_stop()
+  void relocate_bbox_or_stop(
+    const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
+    const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+    std::span<const std::int32_t> pidxs,
+    std::span<const std::int32_t> stop_cells);
+
   /// relocate(), with the periodic facets of \p periodic unless it is
   /// nullptr
   std::int32_t relocate_walk(
@@ -584,7 +648,8 @@ private:
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
     const walk::PeriodicFacetPairing<T>* periodic,
     std::span<const std::int32_t> translated_fields,
-    std::span<const std::int32_t> pidxs);
+    std::span<const std::int32_t> pidxs,
+    std::span<const std::int32_t> stop_facets);
 
   /// The neighbourhood communicator relocate() hands particles over on,
   /// for the mesh whose cell index map is \p cell_map: each process
