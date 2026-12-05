@@ -9,8 +9,11 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
-from containment import (containment_tol, reference_coordinates,
-                         reference_distance)
+from containment import (
+    containment_tol,
+    reference_coordinates,
+    reference_distance,
+)
 
 import basix
 import basix.ufl
@@ -266,7 +269,7 @@ def test_stop_facets_with_periodic_facets(with_pidxs, cell_type, dtype):
     tdim = dolfinx.mesh.cell_dim(cell_type)
     n = 8 if tdim == 2 else 4
     mesh = create_box(cell_type, dtype, n)
-    comm, gdim = mesh.comm, mesh.geometry.dim
+    comm = mesh.comm
     ptcls = create_particles(mesh)
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
@@ -433,7 +436,7 @@ def test_stop_facets_on_pyramids_raise():
                  dtype=np.float64)
     bases = [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 4, 5], [2, 3, 6, 7],
              [0, 2, 4, 6], [1, 3, 5, 7]]
-    cells = np.array([base + [8] for base in bases], dtype=np.int64)
+    cells = np.array([[*base, 8] for base in bases], dtype=np.int64)
     num_local = 1 if comm.rank == 0 else 0
     mesh = dolfinx.mesh.create_mesh(
         comm, cells[:6 * num_local],
