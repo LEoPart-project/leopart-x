@@ -835,8 +835,9 @@ std::int32_t Particles<T>::relocate_walk(
   // another process, from which that cell's owner can go on
   auto hand_over = [num_owned_cells](const walk::Walk& w, std::int32_t steps)
   {
-    return walk::exists(w.pair) ? steps > 0
-                       : w.cell >= num_owned_cells and (w.found or steps > 0);
+    return walk::exists(w.pair)
+             ? steps > 0
+             : w.cell >= num_owned_cells and (w.found or steps > 0);
   };
 
   // The cell to stop a particle in if no process finds it in the mesh:
@@ -992,7 +993,7 @@ std::int32_t Particles<T>::relocate_walk(
       std::memcpy(&h, record, sizeof(Handover));
       const std::int64_t cell = h.cell - first_cell;
       walk::Walk w;
-      if (cell < 0 or cell >= num_owned_cells)
+      if (!walk::exists(h.cell) or cell < 0 or cell >= num_owned_cells)
         w = {};
       else if (h.found)
         w = {.cell = static_cast<std::int32_t>(cell), .found = true};

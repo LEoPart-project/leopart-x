@@ -129,7 +129,7 @@ public:
   {
     for (int step = 0; step < max_steps; ++step)
     {
-      if (cell < 0 or cell >= _num_cells)
+      if (!exists(cell) or cell >= _num_cells)
         return {};
       const auto [inside, exit] = _containment.locate(x, cell);
       if (inside)
