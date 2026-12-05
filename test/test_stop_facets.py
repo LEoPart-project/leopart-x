@@ -161,7 +161,8 @@ def test_particles_leaving_through_other_facets_are_deleted(cell_type,
     ids, target = by_id(comm, ptcls, xp.copy())
     kept = ids[target[:, 1] <= 1.0]
     deleted = ids[(target[:, 1] > 1.0 + 1e-3) & (target[:, 0] < 1.0 - 1e-3)]
-    assert kept.size > 0 and deleted.size > 0
+    assert kept.size > 0
+    assert deleted.size > 0
     assert np.count_nonzero(target[target[:, 1] <= 1.0, 0] > 1.0) > 0
 
     tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
