@@ -7,6 +7,7 @@
 
 #include "containment.h"
 #include "periodic.h"
+#include "sentinels.h"
 
 #include <concepts>
 #include <cstdint>
@@ -31,8 +32,8 @@ constexpr int max_walk_steps = 16;
 struct Walk
 {
   /// The cell containing the point, if found. Otherwise the ghost cell
-  /// the walk left the local cells from, if it did, and else -1.
-  std::int32_t cell = -1;
+  /// the walk left the local cells from, if it did, and else NO_CELL.
+  std::int32_t cell = NO_CELL;
 
   /// Whether the point is in cell
   bool found = false;
@@ -45,13 +46,13 @@ struct Walk
   int steps = 0;
 
   /// If the walk failed on leaving the local cells through a facet of
-  /// an owned cell, that facet. Otherwise -1.
-  std::int32_t exit_facet = -1;
+  /// an owned cell, that facet. Otherwise NO_FACET.
+  std::int32_t exit_facet = NO_FACET;
 
   /// If the walk crossed a periodic facet (see PeriodicFacetPairing)
   /// into a cell of another process, and stopped so that process can
-  /// continue it, the index of the facet's pair. Otherwise -1.
-  std::int32_t pair = -1;
+  /// continue it, the index of the facet's pair. Otherwise NO_PAIR.
+  std::int32_t pair = NO_PAIR;
 };
 
 /// Locates points in the local cells of a mesh, owned and ghost, by
@@ -121,19 +122,19 @@ public:
   /// walk.
   /// @param max_steps The largest number of cells to visit
   /// @return Where the walk ended (see Walk and the class description).
-  /// A failed walk has cell -1, though the point may still be in the
+  /// A failed walk has cell NO_CELL, though the point may still be in the
   /// mesh.
   [[gnu::always_inline]] Walk locate(std::span<const T> x, std::int32_t cell,
                                      int max_steps = max_walk_steps)
   {
     for (int step = 0; step < max_steps; ++step)
     {
-      if (cell < 0 or cell >= _num_cells)
+      if (!exists(cell) or cell >= _num_cells)
         return {};
       const auto [inside, exit] = _containment.locate(x, cell);
       if (inside)
         return {.cell = cell, .found = true, .steps = step + 1};
-      if (exit < 0)
+      if (!exists(exit))
         return {};
 
       // A facet with one local cell is exterior, on the process
@@ -179,10 +180,10 @@ public:
       Walk w = locate(x, cell, max_steps - steps);
       w.steps += steps;
       w.translated = translated;
-      if (w.exit_facet < 0)
+      if (!exists(w.exit_facet))
         return w;
       const std::int32_t pair = _periodic->pair(w.exit_facet);
-      if (pair < 0)
+      if (!exists(pair))
         return w;
 
       std::span<const T> t = _periodic->translation(pair);
@@ -194,7 +195,7 @@ public:
       translated = true;
       steps = w.steps;
       cell = _periodic->cell(pair);
-      if (cell < 0)
+      if (!exists(cell))
       {
         return {.found = false, .translated = true, .steps = steps,
                 .pair = pair};

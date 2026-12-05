@@ -543,7 +543,7 @@ void Particles<T>::relocate_bbox_on_proc_or_stop(
   for (std::size_t l = 0; l < pidxs.size(); ++l)
   {
     _particle_to_cell[pidxs[l]]
-      = found[l] >= 0 ? found[l] : stopper.stop(l, pidxs[l]);
+      = walk::exists(found[l]) ? found[l] : stopper.stop(l, pidxs[l]);
   }
   timer1.stop();
   timer1.flush();
@@ -611,9 +611,9 @@ void Particles<T>::relocate_bbox_or_stop(
     const std::int32_t p = pidxs[i];
     const std::int32_t n = own.neighbour[i];
     const std::int32_t cell = static_cast<std::int32_t>(own.cell[i]);
-    if (n >= 0 and _search_neighbours[n] == rank)
+    if (walk::exists(n) and _search_neighbours[n] == rank)
       _particle_to_cell[p] = cell;
-    else if (n >= 0)
+    else if (walk::exists(n))
     {
       const std::size_t pos = outgoing.size();
       outgoing.resize(pos + layout.size());
@@ -810,8 +810,8 @@ std::int32_t Particles<T>::relocate_walk(
   // cell it ended in, or of the cell beyond the periodic facet it crossed
   auto queue = [&](const walk::Walk& w, std::int32_t steps)
   {
-    Handover h{.cell = -1, .steps = steps, .found = w.found};
-    if (w.pair >= 0)
+    Handover h{.cell = walk::NO_CELL, .steps = steps, .found = w.found};
+    if (walk::exists(w.pair))
     {
       h.cell = periodic->global_cell(w.pair);
       outgoing_dest.push_back(periodic->destination_index(w.pair));
@@ -835,8 +835,9 @@ std::int32_t Particles<T>::relocate_walk(
   // another process, from which that cell's owner can go on
   auto hand_over = [num_owned_cells](const walk::Walk& w, std::int32_t steps)
   {
-    return w.pair >= 0 ? steps > 0
-                       : w.cell >= num_owned_cells and (w.found or steps > 0);
+    return walk::exists(w.pair)
+             ? steps > 0
+             : w.cell >= num_owned_cells and (w.found or steps > 0);
   };
 
   // The cell to stop a particle in if no process finds it in the mesh:
@@ -847,7 +848,7 @@ std::int32_t Particles<T>::relocate_walk(
     f_to_c = mesh.topology()->connectivity(tdim - 1, tdim);
   auto stop_cell = [&](const walk::Walk& w) -> std::int32_t
   {
-    return w.exit_facet >= 0
+    return walk::exists(w.exit_facet)
                and std::ranges::binary_search(stop_facets, w.exit_facet)
              ? f_to_c->links(w.exit_facet).front()
              : INVALID_CELL;
@@ -992,7 +993,7 @@ std::int32_t Particles<T>::relocate_walk(
       std::memcpy(&h, record, sizeof(Handover));
       const std::int64_t cell = h.cell - first_cell;
       walk::Walk w;
-      if (cell < 0 or cell >= num_owned_cells)
+      if (!walk::exists(h.cell) or cell < 0 or cell >= num_owned_cells)
         w = {};
       else if (h.found)
         w = {.cell = static_cast<std::int32_t>(cell), .found = true};

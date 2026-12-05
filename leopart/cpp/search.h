@@ -6,6 +6,7 @@
 #pragma once
 
 #include "containment.h"
+#include "sentinels.h"
 
 #include <algorithm>
 #include <array>
@@ -89,7 +90,7 @@ bool in_gdim(std::span<const T> x, std::size_t gdim)
 }
 
 /// For each point, the first of its candidate cells that contains it
-/// in reference coordinates (ReferenceContainment), or -1. Points off
+/// in reference coordinates (ReferenceContainment), or NO_CELL. Points off
 /// the space of a mesh of lower gdim are in no cell.
 /// @pre ReferenceContainment<T>::supported(mesh)
 /// @param points Points padded to 3 components, row-major
@@ -101,7 +102,7 @@ std::vector<std::int32_t> containing_cells(
 {
   const std::size_t gdim = mesh.geometry().dim();
   ReferenceContainment<T> containment(mesh);
-  std::vector<std::int32_t> cells(points.size() / 3, -1);
+  std::vector<std::int32_t> cells(points.size() / 3, NO_CELL);
   for (std::size_t i = 0; i < cells.size(); ++i)
   {
     std::span<const T> x = points.subspan(3 * i, 3);
@@ -120,7 +121,7 @@ std::vector<std::int32_t> containing_cells(
 }
 
 /// For each point, the first of its candidate cells within gjk_tol of
-/// it, or -1. Points off the space of a mesh of lower gdim are in no
+/// it, or NO_CELL. Points off the space of a mesh of lower gdim are in no
 /// cell, as in containing_cells.
 /// @param points Points padded to 3 components, row-major
 template <std::floating_point T>
@@ -130,21 +131,23 @@ std::vector<std::int32_t> colliding_cells_gjk(
   std::span<const T> points)
 {
   const std::size_t gdim = mesh.geometry().dim();
-  std::vector<std::int32_t> cells(points.size() / 3, -1);
+  std::vector<std::int32_t> cells(points.size() / 3, NO_CELL);
   for (std::size_t i = 0; i < cells.size(); ++i)
   {
     if (!in_gdim(points.subspan(3 * i, 3), gdim))
       continue;
     std::array<T, 3> x;
     std::copy_n(points.begin() + 3 * i, 3, x.begin());
-    cells[i] = dolfinx::geometry::compute_first_colliding_cell(
+    // DOLFINx gives a negative cell for none
+    const std::int32_t c = dolfinx::geometry::compute_first_colliding_cell(
       mesh, candidates.links(i), x, static_cast<T>(gjk_tol * gjk_tol));
+    cells[i] = exists(c) ? c : NO_CELL;
   }
   return cells;
 }
 
 /// For each point, the first of the candidate cells of \p tree that
-/// contains it, with relocation's containment test, or -1: the reference
+/// contains it, with relocation's containment test, or NO_CELL: the reference
 /// test (containing_cells) on meshes ReferenceContainment supports, and
 /// GJK (colliding_cells_gjk) on others
 /// @param points Points padded to 3 components, row-major
@@ -165,11 +168,11 @@ std::vector<std::int32_t> locate_in_tree(
 struct ProcessCells
 {
   /// Index among the neighbours of the process owning each point, the
-  /// lowest rank whose cells contain it, or -1 if none does
+  /// lowest rank whose cells contain it, or NO_PROCESS if none does
   std::vector<std::int32_t> neighbour;
 
   /// The cell of that process containing each point: its local index
-  /// there plus the cell_offset that process gave, or -1
+  /// there plus the cell_offset that process gave, or NO_CELL
   std::vector<std::int64_t> cell;
 };
 
@@ -269,12 +272,12 @@ ProcessCells locate_on_processes(
     = locate_in_tree(mesh, tree, std::span<const T>(received_points));
   std::vector<std::int64_t> found(found_local.size());
   std::ranges::transform(found_local, found.begin(), [cell_offset](auto c)
-                         { return c >= 0 ? c + cell_offset : -1; });
+                         { return exists(c) ? c + cell_offset : NO_CELL; });
   timer3.stop();
   timer3.flush();
 
   // -----------------------------------------------------------------------
-  // Return the cell found for each point, or -1, and choose each point's
+  // Return the cell found for each point, or NO_CELL, and choose each point's
   // owner: the process of lowest rank that found it
   // -----------------------------------------------------------------------
   dolfinx::common::Timer timer4(timer_prefix + " return cells");
@@ -284,14 +287,15 @@ ProcessCells locate_on_processes(
                          send_displs.data(), MPI_INT64_T, neighbourhood);
 
   // Replies are in order of neighbour, so of rank
-  ProcessCells own{.neighbour = std::vector<std::int32_t>(num_points, -1),
-                   .cell = std::vector<std::int64_t>(num_points, -1)};
+  ProcessCells own{
+    .neighbour = std::vector<std::int32_t>(num_points, NO_PROCESS),
+    .cell = std::vector<std::int64_t>(num_points, NO_CELL)};
   for (std::size_t n = 0; n < num_neighbours; ++n)
   {
     for (int j = send_displs[n]; j < send_displs[n + 1]; ++j)
     {
       const std::int32_t i = sent[j];
-      if (replies[j] >= 0 and own.neighbour[i] < 0)
+      if (exists(replies[j]) and !exists(own.neighbour[i]))
       {
         own.neighbour[i] = static_cast<std::int32_t>(n);
         own.cell[i] = replies[j];
