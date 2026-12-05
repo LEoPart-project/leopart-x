@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -57,6 +58,14 @@ template <typename T, typename... Args>
 std::span<const T> as_span(const nb::ndarray<const T, Args...>& a)
 {
   return std::span<const T>(a.data(), a.size());
+}
+
+/// The data of an optional array_view, empty if there is none
+template <typename T, typename... Args>
+std::span<const T>
+as_span(const std::optional<nb::ndarray<const T, Args...>>& a)
+{
+  return a ? as_span(*a) : std::span<const T>();
 }
 
 /// Create a numpy array which takes ownership of the data of a
@@ -382,16 +391,22 @@ void declare_particles(nb::module_& m)
               const dolfinx::geometry::BoundingBoxTree<T>& tree,
               const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
               const PeriodicFacetPairing<T>* periodic,
-              const std::vector<std::string>& translated_fields)
+              const std::vector<std::string>& translated_fields,
+              std::optional<array_view<std::int32_t>> stop_facets)
            {
+             std::vector<std::int32_t> pidxs(self.num_particles());
+             std::iota(pidxs.begin(), pidxs.end(), 0);
              return periodic
                       ? self.relocate(mesh, tree, global_tree, *periodic,
-                                      field_handles(self, translated_fields))
-                      : self.relocate(mesh, tree, global_tree);
+                                      field_handles(self, translated_fields),
+                                      pidxs, as_span(stop_facets))
+                      : self.relocate(mesh, tree, global_tree, pidxs,
+                                      as_span(stop_facets));
            },
            nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
            nb::kw_only(), nb::arg("periodic").none() = nb::none(),
            nb::arg("translated_fields") = std::vector<std::string>{},
+           nb::arg("stop_facets").noconvert().none() = nb::none(),
            "Relocate every particle after its position changed, walking "
            "from its current cell through neighbouring cells, handing "
            "particles whose walk ends in a ghost cell over to the "
@@ -409,7 +424,22 @@ void declare_particles(nb::module_& m)
            "positions. Only walks cross periodic facets: a "
            "particle falling back to relocate_bbox is deleted if it is "
            "outside the mesh. Without periodic, translated_fields is "
-           "ignored.")
+           "ignored.\n\n"
+           "With stop_facets, a sorted int32 array of exterior facets of "
+           "owned cells (local indices; others have no effect), a "
+           "particle whose walk leaves the mesh through one of them is "
+           "not deleted: it stops in the facet's cell, at the point of "
+           "the cell nearest to it in the cell's reference coordinates, "
+           "keeping its data. That point is on the cell's boundary, but "
+           "on a skewed cell is not the nearest in space, nor where the "
+           "particle's path crossed the facet. The global search comes "
+           "first, so a particle it finds in the mesh goes there, and "
+           "every particle reaching a stop facet counts as fallen back. "
+           "Only walks stop: a particle outside the mesh whose walk "
+           "failed otherwise, e.g. by moving more than a walk allows, is "
+           "deleted. A facet of periodic is periodic even if also in "
+           "stop_facets. Nothing checks that stop_facets is sorted. "
+           "Raises ValueError on a mesh of pyramids.")
       .def("relocate",
            [](Particles<T>& self,
               const dolfinx::mesh::Mesh<T>& mesh,
@@ -417,19 +447,21 @@ void declare_particles(nb::module_& m)
               const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
               array_view<std::int32_t> pidxs,
               const PeriodicFacetPairing<T>* periodic,
-              const std::vector<std::string>& translated_fields)
+              const std::vector<std::string>& translated_fields,
+              std::optional<array_view<std::int32_t>> stop_facets)
            {
              return periodic
                       ? self.relocate(mesh, tree, global_tree, *periodic,
                                       field_handles(self, translated_fields),
-                                      as_span(pidxs))
+                                      as_span(pidxs), as_span(stop_facets))
                       : self.relocate(mesh, tree, global_tree,
-                                      as_span(pidxs));
+                                      as_span(pidxs), as_span(stop_facets));
            },
            nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
            nb::arg("pidxs").noconvert(), nb::kw_only(),
            nb::arg("periodic").none() = nb::none(),
            nb::arg("translated_fields") = std::vector<std::string>{},
+           nb::arg("stop_facets").noconvert().none() = nb::none(),
            "As relocate(mesh, tree, global_tree), for the given particles "
            "only.")
       .def("relocate_bbox_on_proc",
@@ -577,27 +609,33 @@ void declare_particles(nb::module_& m)
            std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
              velocity_callback,
            const double t, const double dt,
-           const PeriodicFacetPairing<T>* periodic)
+           const PeriodicFacetPairing<T>* periodic,
+           std::optional<array_view<std::int32_t>> stop_facets)
         {
           if (periodic)
           {
             leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
                                            tableau, velocity_callback, t, dt,
-                                           *periodic);
+                                           *periodic, as_span(stop_facets));
           }
           else
           {
             leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
-                                           tableau, velocity_callback, t, dt);
+                                           tableau, velocity_callback, t, dt,
+                                           as_span(stop_facets));
           }
         },
         nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
         nb::arg("particles"), nb::arg("tableau"),
         nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
         nb::kw_only(), nb::arg("periodic").none() = nb::none(),
+        nb::arg("stop_facets").noconvert().none() = nb::none(),
         "Advance the particles one step, relocating them in mesh with "
         "relocate(mesh, tree, global_tree), with periodic=periodic if "
-        "given, which also translates the step's stored start position. "
+        "given, which also translates the step's stored start position, "
+        "and with stop_facets=stop_facets if given, which stops "
+        "particles leaving the mesh through those facets, at a stage or "
+        "at the end of the step, instead of deleting them. "
         "On a mesh with gdim above tdim, which relocate does not "
         "support, use rk with a relocation_callback calling "
         "relocate_bbox.");
