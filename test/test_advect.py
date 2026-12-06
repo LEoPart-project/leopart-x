@@ -27,9 +27,16 @@ tableaus = [
     pyleopart.tableaus.order4.ralston(),
 ]
 
+low_storage_tableaus = [
+    pyleopart.tableaus.low_storage.order1.forward_euler(),
+    pyleopart.tableaus.low_storage.order2.heun(),
+    pyleopart.tableaus.low_storage.order3.williamson(),
+    pyleopart.tableaus.low_storage.order4.carpenter_kennedy(),
+]
+
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize("tableau", tableaus)
+@pytest.mark.parametrize("tableau", tableaus + low_storage_tableaus)
 def test_advect_exact_space(tableau, dtype):
     mesh = dolfinx.mesh.create_rectangle(
         MPI.COMM_WORLD, [[-1.0, -1.0], [1.0, 1.0]], [8, 8], dtype=dtype)
@@ -54,11 +61,12 @@ def test_advect_exact_space(tableau, dtype):
     assert np.all(np.isclose(t_max, t_max[0]))
     t_max = t_max[0]
 
-    # In float32 the rounding accumulated over 80 steps is about 1e-6,
-    # which the fourth order schemes' error reaches, so they take fewer,
-    # longer steps
+    # In float32 the accumulated rounding is about 1e-6, which the
+    # fourth order schemes' error reaches at 80 steps, and that of the
+    # low-storage one, whose error is some 2.5 times smaller, at 40. So
+    # they take fewer, longer steps.
     if dtype == np.float32 and tableau.order == 4:
-        n_steps_vals = np.array([20, 30, 40], dtype=int)
+        n_steps_vals = np.array([12, 18, 24], dtype=int)
     else:
         n_steps_vals = np.array([40, 60, 80], dtype=int)
     l2_errors = np.zeros((xp.shape[0], n_steps_vals.shape[0]), dtype=np.double)
@@ -122,3 +130,123 @@ def test_tableau_check_and_create_fields(gdim, tableau, dtype):
         assert ptcls.field_exists(tableau.field_name_substep(s))
         assert ptcls.field(tableau.field_name_substep(s)).value_shape == xdim
         assert type(ptcls.field(tableau.field_name_substep(s))) is field_type
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("gdim", [2, 3])
+@pytest.mark.parametrize("tableau", low_storage_tableaus)
+def test_low_storage_tableau_check_and_create_fields(gdim, tableau, dtype):
+    if gdim == 2:
+        mesh = dolfinx.mesh.create_unit_square(
+            MPI.COMM_WORLD, 8, 8, dtype=dtype)
+    else:
+        mesh = dolfinx.mesh.create_unit_cube(
+            MPI.COMM_WORLD, 4, 4, 4, dtype=dtype)
+
+    xp, p2c = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
+    if gdim == 2:
+        xp = np.c_[xp, np.zeros_like(xp[:, 0])]
+    ptcls = pyleopart.Particles(mesh.comm, xp, p2c)
+
+    # One field whatever the number of stages, with the value shape and
+    # dtype of the positions, and neither the start position nor the
+    # stages' velocities of a ButcherTableau
+    assert not ptcls.field_exists(tableau.field_name_dx())
+    tableau.check_and_create_fields(ptcls)
+    tableau.check_and_create_fields(ptcls)
+    assert not ptcls.field_exists("xn")
+    assert not ptcls.field_exists("k0")
+    dx = ptcls.field(tableau.field_name_dx())
+    assert dx.value_shape == ptcls.x().value_shape
+    assert type(dx) is type(ptcls.x())
+    assert tableau.num_stages == len(tableau.A) == len(tableau.B) \
+        == len(tableau.c)
+
+
+def test_low_storage_tableau_rejects_sizes_that_differ():
+    with pytest.raises(RuntimeError, match="differ in size"):
+        pyleopart.LowStorageTableau(
+            2, np.array([0.0, -1.0]), np.array([1.0, 0.5]), np.array([0.0]))
+
+
+def test_low_storage_tableau_rejects_no_stages():
+    empty = np.array([], dtype=np.float64)
+    with pytest.raises(RuntimeError, match="no stages"):
+        pyleopart.LowStorageTableau(1, empty, empty, empty)
+
+
+def test_low_storage_tableau_rejects_a_register_of_another_size():
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
+    xp, p2c = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
+    xp = np.c_[xp, np.zeros_like(xp[:, 0])]
+    ptcls = pyleopart.Particles(mesh.comm, xp, p2c)
+    tableau = pyleopart.tableaus.low_storage.order2.heun()
+    ptcls.add_field(tableau.field_name_dx(), [2])
+    with pytest.raises(RuntimeError, match="value size 2"):
+        tableau.check_and_create_fields(ptcls)
+
+
+def test_low_storage_tableau_takes_float64_arrays_alone():
+    A, B, c = np.array([0.0, -1.0]), np.array([1.0, 0.5]), np.array([0.0, 1.0])
+    tableau = pyleopart.LowStorageTableau(2, A, B, c)
+    assert np.array_equal(tableau.A, A)
+    assert np.array_equal(tableau.B, B)
+    assert np.array_equal(tableau.c, c)
+    with pytest.raises(TypeError):
+        pyleopart.LowStorageTableau(2, list(A), list(B), list(c))
+    with pytest.raises(TypeError):
+        pyleopart.LowStorageTableau(2, A.astype(np.float32), B, c)
+
+
+def test_low_storage_tableau_stores_a_zero_first_scale():
+    # The first stage does not read the register, and the tableau shows
+    # the method that is integrated
+    tableau = pyleopart.LowStorageTableau(
+        2, np.array([0.5, -1.0]), np.array([1.0, 0.5]), np.array([0.0, 1.0]))
+    assert np.array_equal(tableau.A, [0.0, -1.0])
+
+
+def test_low_storage_rk_does_not_take_stop_facets():
+    # A stop at a stage would be carried into the end of the step, so
+    # only a ButcherTableau's step stops particles
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (2,)))
+    u = dolfinx.fem.Function(V)
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    xp, p2c = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
+    ptcls = pyleopart.Particles(mesh.comm, xp, p2c)
+    tableau = pyleopart.tableaus.low_storage.order2.heun()
+    tableau.check_and_create_fields(ptcls)
+    with pytest.raises(TypeError):
+        pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls, tableau,
+                     lambda t: u._cpp_object, 0.0, 0.01,
+                     stop_facets=np.array([0], dtype=np.int32))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_low_storage_step_does_not_read_the_register(dtype):
+    # The first stage scales the register by zero, so what an earlier
+    # step, or anything else, left in it does not reach the positions:
+    # not even NaN, which a product with zero would keep
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 8, 8, dtype=dtype)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (2,)))
+    u = dolfinx.fem.Function(V, dtype=dtype)
+    u.interpolate(lambda x: np.stack((0.1 * x[1], -0.1 * x[0])))
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tableau = pyleopart.tableaus.low_storage.order3.williamson()
+
+    positions = []
+    for fill in (0.0, np.nan):
+        xp, p2c = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
+        xp = np.c_[xp, np.zeros_like(xp[:, 0])]
+        ptcls = pyleopart.Particles(mesh.comm, xp, p2c)
+        tableau.check_and_create_fields(ptcls)
+        ptcls.field(tableau.field_name_dx()).data()[:] = fill
+        pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls, tableau,
+                     lambda t: u._cpp_object, 0.0, 0.01)
+        ids = np.argsort(ptcls.global_ids())
+        positions.append(ptcls.x().data()[ids].copy())
+    assert np.all(np.isfinite(positions[1]))
+    assert np.array_equal(positions[0], positions[1])
+    # Positions keep their third component on a 2D mesh
+    assert not np.any(positions[0][:, 2])

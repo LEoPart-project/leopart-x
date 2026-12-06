@@ -232,53 +232,20 @@ private:
   U _detJ = 0;
 };
 
-/// Transfer information from the FE \p field to the particles by
-/// interpolating the finite element function at particles' positions.
-/// Given \f(n_p\f) particles with positions \f(x_p\f), we compute
-///  particle data \f(u_p\f)
-///
-/// \f[
-///    u_p = u(x_p), \quad p = 1,\ldots,n_p
-/// \f]
-///
-/// The cells are visited in order, a batch at a time: the particles of
-/// a batch of cells are pulled back to reference coordinates (see
-/// CellPullBack), the basis is tabulated at all of them in one call,
-/// and each cell's coefficients are then gathered once and contracted
-/// with the basis at each of its particles. Work memory is that of one
-/// batch, whatever the number of particles.
-///
-/// A basis that is not mapped from the reference cell by the identity,
-/// such as Raviart-Thomas or Nedelec, is pushed forward, and the
-/// orientation of each cell's DoFs is accounted for. Mixed spaces are
-/// not supported, but a function in a subspace of one is, such as the
-/// velocity of a mixed velocity and pressure.
-///
-/// The values of ghost DoFs are read, so the function must have been
-/// scattered forward.
-///
-/// The field may have more components than the function has, as the
-/// velocity of particles with three position components in a 2D mesh
-/// has: the function's value is written to the first of them, and the
-/// rest are set to zero.
-///
-/// @tparam T The function scalar type, and the field's value type
-/// @tparam U The geometry type of the mesh and of the particles'
-/// positions
-/// @param particles Particles collection
-/// @param field Field data into which to store the interpolation
-/// @param f The finite element function to be interpolated
-/// @param tol Tolerance of the Newton solver used in non-affine
-/// pull-backs (see utils::newton_tol())
-/// @param maxit Maximum Newton iterations used in non-affine pull-backs
-/// @throws std::runtime_error if the space is mixed, the field's value
-/// size is less than the function's, or the pull-back of a particle
-/// does not converge
-template <std::floating_point T, std::floating_point U = T>
-void transfer_to_particles(
+namespace impl
+{
+/// The loop of transfer_to_particles() and accumulate_to_particles():
+/// with \p combine, each particle's datum becomes \p field_scale times
+/// itself plus \p f_scale times the function's value, and without, the
+/// function's value. With \p field_scale zero the datum is not read.
+/// \p combine is a template parameter because storing by way of the
+/// combining loop, with scales zero and one, is measurably slower than
+/// assigning.
+template <bool combine, std::floating_point T, std::floating_point U>
+void interpolate_at_particles(
   const Particles<U>& particles, Field<T>& field,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
-  const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
+  const T field_scale, const T f_scale, const double tol, const int maxit)
 {
   const std::string timer_name = "leopart::transfer::transfer_to_particles";
   dolfinx::common::Timer timer(timer_name);
@@ -374,6 +341,7 @@ void transfer_to_particles(
   std::span<const std::int32_t> offsets = particles.cell_offsets();
   const std::int32_t ncells = particles.num_cells();
   const std::span<T> u = field.data();
+  [[maybe_unused]] const bool keep = field_scale != 0;
   CellPullBack<U> pull(*mesh, particles.x(), tol, maxit);
 
   // Work arrays of a batch: its particles' reference coordinates, shape
@@ -473,21 +441,134 @@ void transfer_to_particles(
         }
 
         T* u_p = u.data() + (q0 + p) * field_value_size;
-        for (std::size_t k = 0; k < bs; ++k)
+        if constexpr (combine)
         {
-          for (std::size_t j = 0; j < basis_value_size; ++j)
+          // A datum that is not kept is not read
+          if (keep)
           {
-            u_p[j * bs + components[k][0]] = values[k * basis_value_size + j];
-            u_p[j * bs + components[k][1]] = values[k * basis_value_size + j];
+            for (std::size_t i = 0; i < field_value_size; ++i)
+              u_p[i] *= field_scale;
+          }
+          else
+            std::fill_n(u_p, field_value_size, T(0));
+          for (std::size_t k = 0; k < bs; ++k)
+          {
+            for (std::size_t j = 0; j < basis_value_size; ++j)
+            {
+              const T v = f_scale * values[k * basis_value_size + j];
+              const std::size_t i0 = j * bs + components[k][0];
+              const std::size_t i1 = j * bs + components[k][1];
+              u_p[i0] += v;
+              if (i1 != i0)
+                u_p[i1] += v;
+            }
           }
         }
-        std::fill(u_p + value_size, u_p + field_value_size, T(0));
+        else
+        {
+          for (std::size_t k = 0; k < bs; ++k)
+          {
+            for (std::size_t j = 0; j < basis_value_size; ++j)
+            {
+              u_p[j * bs + components[k][0]]
+                  = values[k * basis_value_size + j];
+              u_p[j * bs + components[k][1]]
+                  = values[k * basis_value_size + j];
+            }
+          }
+          std::fill(u_p + value_size, u_p + field_value_size, T(0));
+        }
       }
     }
     timer_evaluate.stop();
 
     c0 = c1;
   }
+}
+} // namespace impl
+
+/// Transfer information from the FE \p field to the particles by
+/// interpolating the finite element function at particles' positions.
+/// Given \f(n_p\f) particles with positions \f(x_p\f), we compute
+///  particle data \f(u_p\f)
+///
+/// \f[
+///    u_p = u(x_p), \quad p = 1,\ldots,n_p
+/// \f]
+///
+/// The cells are visited in order, a batch at a time: the particles of
+/// a batch of cells are pulled back to reference coordinates (see
+/// CellPullBack), the basis is tabulated at all of them in one call,
+/// and each cell's coefficients are then gathered once and contracted
+/// with the basis at each of its particles. Work memory is that of one
+/// batch, whatever the number of particles.
+///
+/// A basis that is not mapped from the reference cell by the identity,
+/// such as Raviart-Thomas or Nedelec, is pushed forward, and the
+/// orientation of each cell's DoFs is accounted for. Mixed spaces are
+/// not supported, but a function in a subspace of one is, such as the
+/// velocity of a mixed velocity and pressure.
+///
+/// The values of ghost DoFs are read, so the function must have been
+/// scattered forward.
+///
+/// The field may have more components than the function has, as the
+/// velocity of particles with three position components in a 2D mesh
+/// has: the function's value is written to the first of them, and the
+/// rest are set to zero.
+///
+/// @tparam T The function scalar type, and the field's value type
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
+/// @param particles Particles collection
+/// @param field Field data into which to store the interpolation
+/// @param f The finite element function to be interpolated
+/// @param tol Tolerance of the Newton solver used in non-affine
+/// pull-backs (see utils::newton_tol())
+/// @param maxit Maximum Newton iterations used in non-affine pull-backs
+/// @throws std::runtime_error if the space is mixed, the field's value
+/// size is less than the function's, or the pull-back of a particle
+/// does not converge
+template <std::floating_point T, std::floating_point U = T>
+void transfer_to_particles(
+  const Particles<U>& particles, Field<T>& field,
+  std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+  const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
+{
+  impl::interpolate_at_particles<false, T, U>(particles, field, f, T(0), T(1),
+                                              tol, maxit);
+}
+
+/// As transfer_to_particles(), combining the function's value with the
+/// field's in the same pass over the particles:
+///
+/// \f[
+///    u_p \leftarrow a u_p + b u(x_p), \quad p = 1,\ldots,n_p
+/// \f]
+///
+/// so that a sum of scaled functions needs no field or array for each.
+/// With \p field_scale zero the field is not read, and may hold
+/// anything. Components of the field past the function's are scaled by
+/// \p field_scale. The time is recorded under transfer_to_particles()'s
+/// timers.
+///
+/// @param particles Particles collection
+/// @param field Field data to combine the interpolation with
+/// @param field_scale The scale a of the field's values
+/// @param f_scale The scale b of the function's values
+/// @param f The finite element function to be interpolated
+/// @param tol As for transfer_to_particles()
+/// @param maxit As for transfer_to_particles()
+/// @throws std::runtime_error As transfer_to_particles()
+template <std::floating_point T, std::floating_point U = T>
+void accumulate_to_particles(
+  const Particles<U>& particles, Field<T>& field, const T field_scale,
+  const T f_scale,
+  std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+  const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
+{
+  impl::interpolate_at_particles<true, T, U>(particles, field, f, field_scale,
+                                             f_scale, tol, maxit);
 }
 
 /// Transfer the provided particle field data to the finite element

@@ -25,6 +25,9 @@ tableaus = [
     pyleopart.tableaus.order4.classic(),
     pyleopart.tableaus.order4.kutta1901(),
     pyleopart.tableaus.order4.ralston(),
+    pyleopart.tableaus.low_storage.order2.heun(),
+    pyleopart.tableaus.low_storage.order3.williamson(),
+    pyleopart.tableaus.low_storage.order4.carpenter_kennedy(),
 ]
 
 
