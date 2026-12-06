@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <dolfinx.h>
 #include <span>
 #include <stdexcept>
@@ -261,24 +262,46 @@ void assemble_l2_cell(mdspan_t<const U, 2> phi, mdspan_t<const T, 2> values,
 /// @param pax The particles collection
 /// @param field The field data to be transferred
 /// @param solve The solver of each cell's problem
-/// @throws std::runtime_error if \p solve fails in a cell
+/// @param timer_name The name the timings are registered under: the
+/// whole call under the name itself, and its sections under the name
+/// followed by " pull back", " tabulate" and " assemble and solve"
+/// @throws std::runtime_error if a cell has fewer particles than basis
+/// functions, \p solve fails in a cell, or the
+/// pull-back of a particle does not converge. The DoFs of the cells
+/// before the failed cell's batch, and some of that batch's, are then
+/// already overwritten.
 template <std::floating_point T, std::floating_point U, typename Solve>
 void transfer_to_function_l2_callback(
   std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
-  const Particles<U>& pax, const Field<T>& field, Solve&& solve)
+  const Particles<U>& pax, const Field<T>& field, Solve&& solve,
+  const std::string& timer_name
+  = "leopart::transfer::transfer_to_function_l2_callback")
 {
   check_l2_projection<T, U>(*f->function_space(), field);
 
-  dolfinx::common::Timer timer("leopart::transfer::transfer_to_function");
-  dolfinx::common::Timer timer_pull_back(
-    "leopart::transfer::transfer_to_function pull back");
-  timer_pull_back.stop();
-  dolfinx::common::Timer timer_tabulate(
-    "leopart::transfer::transfer_to_function tabulate");
-  timer_tabulate.stop();
-  dolfinx::common::Timer timer_solve(
-    "leopart::transfer::transfer_to_function assemble and solve");
-  timer_solve.stop();
+  // A section's timer runs only inside its section. A stopped timer
+  // registers nothing when destroyed, so flush it, also on a throw.
+  struct SectionTimer
+  {
+    explicit SectionTimer(const std::string& name) : timer(name)
+    {
+      timer.stop();
+    }
+    ~SectionTimer()
+    {
+      timer.stop();
+      timer.flush();
+    }
+    dolfinx::common::Timer<> timer;
+  };
+
+  dolfinx::common::Timer timer(timer_name);
+  SectionTimer section_pull_back(timer_name + " pull back");
+  SectionTimer section_tabulate(timer_name + " tabulate");
+  SectionTimer section_solve(timer_name + " assemble and solve");
+  dolfinx::common::Timer<>& timer_pull_back = section_pull_back.timer;
+  dolfinx::common::Timer<>& timer_tabulate = section_tabulate.timer;
+  dolfinx::common::Timer<>& timer_solve = section_solve.timer;
 
   using mdspan2_t = mdspan_t<U, 2>;
   using cmdspan2_t = mdspan_t<const U, 2>;
@@ -439,7 +462,10 @@ void transfer_to_function_l2_callback(
         mdspan_t<const T, 2>(values.data() + q0 * block_size, cell_np,
                              block_size),
         A, b);
-      if (!solve(A, b))
+
+      // With fewer particles than basis functions Q^T Q is singular,
+      // which a solver may miss: its pivots are zero only to rounding
+      if (cell_np < space_dimension or !solve(A, b))
       {
         throw std::runtime_error(
             "Projection failed in cell " + std::to_string(c) + ", which has "
@@ -457,10 +483,6 @@ void transfer_to_function_l2_callback(
 
     c0 = c1;
   }
-
-  timer_pull_back.flush();
-  timer_tabulate.flush();
-  timer_solve.flush();
 }
 
 /// Transfer the provided particle field data to the finite element
@@ -486,7 +508,8 @@ void transfer_to_function_l2_callback(
 /// @param pax The particles collection
 /// @param field The field data to be transferred
 /// @throws std::runtime_error if a cell's particles do not determine
-/// its DoFs: too few of them, or a degenerate layout
+/// its DoFs: too few of them, or a degenerate layout. Some cells' DoFs
+/// are then already overwritten (see transfer_to_function_l2_callback).
 template <std::floating_point T, std::floating_point U = T>
 void transfer_to_function(
   std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
@@ -494,7 +517,8 @@ void transfer_to_function(
 {
   transfer_to_function_l2_callback<T, U>(
     f, pax, field, [](mdspan_t<double, 2> A, mdspan_t<double, 2> b)
-    { return leopart::math::cholesky_solve(A, b); });
+    { return leopart::math::cholesky_solve(A, b); },
+    "leopart::transfer::transfer_to_function");
 }
 
 /// Transfer the provided particle field data to the finite element
@@ -511,6 +535,10 @@ void transfer_to_function(
 /// @param field The field data to be transferred
 /// @param l Constraint lower bound
 /// @param u Constraint upper bound
+/// @throws std::runtime_error if a cell has fewer particles than basis
+/// functions, or its problem has no solution. Some
+/// cells' DoFs are then already overwritten (see
+/// transfer_to_function_l2_callback).
 template <std::floating_point T, std::floating_point U = T>
 void transfer_to_function_constrained(
     std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
@@ -558,11 +586,15 @@ void transfer_to_function_constrained(
     for (auto& v : g0)
       v *= -1.0;
     std::fill(x.begin(), x.end(), 0.0);
-    quadprogpp::solve_quadprog(QT_Q, g0, CE, ce0, CI, ci0, x);
+    // The cost is infinite if the problem is infeasible
+    const double cost
+        = quadprogpp::solve_quadprog(QT_Q, g0, CE, ce0, CI, ci0, x);
     std::copy(x.begin(), x.end(), g0.begin());
-    return true;
+    return std::isfinite(cost);
   };
 
-  transfer_to_function_l2_callback<T, U>(f, pax, field, solve);
+  transfer_to_function_l2_callback<T, U>(
+    f, pax, field, solve,
+    "leopart::transfer::transfer_to_function_constrained");
 }
 } // namespace leopart::transfer

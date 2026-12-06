@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 
 
 namespace leopart::math
@@ -22,17 +23,25 @@ using leopart::utils::mdspan_t;
 /// is read, and it is overwritten with the factor L of A = L L^T.
 /// @param[in,out] B The right-hand sides, shape (n, m), one per column,
 /// overwritten with the solutions
-/// @return false if a pivot is not positive, so that A is not positive
-/// definite to rounding. A and B are then partly overwritten.
+/// @return false if a pivot is not positive to the rounding of the
+/// factorisation, so that A is not numerically positive definite. A and
+/// B are then partly overwritten. A singular A whose entries are
+/// themselves rounded, such as an assembled Q^T Q, may still pass.
 inline bool cholesky_solve(mdspan_t<double, 2> A, mdspan_t<double, 2> B)
 {
   const std::size_t n = A.extent(0);
+
+  // The pivot of a dependent column is zero only up to the rounding of
+  // the sum below, which is of this size relative to the diagonal
+  // entry, and may come out positive
+  const double rtol = n * std::numeric_limits<double>::epsilon();
   for (std::size_t j = 0; j < n; ++j)
   {
-    double d = A(j, j);
+    const double a = A(j, j);
+    double d = a;
     for (std::size_t k = 0; k < j; ++k)
       d -= A(j, k) * A(j, k);
-    if (!(d > 0))
+    if (!(d > rtol * a))
       return false;
     d = std::sqrt(d);
     A(j, j) = d;

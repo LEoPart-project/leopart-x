@@ -372,3 +372,37 @@ def test_constrained_transfer_rejects_blocked_space():
     with pytest.raises(RuntimeError, match="block size"):
         pyleopart.transfer_to_function_constrained(
             u._cpp_object, p, p.field("v"), 0.0, 1.0)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("k, cell_type", [
+    (1, dolfinx.mesh.CellType.triangle),
+    (2, dolfinx.mesh.CellType.triangle),
+    (1, dolfinx.mesh.CellType.tetrahedron),
+    (1, dolfinx.mesh.CellType.quadrilateral),
+    (2, dolfinx.mesh.CellType.hexahedron)])
+def test_transfer_to_function_rejects_too_few_particles(k, dtype, cell_type):
+    # One particle fewer than basis functions in each cell: the cell's
+    # matrix is singular, but its last pivot is zero only to rounding,
+    # and for some seeds it is positive in every cell
+    mesh = create_mesh(cell_type, dtype, 4)
+    Q = dolfinx.fem.functionspace(mesh, ("DG", k))
+    u = dolfinx.fem.Function(Q, dtype=dtype)
+    for seed in range(20):
+        x, c = pyleopart.mesh_fill(
+            mesh._cpp_object, Q.dofmap.dof_layout.num_dofs - 1, seed=seed)
+        p = pyleopart.Particles(mesh.comm, x, c)
+        p.add_field("v", [1])
+        p.field("v").data()[:] = 1.0
+        with pytest.raises(RuntimeError, match="Projection failed in cell"):
+            pyleopart.transfer_to_function(u._cpp_object, p, p.field("v"))
+
+
+def test_constrained_transfer_rejects_infeasible_bounds():
+    mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
+    Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
+    p = particles_for_projection(Q, (1,))
+    u = dolfinx.fem.Function(Q)
+    with pytest.raises(RuntimeError, match="Projection failed in cell"):
+        pyleopart.transfer_to_function_constrained(
+            u._cpp_object, p, p.field("v"), 1.0, 0.0)
