@@ -7,10 +7,10 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
+from containment import reference_coordinates, reference_distance
 
 import dolfinx
 import leopart.cpp as pyleopart
-from containment import reference_coordinates, reference_distance
 
 cell_types = [dolfinx.mesh.CellType.triangle,
               dolfinx.mesh.CellType.tetrahedron,
@@ -65,7 +65,8 @@ def test_mesh_fill_points_are_in_their_cells(dtype, cell_type):
     num_p = 20
     x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=3)
 
-    assert x.dtype == dtype and c.dtype == np.int32
+    assert x.dtype == dtype
+    assert c.dtype == np.int32
     assert x.shape == (num_p * num_owned_cells(mesh), mesh.geometry.dim)
     assert np.array_equal(c, np.repeat(np.arange(num_owned_cells(mesh)),
                                        num_p))
@@ -88,7 +89,7 @@ def test_mesh_fill_gives_every_cell_its_own_points(cell_type):
 def test_mesh_fill_depends_on_the_seed_only(dtype, cell_type):
     mesh = create_mesh(cell_type, dtype, n=3)
     num_p = 5
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=7)
+    x, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=7)
     x_again, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=7)
     assert np.array_equal(x, x_again)
 
@@ -134,7 +135,7 @@ def test_mesh_fill_does_not_depend_on_the_partition(dtype, cell_type):
     same cells of the same mesh held whole by one process."""
     num_p = 6
     mesh = create_mesh(cell_type, dtype, n=4)
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=4)
+    x, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=4)
 
     mesh_self = create_mesh(cell_type, dtype, n=4, comm=MPI.COMM_SELF)
     x_self, _ = pyleopart.mesh_fill(mesh_self._cpp_object, num_p, seed=4)
@@ -248,7 +249,7 @@ def test_mesh_fill_of_no_cells_of_an_unsupported_cell_type_raises(dtype):
         pyleopart.mesh_fill(mesh._cpp_object, none, none, seed=1)
 
 
-@pytest.mark.parametrize("generate, tdim", [
+@pytest.mark.parametrize(("generate", "tdim"), [
     (pyleopart.random_reference_triangle, 2),
     (pyleopart.random_reference_tetrahedron, 3)])
 def test_random_reference_simplex_is_uniform(generate, tdim):
@@ -260,10 +261,11 @@ def test_random_reference_simplex_is_uniform(generate, tdim):
 
     # Barycentric coordinates of points uniformly distributed in a
     # simplex are each in [0, 1], with mean 1 / (tdim + 1) and variance
-    # tdim / ((tdim + 1)^2 (tdim + 2)), and any pair has covariance
-    # -1 / ((tdim + 1)^2 (tdim + 2))
+    # tdim / ((tdim + 1)^2 (tdim + 2)), and any pair has the covariance
+    # -1 / ((tdim + 1)^2 (tdim + 2)).
     lam = np.column_stack([1.0 - np.sum(X, axis=1), X])
-    assert np.all(lam >= 0.0) and np.all(lam <= 1.0)
+    assert np.all(lam >= 0.0)
+    assert np.all(lam <= 1.0)
     variance = tdim / ((tdim + 1)**2 * (tdim + 2))
     tol = 5.0 * np.sqrt(variance / n)
     assert np.all(np.abs(np.mean(lam, axis=0) - 1.0 / (tdim + 1)) < tol)
