@@ -20,6 +20,13 @@ TABLEAUS = {
     4: pyleopart.tableaus.order4.classic,
 }
 
+LOW_STORAGE_TABLEAUS = {
+    1: pyleopart.tableaus.low_storage.order1.forward_euler,
+    2: pyleopart.tableaus.low_storage.order2.heun,
+    3: pyleopart.tableaus.low_storage.order3.williamson,
+    4: pyleopart.tableaus.low_storage.order4.carpenter_kennedy,
+}
+
 
 class RungeKutta(common.Benchmark):
     name = "rk"
@@ -27,11 +34,17 @@ class RungeKutta(common.Benchmark):
     def add_arguments(self, parser):
         parser.add_argument("--rk-order", type=int, choices=TABLEAUS,
                             default=4)
+        parser.add_argument(
+            "--low-storage", action="store_true",
+            help="Use the low-storage method of the order, which keeps "
+                 "one field whatever its number of stages; that of "
+                 "order 4 has five stages")
 
     def setup(self, mesh, args, state):
         state["trees"] = pyleopart.create_relocation_trees(mesh._cpp_object)
         state["u"] = common.velocity_function(mesh, args.degree)
-        state["tableau"] = TABLEAUS[args.rk_order]()
+        tableaus = LOW_STORAGE_TABLEAUS if args.low_storage else TABLEAUS
+        state["tableau"] = tableaus[args.rk_order]()
         # The flow speed is at most 1
         state["dt"] = 0.5 / state["n"]
         state["t"] = 0.0
@@ -50,7 +63,8 @@ class RungeKutta(common.Benchmark):
 
     def config(self, args, state):
         return {"ppc": common.default_np_per_cell(args, DEFAULT_PPC),
-                "rk_order": args.rk_order, "space": "CG",
+                "rk_order": args.rk_order,
+                "low_storage": args.low_storage, "space": "CG",
                 "value_shape": "gdim"}
 
 

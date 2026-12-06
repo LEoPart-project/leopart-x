@@ -166,7 +166,6 @@ std::string value_type_names(std::string_view prefix = "")
 template <std::floating_point T>
 void declare_particles(nb::module_& m)
 {
-  using Tableau = leopart::advect::Tableau<double>;
   const std::string type_name(leopart::value_type_name<T>());
   const std::string pyname = "Particles_" + type_name;
 
@@ -617,65 +616,70 @@ void declare_particles(nb::module_& m)
         nb::arg("f"), nb::arg("particles"), nb::arg("field"),
         nb::arg("lb"), nb::arg("ub"));
 
-  // Advection functions
-  m.def("rk",
-        [](Particles<T>& ptcls,
-           const Tableau& tableau,
-           std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
-             velocity_callback,
-           nb::callable relocate_callback,
-           const double t, const double dt)
-        {
-          // Pass the particles to Python by reference rather than by copy
-          auto relocate = [&relocate_callback](Particles<T>& p)
+  // Advection functions, for each kind of tableau
+  const auto declare_rk = [&m]<typename Tableau>()
+  {
+    m.def("rk",
+          [](Particles<T>& ptcls,
+             const Tableau& tableau,
+             std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
+               velocity_callback,
+             nb::callable relocate_callback,
+             const double t, const double dt)
           {
-            relocate_callback(nb::cast(&p, nb::rv_policy::reference));
-          };
-          leopart::advect::rk<T, double>(
-            ptcls, tableau, velocity_callback, relocate, t, dt);
-        },
-        nb::arg("particles"), nb::arg("tableau"),
-        nb::arg("velocity_callback"), nb::arg("relocation_callback"),
-        nb::arg("t"), nb::arg("dt"));
-  m.def("rk",
-        [](const dolfinx::mesh::Mesh<T>& mesh,
-           const dolfinx::geometry::BoundingBoxTree<T>& tree,
-           const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-           Particles<T>& ptcls,
-           const Tableau& tableau,
-           std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
-             velocity_callback,
-           const double t, const double dt,
-           const PeriodicFacetPairing<T>* periodic,
-           std::optional<array_view<std::int32_t>> stop_facets)
-        {
-          if (periodic)
+            // Pass the particles to Python by reference rather than by copy
+            auto relocate = [&relocate_callback](Particles<T>& p)
+            {
+              relocate_callback(nb::cast(&p, nb::rv_policy::reference));
+            };
+            leopart::advect::rk<T, double>(
+              ptcls, tableau, velocity_callback, relocate, t, dt);
+          },
+          nb::arg("particles"), nb::arg("tableau"),
+          nb::arg("velocity_callback"), nb::arg("relocation_callback"),
+          nb::arg("t"), nb::arg("dt"));
+    m.def("rk",
+          [](const dolfinx::mesh::Mesh<T>& mesh,
+             const dolfinx::geometry::BoundingBoxTree<T>& tree,
+             const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+             Particles<T>& ptcls,
+             const Tableau& tableau,
+             std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
+               velocity_callback,
+             const double t, const double dt,
+             const PeriodicFacetPairing<T>* periodic,
+             std::optional<array_view<std::int32_t>> stop_facets)
           {
-            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
-                                           tableau, velocity_callback, t, dt,
-                                           *periodic, as_span(stop_facets));
-          }
-          else
-          {
-            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
-                                           tableau, velocity_callback, t, dt,
-                                           as_span(stop_facets));
-          }
-        },
-        nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
-        nb::arg("particles"), nb::arg("tableau"),
-        nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
-        nb::kw_only(), nb::arg("periodic").none() = nb::none(),
-        nb::arg("stop_facets").noconvert().none() = nb::none(),
-        "Advance the particles one step, relocating them in mesh with "
-        "relocate(mesh, tree, global_tree), with periodic=periodic if "
-        "given, which also translates the step's stored start position, "
-        "and with stop_facets=stop_facets if given, which stops "
-        "particles leaving the mesh through those facets, at a stage or "
-        "at the end of the step, instead of deleting them. "
-        "On a mesh with gdim above tdim, which relocate does not "
-        "support, use rk with a relocation_callback calling "
-        "relocate_bbox.");
+            if (periodic)
+            {
+              leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
+                                             tableau, velocity_callback, t, dt,
+                                             *periodic, as_span(stop_facets));
+            }
+            else
+            {
+              leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
+                                             tableau, velocity_callback, t, dt,
+                                             as_span(stop_facets));
+            }
+          },
+          nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
+          nb::arg("particles"), nb::arg("tableau"),
+          nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
+          nb::kw_only(), nb::arg("periodic").none() = nb::none(),
+          nb::arg("stop_facets").noconvert().none() = nb::none(),
+          "Advance the particles one step, relocating them in mesh with "
+          "relocate(mesh, tree, global_tree), with periodic=periodic if "
+          "given, which also translates the step's stored start position "
+          "if the tableau has one, and with stop_facets=stop_facets if given, which stops "
+          "particles leaving the mesh through those facets, at a stage or "
+          "at the end of the step, instead of deleting them. "
+          "On a mesh with gdim above tdim, which relocate does not "
+          "support, use rk with a relocation_callback calling "
+          "relocate_bbox.");
+  };
+  declare_rk.template operator()<leopart::advect::Tableau<double>>();
+  declare_rk.template operator()<leopart::advect::LowStorageTableau<double>>();
 
   const std::string pairing_name = "PeriodicFacetPairing_" + type_name;
   nb::class_<PeriodicFacetPairing<T>>(
@@ -902,6 +906,48 @@ NB_MODULE(cpp, m)
       .def("check_and_create_fields",
            &Tableau::check_and_create_fields<double>, nb::arg("particles"));
 
+  // Low-storage Runge-Kutta tableau
+  using LowStorageTableau = leopart::advect::LowStorageTableau<double>;
+  nb::class_<LowStorageTableau>(m, "LowStorageTableau")
+      .def(nb::init<std::size_t, std::vector<double>, std::vector<double>,
+                    std::vector<double>>(),
+           nb::arg("order"), nb::arg("A"), nb::arg("B"), nb::arg("c"),
+           "A Runge-Kutta method of the given order of accuracy in "
+           "low-storage (2N) form: each stage s sets dx = A[s] dx + dt u "
+           "and x = x + B[s] dx, with u the velocity at time t + c[s] dt, "
+           "so the particles carry the one field dx whatever the number "
+           "of stages. A[0] is taken as zero.")
+      .def_prop_ro("A",
+          [](const LowStorageTableau& self)
+          {
+            return nb::ndarray<const double, nb::numpy>(
+              self.A.data(), {self.A.size()});
+          },
+          nb::rv_policy::reference_internal)
+      .def_prop_ro("B",
+          [](const LowStorageTableau& self)
+          {
+            return nb::ndarray<const double, nb::numpy>(
+              self.B.data(), {self.B.size()});
+          },
+          nb::rv_policy::reference_internal)
+      .def_prop_ro("c",
+          [](const LowStorageTableau& self)
+          {
+            return nb::ndarray<const double, nb::numpy>(
+              self.c.data(), {self.c.size()});
+          },
+          nb::rv_policy::reference_internal)
+      .def_ro("order", &LowStorageTableau::order)
+      .def_prop_ro("num_stages", &LowStorageTableau::num_stages)
+      .def("field_name_dx", &LowStorageTableau::field_name_dx)
+      .def("check_and_create_fields",
+           &LowStorageTableau::check_and_create_fields<float>,
+           nb::arg("particles"))
+      .def("check_and_create_fields",
+           &LowStorageTableau::check_and_create_fields<double>,
+           nb::arg("particles"));
+
   // Predefined tableaus
   namespace tableaus = leopart::advect::tableaus;
   nb::module_ tableaus_module = m.def_submodule("tableaus");
@@ -924,6 +970,18 @@ NB_MODULE(cpp, m)
       .def("classic", &tableaus::order4::classic<double>)
       .def("kutta1901", &tableaus::order4::kutta1901<double>)
       .def("ralston", &tableaus::order4::ralston<double>);
+  nb::module_ low_storage_module
+    = tableaus_module.def_submodule("low_storage");
+  low_storage_module.def_submodule("order1")
+      .def("forward_euler",
+           &tableaus::low_storage::order1::forward_euler<double>);
+  low_storage_module.def_submodule("order2")
+      .def("heun", &tableaus::low_storage::order2::heun<double>);
+  low_storage_module.def_submodule("order3")
+      .def("williamson", &tableaus::low_storage::order3::williamson<double>);
+  low_storage_module.def_submodule("order4")
+      .def("carpenter_kennedy",
+           &tableaus::low_storage::order4::carpenter_kennedy<double>);
 
   // Utility functions
   m.def("create_bbox_pointcloud",

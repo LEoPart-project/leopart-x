@@ -119,6 +119,70 @@ public:
   const std::vector<T> c;
 };
 
+/// Coefficients of an explicit Runge-Kutta method in the low-storage
+/// (2N) form of Williamson (1980), which whatever its number of stages
+/// keeps one register besides the positions: with dx the register, each
+/// stage s is
+///
+///   dx = A_s dx + h u(t_n + c_s h, x)
+///   x = x + B_s dx
+///
+/// so the particles carry one field, where a Tableau's method carries
+/// the start position and the velocity of every stage, and every
+/// relocation sorts and communicates that one. The step has as many
+/// interpolations and relocations as stages.
+///
+/// @tparam T The scalar type of the coefficients
+template <std::floating_point T>
+class LowStorageTableau
+{
+public:
+  /// @param order The method's order of accuracy
+  /// @param A Scale of the register at each stage. The first, zero in
+  /// every such method, is taken as zero: a step does not read the
+  /// register left by the step before.
+  /// @param B Weight of the register in the position at each stage
+  /// @param c Time of each stage, as a fraction of the step
+  /// @throws std::runtime_error if the three differ in size
+  LowStorageTableau(const std::size_t order, const std::vector<T> A,
+                    const std::vector<T> B, const std::vector<T> c)
+      : order(order), A(A), B(B), c(c)
+  {
+    if (A.size() != B.size() or A.size() != c.size())
+    {
+      throw std::runtime_error(
+        "A, B and c differ in size: " + std::to_string(A.size()) + ", "
+        + std::to_string(B.size()) + " and " + std::to_string(c.size()));
+    }
+  }
+
+  // Copy constructor
+  LowStorageTableau(const LowStorageTableau&) = delete;
+
+  /// Move constructor
+  LowStorageTableau(LowStorageTableau&&) = default;
+
+  /// The number of stages
+  std::size_t num_stages() const { return A.size(); }
+
+  /// Name of the field holding the register
+  constexpr std::string field_name_dx() const { return "dx"; }
+
+  /// Add the register to the particles' fields, unless they have it,
+  /// with the value type and size of their positions
+  template <std::floating_point U>
+  void check_and_create_fields(Particles<U>& particles) const
+  {
+    if (!particles.field_exists(field_name_dx()))
+      particles.add_field(field_name_dx(), {particles.x().value_size()});
+  }
+
+  const std::size_t order;
+  const std::vector<T> A;
+  const std::vector<T> B;
+  const std::vector<T> c;
+};
+
 namespace tableaus
 {
 
@@ -249,6 +313,72 @@ Tableau<T> ralston()
 }
 } // end namespace order4
 
+/// Methods in low-storage form, which keep one field whatever their
+/// number of stages (see LowStorageTableau)
+namespace low_storage
+{
+namespace order1
+{
+template <std::floating_point T>
+LowStorageTableau<T> forward_euler()
+{
+  return LowStorageTableau<T>(1, {0.0}, {1.0}, {0.0});
+}
+} // end namespace order1
+
+namespace order2
+{
+/// Heun's method, of two stages
+template <std::floating_point T>
+LowStorageTableau<T> heun()
+{
+  return LowStorageTableau<T>(2, {0.0, -1.0}, {1.0, 0.5}, {0.0, 1.0});
+}
+} // end namespace order2
+
+namespace order3
+{
+/// The third order method of three stages of Williamson, Low-storage
+/// Runge-Kutta schemes, J. Comput. Phys. 35 (1980)
+template <std::floating_point T>
+LowStorageTableau<T> williamson()
+{
+  return LowStorageTableau<T>(3,
+    {0.0, -5.0 / 9.0, -153.0 / 128.0},
+    {1.0 / 3.0, 15.0 / 16.0, 8.0 / 15.0},
+    {0.0, 1.0 / 3.0, 3.0 / 4.0});
+}
+} // end namespace order3
+
+namespace order4
+{
+/// The fourth order method of five stages of Carpenter and Kennedy,
+/// Fourth-order 2N-storage Runge-Kutta schemes, NASA TM 109112 (1994).
+/// It takes one more interpolation and relocation in a step than a
+/// fourth order Tableau of four stages.
+template <std::floating_point T>
+LowStorageTableau<T> carpenter_kennedy()
+{
+  return LowStorageTableau<T>(4,
+    {0.0,
+     -567301805773.0 / 1357537059087.0,
+     -2404267990393.0 / 2016746695238.0,
+     -3550918686646.0 / 2091501179385.0,
+     -1275806237668.0 / 842570457699.0},
+    {1432997174477.0 / 9575080441755.0,
+     5161836677717.0 / 13612068292357.0,
+     1720146321549.0 / 2090206949498.0,
+     3134564353537.0 / 4481467310338.0,
+     2277821191437.0 / 14882151754819.0},
+    {0.0,
+     1432997174477.0 / 9575080441755.0,
+     2526269341429.0 / 6820363962896.0,
+     2006345519317.0 / 3224310063776.0,
+     2802321613138.0 / 2924317926251.0});
+}
+} // end namespace order4
+} // end namespace low_storage
+
 } // end namespace tableaus
 
 
@@ -292,27 +422,42 @@ void rk(
   std::copy(ptcls.x().data().begin(), ptcls.x().data().end(),
             ptcls.field(xn_field).data().begin());
 
+  // Set x = x_n + sum_i w_i k_i over the stages whose weight is not
+  // zero, a particle at a time, so that no array is allocated
+  std::vector<std::span<const T>> k_data;
+  std::vector<T> weights;
+  const auto set_positions = [&](std::span<const S> w, std::size_t num_k)
+  {
+    k_data.clear();
+    weights.clear();
+    for (std::size_t i = 0; i < num_k; ++i)
+    {
+      if (w[i] != 0)
+      {
+        k_data.push_back(ptcls.field(k_fields[i]).data());
+        weights.push_back(static_cast<T>(w[i]));
+      }
+    }
+    std::span<const T> xn = ptcls.field(xn_field).data();
+    std::span<T> xp = ptcls.x().data();
+    for (std::size_t j = 0; j < xp.size(); ++j)
+    {
+      T sum = 0;
+      for (std::size_t i = 0; i < k_data.size(); ++i)
+        sum += weights[i] * k_data[i][j];
+      xp[j] = xn[j] + sum;
+    }
+  };
+
+  std::vector<S> w(num_steps);
   for (std::size_t s = 0; s < num_steps; ++s)
   {
     // Compute k_s = u(t_n + c_s h, x_n + sum_{i=1}^{s-1} a_{si} k_i h)
     if (s != 0)
     {
-      // a_{si} * k_i * h
-      std::span<const T> xn = ptcls.field(xn_field).data();
-      std::vector<T> suffix(xn.size(), 0.0);
       for (std::size_t i = 0; i < s; ++i)
-      {
-        std::span<const T> ks_data = ptcls.field(k_fields[i]).data();
-        const T a_si_dt = static_cast<T>(a(s, i) * dt);
-        for (std::size_t j = 0; j < ks_data.size(); ++j)
-          suffix[j] += a_si_dt * ks_data[j];
-      }
-      
-      // x_n + a_{si} * k_i * h
-      std::span<T> xp = ptcls.x().data();
-      for (std::size_t j = 0; j < xp.size(); ++j)
-        xp[j] = xn[j] + suffix[j];
-      
+        w[i] = a(s, i) * dt;
+      set_positions(w, s);
       relocation_callback(ptcls);
     }
 
@@ -321,22 +466,10 @@ void rk(
     leopart::transfer::transfer_to_particles<T, T>(ptcls, substep_field, uh_t);
   }
 
-  // Compute \sum^s_{i=1} b_i k_i
-  std::span<const T> xn = ptcls.field(xn_field).data();
-  std::vector<T> suffix(xn.size(), 0.0);
-  for (std::size_t s = 0; s < num_steps; ++s)
-  {
-    std::span<const T> ks_data = ptcls.field(k_fields[s]).data();
-    const T b_s = static_cast<T>(b[s]);
-    for (std::size_t i = 0; i < suffix.size(); ++i)
-      suffix[i] += b_s * ks_data[i];
-  }
-
   // Compute \vec{x} = \vec{x}_0 + \Delta t \sum^s_{i=1} b_i k_i
-  std::span<T> xp = ptcls.x().data();
-  const T dt_T = static_cast<T>(dt);
-  for (std::size_t i = 0; i < suffix.size(); ++i)
-    xp[i] = xn[i] + dt_T * suffix[i];
+  for (std::size_t i = 0; i < num_steps; ++i)
+    w[i] = b[i] * dt;
+  set_positions(w, num_steps);
   relocation_callback(ptcls);
 };
 
@@ -406,6 +539,117 @@ void rk(
     std::vector<std::int32_t> pidxs(p.num_particles());
     std::iota(pidxs.begin(), pidxs.end(), 0);
     p.relocate(mesh, tree, global_tree, periodic, xn, pidxs, stop_facets);
+  };
+  rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
+};
+
+/// Explicit Runge-Kutta step of the particles' positions by a method
+/// in low-storage form (see LowStorageTableau). Each stage interpolates
+/// the velocity into the register, moves the particles and relocates
+/// them, and nothing is allocated for the particles.
+///
+/// @tparam T Value type of the positions, of the velocity and of the
+/// mesh geometry
+/// @tparam S Value type of the tableau's coefficients and of time
+/// @param ptcls The particles, whose fields include that of
+/// LowStorageTableau::check_and_create_fields()
+/// @param tableau The Runge-Kutta method
+/// @param velocity_callback The velocity at a given time
+/// @param relocation_callback Relocates the particles after their
+/// positions change
+/// @param t Time at the start of the step
+/// @param dt Time step
+template <std::floating_point T, std::floating_point S>
+void rk(
+  leopart::Particles<T>& ptcls,
+  const LowStorageTableau<S>& tableau,
+  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
+  std::function<void(leopart::Particles<T>&)> relocation_callback,
+  const S t, const S dt)
+{
+  dolfinx::common::Timer timer("leopart::advect::rk");
+
+  // The register's handle stays valid through relocation
+  const std::int32_t dx_field = ptcls.field_handle(tableau.field_name_dx());
+  for (std::size_t s = 0; s < tableau.num_stages(); ++s)
+  {
+    // dx = A_s dx + h u(t_n + c_s h, x)
+    std::shared_ptr<dolfinx::fem::Function<T>> uh_t
+      = velocity_callback(t + tableau.c[s] * dt);
+    leopart::transfer::accumulate_to_particles<T, T>(
+      ptcls, ptcls.field(dx_field),
+      s == 0 ? T(0) : static_cast<T>(tableau.A[s]), static_cast<T>(dt), uh_t);
+
+    // x = x + B_s dx
+    std::span<const T> dx = ptcls.field(dx_field).data();
+    std::span<T> xp = ptcls.x().data();
+    const T B_s = static_cast<T>(tableau.B[s]);
+    for (std::size_t j = 0; j < xp.size(); ++j)
+      xp[j] += B_s * dx[j];
+    relocation_callback(ptcls);
+  }
+};
+
+/// As the rk() of a LowStorageTableau, relocating the particles in
+/// \p mesh with Particles::relocate(), which searches \p tree and
+/// \p global_tree for particles whose walk fails
+///
+/// With \p stop_facets, a particle leaving the mesh through one of
+/// them stops in the facet's cell (see Particles::relocate()), and the
+/// stages after it move it on from where it stopped.
+///
+/// @pre walk::CellWalker<T>::supported(mesh), as for
+/// Particles::relocate(). On a mesh with gdim above tdim, use the rk()
+/// taking a relocation callback, with Particles::relocate_bbox().
+/// @param stop_facets As for Particles::relocate()
+template <std::floating_point T, std::floating_point S>
+void rk(
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+  leopart::Particles<T>& ptcls,
+  const LowStorageTableau<S>& tableau,
+  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
+  const S t, const S dt,
+  std::span<const std::int32_t> stop_facets = {})
+{
+  std::function<void(leopart::Particles<T>&)> relocation_callback
+    = [&mesh, &tree, &global_tree, stop_facets](leopart::Particles<T>& p)
+  {
+    std::vector<std::int32_t> pidxs(p.num_particles());
+    std::iota(pidxs.begin(), pidxs.end(), 0);
+    p.relocate(mesh, tree, global_tree, pidxs, stop_facets);
+  };
+  rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
+};
+
+/// As the rk() of a LowStorageTableau, relocating the particles in
+/// \p mesh with Particles::relocate() with the periodic facets of
+/// \p periodic. The register is a displacement, so no field is
+/// translated with the positions.
+///
+/// @pre walk::CellWalker<T>::supported(mesh), as for
+/// Particles::relocate()
+/// @param stop_facets As for the rk() without periodic facets
+template <std::floating_point T, std::floating_point S>
+void rk(
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+  leopart::Particles<T>& ptcls,
+  const LowStorageTableau<S>& tableau,
+  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
+  const S t, const S dt,
+  const leopart::walk::PeriodicFacetPairing<T>& periodic,
+  std::span<const std::int32_t> stop_facets = {})
+{
+  std::function<void(leopart::Particles<T>&)> relocation_callback
+    = [&mesh, &tree, &global_tree, &periodic,
+       stop_facets](leopart::Particles<T>& p)
+  {
+    std::vector<std::int32_t> pidxs(p.num_particles());
+    std::iota(pidxs.begin(), pidxs.end(), 0);
+    p.relocate(mesh, tree, global_tree, periodic, {}, pidxs, stop_facets);
   };
   rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
 };

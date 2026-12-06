@@ -304,7 +304,8 @@ def test_stop_facets_with_periodic_facets(with_pidxs, cell_type, dtype):
 
 
 TABLEAUS = [pyleopart.tableaus.order1.forward_euler(),
-            pyleopart.tableaus.order4.classic()]
+            pyleopart.tableaus.order4.classic(),
+            pyleopart.tableaus.low_storage.order4.carpenter_kennedy()]
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
