@@ -16,11 +16,13 @@
 #include <random>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <vector>
 
 #include <dolfinx.h>
 
+#include "Particles.h"
 #include "utils.h"
 
 
@@ -96,8 +98,9 @@ void random_reference_triangle(SplitMix64& rng, std::span<T> X)
     T x = rng.uniform<T>();
     T y = rng.uniform<T>();
 
-    // Fold the unit square into the triangle
-    if (x + y > 1)
+    // Fold the unit square into the triangle. 1 - y is exact, where
+    // x + y may round down to 1
+    if (x > 1 - y)
     {
       x = 1 - x;
       y = 1 - y;
@@ -187,14 +190,19 @@ void random_reference(
 /// Create points at random positions in cells of the mesh, uniformly
 /// distributed in each cell's reference coordinates.
 ///
-/// A cell's points depend only on the seed and on the cell's index in
-/// the mesh as it was created (`Topology::original_cell_index`): they
-/// are a sequence of the cell's own, of which the cell is given the
-/// first `np_per_cell[i]`. So a seed gives each cell the same points
-/// however the mesh is partitioned, whichever other cells are filled
-/// and in whatever order, up to rounding in the tabulated geometry
-/// basis, and a cell given more points keeps those it had. It follows
-/// that filling a cell twice with one seed gives the same points twice.
+/// A cell's points depend only on the seed and on the cell's key, the
+/// index of the cell that \p key selects: they are a sequence of the
+/// cell's own, of which the cell is given the first `np_per_cell[i]`.
+/// So a seed gives each cell the same points whichever other cells are
+/// filled and in whatever order, up to rounding in the tabulated
+/// geometry basis, and a cell given more points keeps those it had. It
+/// follows that filling a cell twice with one seed gives the same
+/// points twice.
+///
+/// With CellKey::original_index a seed also gives each cell the same
+/// points however the mesh is partitioned, unless the mesh was created
+/// by refinement, whose new cells are numbered process by process.
+/// With CellKey::global_index it gives them for one partition only.
 ///
 /// @note Particles are generated in the cells given, which need not be
 /// owned
@@ -205,18 +213,22 @@ void random_reference(
 /// @param[in] cells The cells in which to generate particles
 /// @param[in] seed The seed. Without one, each call on each process
 /// draws its own from `std::random_device`.
+/// @param[in] key The index of a cell that selects its sequence
 ///
 /// @return tuple with point coordinates, shape (number of points,
 /// gdim), row major, and cell indices, in the order of `cells`
 /// @throws std::runtime_error if the mesh has more than one cell type,
-/// or one that random_reference does not take
+/// or one that random_reference does not take, whether or not any cell
+/// is given; or if \p key is CellKey::original_index and the topology
+/// does not hold its cells' original indices
 template<std::floating_point T>
 std::tuple<std::vector<T>, std::vector<std::int32_t>>
 mesh_fill(
   const dolfinx::mesh::Mesh<T>& mesh,
   std::span<const std::int32_t> np_per_cell,
   std::span<const std::int32_t> cells,
-  const std::optional<std::size_t>& seed = std::nullopt)
+  const std::optional<std::size_t>& seed = std::nullopt,
+  CellKey key = CellKey::original_index)
 {
   if (np_per_cell.size() != cells.size())
     throw std::runtime_error(
@@ -238,19 +250,49 @@ mesh_fill(
   const dolfinx::mesh::CellType celltype
     = mesh.topology()->cell_types().front();
 
+  // Throws for a cell type that is not supported, on every process
+  // alike: with no points, nothing is generated
+  SplitMix64 rng;
+  random_reference(celltype, rng, std::span<T>());
+
   // Prepare cell geometry
   auto x_dofmap = mesh.geometry().dofmaps().front();
   const std::size_t num_dofs_g = cmap.dim();
   std::span<const T> x_g = mesh.geometry().x();
 
-  // The index of each cell, ghosts too, in the mesh as it was created,
-  // which does not depend on the partition
-  std::span<const std::int64_t> original_cell
-    = mesh.topology()->original_cell_index.front();
+  // The key of each cell given
+  std::vector<std::int64_t> cell_key(cells.size());
+  switch (key)
+  {
+  case CellKey::original_index:
+  {
+    const std::vector<std::vector<std::int64_t>>& original
+      = mesh.topology()->original_cell_index;
+    if (original.empty() or original.front().empty())
+      throw std::runtime_error(
+        "The mesh topology does not hold its cells' original indices: "
+        "fill it with CellKey::global_index");
+    std::ranges::transform(
+      cells, cell_key.begin(),
+      [original_cell = std::span<const std::int64_t>(original.front())](
+        std::int32_t c) { return original_cell[c]; });
+    break;
+  }
+  case CellKey::global_index:
+    mesh.topology()->index_map(tdim)->local_to_global(cells, cell_key);
+    break;
+  }
 
-  SplitMix64 rng;
-  const std::uint64_t seed_value
-    = seed.has_value() ? *seed : std::random_device{}();
+  // Without a seed, 64 random bits: a seed drawn again would give a
+  // cell the points it was given before
+  std::uint64_t seed_value;
+  if (seed.has_value())
+    seed_value = *seed;
+  else
+  {
+    std::random_device device;
+    seed_value = (std::uint64_t(device()) << 32) | std::uint64_t(device());
+  }
 
   // Data to be returned
   const std::size_t num_points = std::accumulate(
@@ -286,7 +328,7 @@ mesh_fill(
     for (std::size_t i = i0, q = 0; i < i1; ++i)
     {
       const std::size_t np = np_per_cell[i];
-      rng.seed(seed_value, original_cell[cells[i]]);
+      rng.seed(seed_value, cell_key[i]);
       random_reference(
         celltype, rng, std::span<T>(X_b.data() + q * tdim, np * tdim));
       q += np;
@@ -336,7 +378,8 @@ std::tuple<std::vector<T>, std::vector<std::int32_t>>
 mesh_fill(
   const dolfinx::mesh::Mesh<T>& mesh,
   const std::size_t np_per_cell,
-  const std::optional<std::size_t>& seed = std::nullopt)
+  const std::optional<std::size_t>& seed = std::nullopt,
+  CellKey key = CellKey::original_index)
 {
   const int tdim = mesh.topology()->dim();
   auto map = mesh.topology()->index_map(tdim);
@@ -346,7 +389,7 @@ mesh_fill(
   std::iota(cells.begin(), cells.end(), 0);
   const std::vector<std::int32_t> np_per_cell_vec(
     num_cells, static_cast<std::int32_t>(np_per_cell));
-  return mesh_fill(mesh, np_per_cell_vec, cells, seed);
+  return mesh_fill(mesh, np_per_cell_vec, cells, seed, key);
 }
 
 /// Create a set of points located at the DoF coordinates of a

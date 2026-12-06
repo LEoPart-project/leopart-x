@@ -49,6 +49,24 @@ namespace walk
   struct ProcessCells;
 }
 
+namespace generation
+{
+  /// The index of a cell that selects the cell's sequence of random
+  /// points (see generation::mesh_fill)
+  enum class CellKey
+  {
+    /// The cell's index in the mesh as it was created
+    /// (`Topology::original_cell_index`), which does not depend on the
+    /// partition unless the mesh was created by refinement, whose new
+    /// cells are numbered process by process. A topology not created
+    /// from cells, such as a submesh's, does not hold it.
+    original_index,
+    /// The cell's global index in the cell index map, which every
+    /// topology has and which depends on the partition
+    global_index
+  };
+}
+
 /// In place of a particle's cell, marks the particle as having none: it
 /// is deleted by the next Particles::sort_by_cell()
 inline constexpr std::int32_t INVALID_CELL = -1;
@@ -583,8 +601,12 @@ public:
   ///       IDs.
   ///
   /// @param[in] np_per_cell Minimum number of particles per cell
+  /// @param[in] key The index of a cell that selects its sequence of
+  /// points, as generation::mesh_fill takes it
+  /// @throws std::runtime_error as generation::mesh_fill does
   void generate_minimum_particles_per_cell(
-    const dolfinx::mesh::Mesh<T>& mesh, const std::size_t np_per_cell);
+    const dolfinx::mesh::Mesh<T>& mesh, const std::size_t np_per_cell,
+    generation::CellKey key = generation::CellKey::original_index);
 
 private:
   /// The alternative Field<U> of \p f

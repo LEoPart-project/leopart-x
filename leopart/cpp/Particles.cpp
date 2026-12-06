@@ -1265,7 +1265,8 @@ void Particles<T>::relocate_refined(const dolfinx::mesh::Mesh<T>& mesh,
 template <std::floating_point T>
 void Particles<T>::generate_minimum_particles_per_cell(
   const dolfinx::mesh::Mesh<T>& mesh,
-  const std::size_t np_per_cell)
+  const std::size_t np_per_cell,
+  const generation::CellKey key)
 {
   const std::int32_t num_cells = mesh.topology()->index_map(
     mesh.topology()->dim())->size_local();
@@ -1285,7 +1286,7 @@ void Particles<T>::generate_minimum_particles_per_cell(
   }
 
   const auto [xp_new, p2cell_new] = leopart::generation::mesh_fill(
-    mesh, np_per_cell_vec, cells_to_populate);
+    mesh, np_per_cell_vec, cells_to_populate, std::nullopt, key);
 
   // Generated points have gdim components, whereas the particles may
   // store a different number (e.g. 2D positions padded to 3 components),
