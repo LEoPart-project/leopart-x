@@ -62,6 +62,7 @@ SIZES = {
 
 # Timer sections recorded by the C++ code (dolfinx::common::Timer)
 _BBOX = "leopart::Particles::relocate_bbox"
+_INTERPOLATE = "leopart::transfer::transfer_to_particles"
 _PROJECT = "leopart::transfer::transfer_to_function"
 LEOPART_TIMERS = [
     "leopart::advect::rk",
@@ -78,6 +79,10 @@ LEOPART_TIMERS = [
     "leopart::Particles::relocate_bbox_on_proc",
     "leopart::Particles::relocate_bbox_on_proc collisions",
     "leopart::Particles::sort_by_cell",
+    _INTERPOLATE,
+    f"{_INTERPOLATE} pull back",
+    f"{_INTERPOLATE} tabulate",
+    f"{_INTERPOLATE} evaluate",
     _PROJECT,
     f"{_PROJECT} pull back",
     f"{_PROJECT} tabulate",

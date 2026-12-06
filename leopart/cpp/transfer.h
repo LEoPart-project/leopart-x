@@ -15,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <dolfinx.h>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -23,7 +24,213 @@
 
 namespace leopart::transfer
 {
+namespace md = dolfinx::md;
 using leopart::utils::mdspan_t;
+
+/// A timer of a section of a function that is entered many times: it
+/// runs only between resume() and stop(). A stopped timer registers
+/// nothing when destroyed, so it is flushed, also on a throw.
+class SectionTimer
+{
+public:
+  explicit SectionTimer(const std::string& name) : _timer(name)
+  {
+    _timer.stop();
+  }
+  ~SectionTimer()
+  {
+    _timer.stop();
+    _timer.flush();
+  }
+  void resume() { _timer.resume(); }
+  void stop() { _timer.stop(); }
+
+private:
+  dolfinx::common::Timer<> _timer;
+};
+
+/// A batch of the transfers is as many consecutive cells as hold at
+/// most this many particles, and at least one cell. Tabulating cell by
+/// cell costs a call's overhead for a few points, and much larger
+/// batches fall out of the cache: 512 was the fastest of 1 cell, 64,
+/// 512, 4096 and 32768 particles projecting onto DG1 and DG2 on
+/// triangles and tetrahedra.
+constexpr std::int32_t batch_size = 512;
+
+/// Pulls particles back to the reference coordinates of their cell, one
+/// cell's particles at a time, as both transfers need before they
+/// tabulate a basis: set_cell(), then pull_back().
+///
+/// The pull-back is relative to the cell's first node (see
+/// utils::cell_nodes_relative_to_first), and on an affine cell the
+/// Jacobian is computed once for the cell.
+///
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
+template <std::floating_point U>
+class CellPullBack
+{
+public:
+  /// @param mesh The mesh, which must outlive this object
+  /// @param x The particles' positions, which must outlive this object
+  /// @param tol Tolerance of the Newton solver used on non-affine cells
+  /// (see utils::newton_tol())
+  /// @param maxit Maximum Newton iterations on non-affine cells
+  /// @throws std::runtime_error if the positions have fewer components
+  /// than the mesh's geometric dimension
+  CellPullBack(const dolfinx::mesh::Mesh<U>& mesh, const Field<U>& x,
+               double tol = leopart::utils::newton_tol<U>(), int maxit = 15)
+      : _cmap(mesh.geometry().cmaps().front()),
+        _x_dofmap(mesh.geometry().dofmaps().front()),
+        _x_g(mesh.geometry().x()), _x(x.data()), _xdim(x.value_size()),
+        _gdim(mesh.geometry().dim()), _tdim(mesh.topology()->dim()),
+        _num_nodes(_cmap.dim()), _affine(_cmap.is_affine()), _tol(tol),
+        _maxit(maxit), _dphi_b(_tdim * _num_nodes),
+        _coords_b(_num_nodes * _gdim), _det_scratch(2 * _gdim * _tdim)
+  {
+    if (_xdim < _gdim)
+    {
+      throw std::runtime_error(
+          "Number of point components must be at least the geometric "
+          "dimension");
+    }
+    const std::array<std::size_t, 4> shape = _cmap.tabulate_shape(1, 1);
+    _phi_b.resize(shape[0] * shape[1] * shape[2] * shape[3]);
+    if (_affine)
+      tabulate_derivatives(std::vector<U>(_tdim, 0));
+  }
+
+  /// Whether the cells are affine, so that the Jacobian is constant on
+  /// each
+  bool affine() const { return _affine; }
+
+  /// Set the cell that pull_back() and compute_jacobian_at() refer to
+  void set_cell(std::int32_t cell)
+  {
+    _origin = leopart::utils::cell_nodes_relative_to_first<U>(
+        _x_g, _x_dofmap, cell, _gdim, _coords_b);
+    if (_affine)
+      compute_jacobian();
+  }
+
+  /// Pull the particles [\p q0, \p q0 + \p n), which the cell holds,
+  /// back to its reference coordinates
+  ///
+  /// @param[in] q0 The first of the particles
+  /// @param[in] n The number of particles
+  /// @param[out] X The reference coordinates, shape (n, tdim), row major
+  /// @throws std::runtime_error if the pull-back of a particle on a
+  /// non-affine cell does not converge
+  void pull_back(std::int32_t q0, std::size_t n, U* X)
+  {
+    const std::array<U, 3> origin = _origin;
+    const U* x = _x.data() + static_cast<std::size_t>(q0) * _xdim;
+    if (_affine)
+    {
+      // X = K (x - x0)
+      const mdspan_t<const U, 2> K(_K_b.data(), _tdim, _gdim);
+      for (std::size_t p = 0; p < n; ++p)
+      {
+        std::array<U, 3> dx{};
+        for (std::size_t j = 0; j < _gdim; ++j)
+          dx[j] = x[p * _xdim + j] - origin[j];
+        for (std::size_t i = 0; i < _tdim; ++i)
+        {
+          U Xi = 0;
+          for (std::size_t j = 0; j < _gdim; ++j)
+            Xi += K(i, j) * dx[j];
+          X[p * _tdim + i] = Xi;
+        }
+      }
+    }
+    else
+    {
+      _dx_b.resize(n * _gdim);
+      for (std::size_t p = 0; p < n; ++p)
+        for (std::size_t j = 0; j < _gdim; ++j)
+          _dx_b[p * _gdim + j] = x[p * _xdim + j] - origin[j];
+      _cmap.pull_back_nonaffine(
+          mdspan_t<U, 2>(X, n, _tdim),
+          mdspan_t<const U, 2>(_dx_b.data(), n, _gdim),
+          mdspan_t<const U, 2>(_coords_b.data(), _num_nodes, _gdim), _tol,
+          _maxit);
+    }
+  }
+
+  /// Compute jacobian(), jacobian_inverse() and jacobian_determinant()
+  /// at a point of the cell. On an affine cell they are those of the
+  /// cell, whatever the point, and only the determinant is left to
+  /// compute.
+  ///
+  /// @param[in] X The point's reference coordinates, size tdim
+  void compute_jacobian_at(std::span<const U> X)
+  {
+    if (!_affine)
+    {
+      tabulate_derivatives(X);
+      compute_jacobian();
+    }
+    _detJ = dolfinx::fem::CoordinateElement<U>::compute_jacobian_determinant(
+        mdspan_t<U, 2>(_J_b.data(), _gdim, _tdim), _det_scratch);
+  }
+
+  /// The Jacobian of compute_jacobian_at(), shape (gdim, tdim)
+  mdspan_t<const U, 2> jacobian() const
+  {
+    return mdspan_t<const U, 2>(_J_b.data(), _gdim, _tdim);
+  }
+
+  /// The inverse Jacobian of compute_jacobian_at(), shape (tdim, gdim)
+  mdspan_t<const U, 2> jacobian_inverse() const
+  {
+    return mdspan_t<const U, 2>(_K_b.data(), _tdim, _gdim);
+  }
+
+  /// The Jacobian determinant of compute_jacobian_at()
+  U jacobian_determinant() const { return _detJ; }
+
+private:
+  // Tabulate the derivatives of the geometry basis at a reference
+  // point, shape (tdim, number of geometry nodes). The tabulated basis
+  // has shape (tdim + 1, 1, number of geometry nodes, 1): the basis,
+  // then its derivative in each reference direction.
+  void tabulate_derivatives(std::span<const U> X)
+  {
+    _cmap.tabulate(1, X, {1, _tdim}, _phi_b);
+    std::copy_n(_phi_b.begin() + _num_nodes, _tdim * _num_nodes,
+                _dphi_b.begin());
+  }
+
+  // The Jacobian and its inverse from the tabulated derivatives and the
+  // cell's nodes. compute_jacobian adds to J.
+  void compute_jacobian()
+  {
+    _J_b.fill(0);
+    const mdspan_t<U, 2> J(_J_b.data(), _gdim, _tdim);
+    dolfinx::fem::CoordinateElement<U>::compute_jacobian(
+        mdspan_t<const U, 2>(_dphi_b.data(), _tdim, _num_nodes),
+        mdspan_t<const U, 2>(_coords_b.data(), _num_nodes, _gdim), J);
+    dolfinx::fem::CoordinateElement<U>::compute_jacobian_inverse(
+        J, mdspan_t<U, 2>(_K_b.data(), _tdim, _gdim));
+  }
+
+  const dolfinx::fem::CoordinateElement<U>& _cmap;
+  md::mdspan<const std::int32_t, md::dextents<std::size_t, 2>> _x_dofmap;
+  std::span<const U> _x_g;
+  std::span<const U> _x;
+  std::size_t _xdim, _gdim, _tdim, _num_nodes;
+  bool _affine;
+  double _tol;
+  int _maxit;
+
+  // The geometry basis and its derivatives at one point, the cell's
+  // first node and its nodes relative to it, and the Jacobian with its
+  // inverse
+  std::vector<U> _phi_b, _dphi_b, _coords_b, _dx_b, _det_scratch;
+  std::array<U, 3> _origin{};
+  std::array<U, 9> _J_b{}, _K_b{};
+  U _detJ = 0;
+};
 
 /// Transfer information from the FE \p field to the particles by
 /// interpolating the finite element function at particles' positions.
@@ -34,6 +241,27 @@ using leopart::utils::mdspan_t;
 ///    u_p = u(x_p), \quad p = 1,\ldots,n_p
 /// \f]
 ///
+/// The cells are visited in order, a batch at a time: the particles of
+/// a batch of cells are pulled back to reference coordinates (see
+/// CellPullBack), the basis is tabulated at all of them in one call,
+/// and each cell's coefficients are then gathered once and contracted
+/// with the basis at each of its particles. Work memory is that of one
+/// batch, whatever the number of particles.
+///
+/// A basis that is not mapped from the reference cell by the identity,
+/// such as Raviart-Thomas or Nedelec, is pushed forward, and the
+/// orientation of each cell's DoFs is accounted for. Mixed spaces are
+/// not supported, but a function in a subspace of one is, such as the
+/// velocity of a mixed velocity and pressure.
+///
+/// The values of ghost DoFs are read, so the function must have been
+/// scattered forward.
+///
+/// The field may have more components than the function has, as the
+/// velocity of particles with three position components in a 2D mesh
+/// has: the function's value is written to the first of them, and the
+/// rest are set to zero.
+///
 /// @tparam T The function scalar type, and the field's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
@@ -43,22 +271,223 @@ using leopart::utils::mdspan_t;
 /// @param tol Tolerance of the Newton solver used in non-affine
 /// pull-backs (see utils::newton_tol())
 /// @param maxit Maximum Newton iterations used in non-affine pull-backs
+/// @throws std::runtime_error if the space is mixed, the field's value
+/// size is less than the function's, or the pull-back of a particle
+/// does not converge
 template <std::floating_point T, std::floating_point U = T>
 void transfer_to_particles(
   const Particles<U>& particles, Field<T>& field,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
 {
-  std::span<const std::int32_t> p2c = particles.particle_to_cell();
+  const std::string timer_name = "leopart::transfer::transfer_to_particles";
+  dolfinx::common::Timer timer(timer_name);
+  SectionTimer timer_pull_back(timer_name + " pull back");
+  SectionTimer timer_tabulate(timer_name + " tabulate");
+  SectionTimer timer_evaluate(timer_name + " evaluate");
 
-  const std::span<const U> x = particles.x().data();
-  const std::array<std::size_t, 2> xshape
-      = {particles.x().size(), particles.x().value_size()};
+  std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V
+      = f->function_space();
+  std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh = V->mesh();
+  const std::size_t tdim = mesh->topology()->dim();
 
+  std::shared_ptr<const dolfinx::fem::FiniteElement<U>> element
+      = V->element();
+  assert(element);
+  const std::size_t bs = element->block_size();
+  if (element->is_mixed())
+  {
+    throw std::runtime_error(
+        "Interpolation from mixed spaces is not supported. Interpolate "
+        "from each subspace instead.");
+  }
+  const std::size_t value_size = element->value_size();
+  const std::size_t field_value_size = field.value_size();
+  if (field_value_size < value_size)
+  {
+    throw std::runtime_error(
+        "Particle field \"" + field.name + "\" has value size "
+        + std::to_string(field_value_size)
+        + ", which is less than the function's value size "
+        + std::to_string(value_size) + ".");
+  }
+
+  // The basis of a blocked space is scalar. Its values at a point have
+  // shape (space_dimension, reference_value_size) on the reference
+  // cell and (space_dimension, basis_value_size) on the cell.
+  const std::size_t space_dimension = element->space_dimension() / bs;
+  const std::size_t reference_value_size = element->reference_value_size();
+  const std::size_t basis_value_size = (bs == 1) ? value_size : 1;
+  const bool identity_map
+      = element->map_type() == basix::maps::type::identity;
+  std::span<const T> coefficients = f->x()->array();
+
+  // A cell's coefficients are gathered by the DoF map's block size,
+  // which is the element's, or one in a subspace, whose DoF map lists
+  // every component's DoF: either way in the order (basis function,
+  // block)
+  std::shared_ptr<const dolfinx::fem::DofMap> dofmap = V->dofmap();
+  const std::size_t bs_dof = dofmap->bs();
+
+  // The components of a particle's datum that block k is written to:
+  // component k, or for a symmetric tensor, whose blocks are its lower
+  // triangle row by row, the entry and its transpose
+  std::vector<std::array<std::size_t, 2>> components(bs);
+  for (std::size_t k = 0; k < bs; ++k)
+    components[k] = {k, k};
+  if (element->symmetric())
+  {
+    std::size_t n = 0;
+    while (n * n < value_size)
+      ++n;
+    for (std::size_t k = 0, row = 0, col = 0; k < bs; ++k)
+    {
+      components[k] = {row * n + col, col * n + row};
+      if (col++ == row)
+      {
+        ++row;
+        col = 0;
+      }
+    }
+  }
+
+  // Each cell orders and orients its DoFs. Where that is not in the
+  // DoF map, the transformation T applies to the basis: u = c . (T phi),
+  // which is (T^t c) . phi, so it is applied transposed to the cell's
+  // coefficients, once, in place of to the basis at every particle.
+  std::span<const std::uint32_t> cell_info;
+  if (element->needs_dof_transformations())
+  {
+    mesh->topology_mutable()->create_entity_permutations();
+    cell_info = std::span(mesh->topology()->get_cell_permutation_info());
+  }
+  const auto apply_dof_transformation
+      = element->template dof_transformation_fn<T>(
+          dolfinx::fem::doftransform::transpose);
+
+  const auto push_forward
+      = element->basix_element().template map_fn<
+          mdspan_t<T, 2>, mdspan_t<const T, 2>, mdspan_t<const U, 2>,
+          mdspan_t<const U, 2>>();
+
+  // The particles of cell c are [offsets[c], offsets[c + 1])
+  std::span<const std::int32_t> offsets = particles.cell_offsets();
+  const std::int32_t ncells = particles.num_cells();
   const std::span<T> u = field.data();
-  const std::array<std::size_t, 2> ushape = {field.size(), field.value_size()};
+  CellPullBack<U> pull(*mesh, particles.x(), tol, maxit);
 
-  f->eval(x, xshape, p2c, u, ushape, tol, maxit);
+  // Work arrays of a batch: its particles' reference coordinates, shape
+  // (number of particles, tdim), and the basis at them, shape (number
+  // of particles, space_dimension, reference_value_size). Then a cell's
+  // coefficients, shape (space_dimension, bs), and a particle's value
+  // on the reference cell, shape (bs, reference_value_size), and on the
+  // cell, shape (bs, basis_value_size).
+  std::vector<U> X_b, phi_b;
+  std::vector<T> cell_coefficients(space_dimension * bs);
+  std::vector<T> reference_value_b(bs * reference_value_size);
+  std::vector<T> value_b(bs * basis_value_size);
+  const mdspan_t<const T, 2> reference_value(reference_value_b.data(), bs,
+                                             reference_value_size);
+  mdspan_t<T, 2> value(value_b.data(), bs, basis_value_size);
+
+  for (std::int32_t c0 = 0; c0 < ncells;)
+  {
+    std::int32_t c1 = c0 + 1;
+    while (c1 < ncells and offsets[c1 + 1] - offsets[c0] <= batch_size)
+      ++c1;
+    const std::int32_t p0 = offsets[c0];
+    const std::size_t batch_np = offsets[c1] - p0;
+    if (batch_np == 0)
+    {
+      c0 = c1;
+      continue;
+    }
+    X_b.resize(batch_np * tdim);
+    phi_b.resize(batch_np * space_dimension * reference_value_size);
+
+    timer_pull_back.resume();
+    for (std::int32_t c = c0; c < c1; ++c)
+    {
+      const std::int32_t q0 = offsets[c];
+      const std::size_t cell_np = offsets[c + 1] - q0;
+      if (cell_np > 0)
+      {
+        pull.set_cell(c);
+        pull.pull_back(q0, cell_np, X_b.data() + (q0 - p0) * tdim);
+      }
+    }
+    timer_pull_back.stop();
+
+    timer_tabulate.resume();
+    element->tabulate(phi_b, X_b, {batch_np, tdim}, 0);
+    timer_tabulate.stop();
+
+    timer_evaluate.resume();
+    for (std::int32_t c = c0; c < c1; ++c)
+    {
+      const std::int32_t q0 = offsets[c];
+      const std::size_t cell_np = offsets[c + 1] - q0;
+      if (cell_np == 0)
+        continue;
+
+      std::span<const std::int32_t> dofs = dofmap->cell_dofs(c);
+      for (std::size_t i = 0; i < dofs.size(); ++i)
+        for (std::size_t k = 0; k < bs_dof; ++k)
+          cell_coefficients[i * bs_dof + k]
+              = coefficients[dofs[i] * bs_dof + k];
+      apply_dof_transformation(cell_coefficients, cell_info, c, 1);
+
+      // A push-forward needs the Jacobian: the cell's, if it is
+      // affine, and otherwise that at each particle
+      if (!identity_map)
+      {
+        pull.set_cell(c);
+        if (pull.affine())
+          pull.compute_jacobian_at(std::span<const U>(X_b.data(), tdim));
+      }
+
+      for (std::size_t p = 0; p < cell_np; ++p)
+      {
+        const std::size_t q = q0 - p0 + p;
+        const U* phi
+            = phi_b.data() + q * space_dimension * reference_value_size;
+        std::ranges::fill(reference_value_b, 0);
+        for (std::size_t i = 0; i < space_dimension; ++i)
+          for (std::size_t r = 0; r < reference_value_size; ++r)
+            for (std::size_t k = 0; k < bs; ++k)
+              reference_value_b[k * reference_value_size + r]
+                  += cell_coefficients[i * bs + k]
+                     * phi[i * reference_value_size + r];
+
+        const T* values = reference_value_b.data();
+        if (!identity_map)
+        {
+          if (!pull.affine())
+          {
+            pull.compute_jacobian_at(
+                std::span<const U>(X_b.data() + q * tdim, tdim));
+          }
+          push_forward(value, reference_value, pull.jacobian(),
+                       pull.jacobian_determinant(), pull.jacobian_inverse());
+          values = value_b.data();
+        }
+
+        T* u_p = u.data() + (q0 + p) * field_value_size;
+        for (std::size_t k = 0; k < bs; ++k)
+        {
+          for (std::size_t j = 0; j < basis_value_size; ++j)
+          {
+            u_p[j * bs + components[k][0]] = values[k * basis_value_size + j];
+            u_p[j * bs + components[k][1]] = values[k * basis_value_size + j];
+          }
+        }
+        std::fill(u_p + value_size, u_p + field_value_size, T(0));
+      }
+    }
+    timer_evaluate.stop();
+
+    c0 = c1;
+  }
 }
 
 /// Transfer the provided particle field data to the finite element
@@ -127,8 +556,7 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
   assert(element);
   const int block_size = element->block_size();
 
-  if (element->num_sub_elements() > 1
-      and element->num_sub_elements() != block_size)
+  if (element->is_mixed())
   {
     throw std::runtime_error(
         "Projection onto mixed spaces is not supported. Project onto each "
@@ -279,37 +707,14 @@ void transfer_to_function_l2_callback(
 {
   check_l2_projection<T, U>(*f->function_space(), field);
 
-  // A section's timer runs only inside its section. A stopped timer
-  // registers nothing when destroyed, so flush it, also on a throw.
-  struct SectionTimer
-  {
-    explicit SectionTimer(const std::string& name) : timer(name)
-    {
-      timer.stop();
-    }
-    ~SectionTimer()
-    {
-      timer.stop();
-      timer.flush();
-    }
-    dolfinx::common::Timer<> timer;
-  };
-
   dolfinx::common::Timer timer(timer_name);
-  SectionTimer section_pull_back(timer_name + " pull back");
-  SectionTimer section_tabulate(timer_name + " tabulate");
-  SectionTimer section_solve(timer_name + " assemble and solve");
-  dolfinx::common::Timer<>& timer_pull_back = section_pull_back.timer;
-  dolfinx::common::Timer<>& timer_tabulate = section_tabulate.timer;
-  dolfinx::common::Timer<>& timer_solve = section_solve.timer;
-
-  using mdspan2_t = mdspan_t<U, 2>;
-  using cmdspan2_t = mdspan_t<const U, 2>;
+  SectionTimer timer_pull_back(timer_name + " pull back");
+  SectionTimer timer_tabulate(timer_name + " tabulate");
+  SectionTimer timer_solve(timer_name + " assemble and solve");
 
   std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh
       = f->function_space()->mesh();
   const std::size_t tdim = mesh->topology()->dim();
-  const std::size_t gdim = mesh->geometry().dim();
   const std::int32_t ncells = mesh->topology()->index_map(tdim)->size_local();
 
   std::shared_ptr<const dolfinx::fem::FiniteElement<U>> element
@@ -328,64 +733,18 @@ void transfer_to_function_l2_callback(
   auto cell_begin = [&](std::int32_t c)
   { return offsets[std::min(c, num_indexed_cells)]; };
 
-  const std::span<const U> x = pax.x().data();
-  const std::size_t xdim = pax.x().value_size();
-  if (xdim < gdim)
-  {
-    throw std::runtime_error(
-        "Number of point components must be at least the geometric dimension");
-  }
   const std::span<const T> values = field.data();
-
-  // Geometry
-  const dolfinx::fem::CoordinateElement<U>& cmap
-      = mesh->geometry().cmaps().front();
-  auto x_dofmap = mesh->geometry().dofmaps().front();
-  std::span<const U> x_g = mesh->geometry().x();
-  const std::size_t num_nodes = cmap.dim();
-  const bool affine = cmap.is_affine();
-  const double tol = leopart::utils::newton_tol<U>();
-  const int maxit = 15;
-
-  // Derivatives of the geometry basis, constant on an affine cell,
-  // shape (tdim, number of geometry nodes). The tabulated basis has
-  // shape (tdim + 1, 1, number of geometry nodes, 1): the basis, then
-  // its derivative in each reference direction.
-  std::vector<U> dphi0_b(tdim * num_nodes);
-  if (affine)
-  {
-    const std::array<std::size_t, 4> shape = cmap.tabulate_shape(1, 1);
-    std::vector<U> phi0(shape[0] * shape[1] * shape[2] * shape[3]);
-    cmap.tabulate(1, std::vector<U>(tdim, 0), {1, tdim}, phi0);
-    std::copy_n(phi0.begin() + num_nodes, tdim * num_nodes, dphi0_b.begin());
-  }
-  const cmdspan2_t dphi0(dphi0_b.data(), tdim, num_nodes);
-
-  // A cell's geometry: its nodes relative to its first, and on an
-  // affine cell its Jacobian and the inverse
-  std::vector<U> coords_b(num_nodes * gdim);
-  const cmdspan2_t coords(coords_b.data(), num_nodes, gdim);
-  std::array<U, 9> J_b{}, K_b{};
-  const mdspan2_t J(J_b.data(), gdim, tdim);
-  const mdspan2_t K(K_b.data(), tdim, gdim);
+  CellPullBack<U> pull(*mesh, pax.x());
 
   // Work arrays of a batch: its particles' reference coordinates, shape
   // (number of particles, tdim), and the basis at them, shape (number
   // of particles, space_dimension), which is how a scalar basis is
-  // tabulated without derivatives. Then one cell's particles relative
-  // to its first node, and its problem.
-  std::vector<U> X_b, phi_b, dx_b;
+  // tabulated without derivatives. Then one cell's problem.
+  std::vector<U> X_b, phi_b;
   std::vector<double> A_b(space_dimension * space_dimension);
   std::vector<double> b_b(space_dimension * block_size);
   const mdspan_t<double, 2> A(A_b.data(), space_dimension, space_dimension);
   const mdspan_t<double, 2> b(b_b.data(), space_dimension, block_size);
-
-  // A batch is as many consecutive cells as hold at most this many
-  // particles, and at least one cell. Tabulating cell by cell costs a
-  // call's overhead for a few points, and much larger batches fall out
-  // of the cache: 512 was the fastest of 1 cell, 64, 512, 4096 and
-  // 32768 particles for DG1 and DG2 on triangles and tetrahedra.
-  constexpr std::int32_t batch_size = 512;
 
   for (std::int32_t c0 = 0; c0 < ncells;)
   {
@@ -403,41 +762,10 @@ void transfer_to_function_l2_callback(
     {
       const std::int32_t q0 = cell_begin(c);
       const std::size_t cell_np = cell_begin(c + 1) - q0;
-      if (cell_np == 0)
-        continue;
-      const std::array<U, 3> origin
-        = leopart::utils::cell_nodes_relative_to_first<U>(
-            x_g, x_dofmap, c, gdim, coords_b);
-      U* X = X_b.data() + (q0 - p0) * tdim;
-      if (affine)
+      if (cell_np > 0)
       {
-        // X = K (x - x0). compute_jacobian adds to J.
-        J_b.fill(0);
-        dolfinx::fem::CoordinateElement<U>::compute_jacobian(dphi0, coords, J);
-        dolfinx::fem::CoordinateElement<U>::compute_jacobian_inverse(J, K);
-        for (std::size_t p = 0; p < cell_np; ++p)
-        {
-          std::array<U, 3> dx{};
-          for (std::size_t j = 0; j < gdim; ++j)
-            dx[j] = x[(q0 + p) * xdim + j] - origin[j];
-          for (std::size_t i = 0; i < tdim; ++i)
-          {
-            U Xi = 0;
-            for (std::size_t j = 0; j < gdim; ++j)
-              Xi += K(i, j) * dx[j];
-            X[p * tdim + i] = Xi;
-          }
-        }
-      }
-      else
-      {
-        dx_b.resize(cell_np * gdim);
-        for (std::size_t p = 0; p < cell_np; ++p)
-          for (std::size_t j = 0; j < gdim; ++j)
-            dx_b[p * gdim + j] = x[(q0 + p) * xdim + j] - origin[j];
-        cmap.pull_back_nonaffine(mdspan2_t(X, cell_np, tdim),
-                                 cmdspan2_t(dx_b.data(), cell_np, gdim),
-                                 coords, tol, maxit);
+        pull.set_cell(c);
+        pull.pull_back(q0, cell_np, X_b.data() + (q0 - p0) * tdim);
       }
     }
     timer_pull_back.stop();
