@@ -102,6 +102,162 @@ def test_transfer_to_particles(k, dtype, cell_type, shape):
                    rtol=np.finfo(dtype).eps * 1e2, atol=np.finfo(dtype).eps))
 
 
+def deformed_mesh(cell_type, dtype, n):
+    """A unit square or cube with its nodes moved smoothly, so that the
+    Jacobian varies over each quadrilateral or hexahedron."""
+    mesh = create_mesh(cell_type, dtype, n)
+    tdim = mesh.topology.dim
+    x = mesh.geometry.x
+    x0 = x.copy()
+    for j in range(tdim):
+        x[:, j] += 0.03 * np.sin(2.0 * np.pi * x0[:, (j + 1) % tdim])
+    return mesh
+
+
+ELEMENTS = {
+    "P3": ("Lagrange", 3, {}),
+    "P2 vector": ("Lagrange", 2, {"shape": "vector"}),
+    "DG1 tensor": ("DG", 1, {"shape": "tensor"}),
+    "P1 symmetric tensor": ("Lagrange", 1,
+                            {"shape": "tensor", "symmetry": True}),
+    "RT1": ("RT", 1, {}),
+    "RT2": ("RT", 2, {}),
+    "N1curl1": ("N1curl", 1, {}),
+    "N1curl2": ("N1curl", 2, {}),
+}
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
+                                       dolfinx.mesh.CellType.tetrahedron,
+                                       dolfinx.mesh.CellType.quadrilateral,
+                                       dolfinx.mesh.CellType.hexahedron])
+@pytest.mark.parametrize("element", ELEMENTS)
+def test_transfer_to_particles_matches_eval(element, cell_type, dtype):
+    # Blocked, symmetric and vector-valued bases, the last pushed
+    # forward and with DoFs oriented cell by cell, against DOLFINx's
+    # evaluation point by point
+    mesh = deformed_mesh(cell_type, dtype, 4)
+    gdim = mesh.geometry.dim
+    family, degree, kwargs = ELEMENTS[element]
+    shape = {"vector": (gdim,), "tensor": (gdim, gdim)}.get(
+        kwargs.get("shape"))
+    Q = dolfinx.fem.functionspace(mesh, basix.ufl.element(
+        family, mesh.basix_cell(), degree, dtype=dtype,
+        **{**kwargs, "shape": shape}))
+
+    u = dolfinx.fem.Function(Q, dtype=dtype)
+    rng = np.random.default_rng(1 + mesh.comm.rank)
+    u.x.array[:] = rng.uniform(-1.0, 1.0, u.x.array.shape)
+    u.x.scatter_forward()
+
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 7, seed=1)
+    p = pyleopart.Particles(mesh.comm, x, c)
+    p.add_field("v", list(Q.value_shape) or [1])
+    pyleopart.transfer_to_particles(p, p.field("v"), u._cpp_object)
+
+    x3 = np.zeros((p.num_particles(), 3), dtype=dtype)
+    x3[:, :gdim] = p.x().data()
+    expected = u.eval(x3, p.particle_to_cell())
+    v = p.field("v").data().reshape(expected.shape)
+    assert np.allclose(
+        v, expected, rtol=0.0,
+        atol=1000 * np.finfo(dtype).eps * max(1.0, np.abs(expected).max()))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
+                                       dolfinx.mesh.CellType.tetrahedron,
+                                       dolfinx.mesh.CellType.quadrilateral,
+                                       dolfinx.mesh.CellType.hexahedron])
+def test_transfer_to_particles_far_from_the_origin(dtype, cell_type):
+    # As test_transfer_to_function_far_from_the_origin: coordinates of
+    # about 100 on cells 1/6 wide
+    n, origin = 6, 100.0
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    corners = [[origin] * tdim, [origin + 1.0] * tdim]
+    if tdim == 2:
+        mesh = dolfinx.mesh.create_rectangle(
+            MPI.COMM_WORLD, corners, [n, n], cell_type=cell_type,
+            dtype=dtype)
+    else:
+        mesh = dolfinx.mesh.create_box(
+            MPI.COMM_WORLD, corners, [n, n, n], cell_type=cell_type,
+            dtype=dtype)
+    Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
+
+    # Linear in the position relative to the corner, which is exact in
+    # float64 for positions and nodes of either dtype
+    def func(x):
+        return sum((j + 1) * (x[:, j].astype(np.float64) - origin)
+                   for j in range(tdim))
+
+    # The DoFs of DG1 are its values at the cell's vertices, in the
+    # order of the cell's geometry nodes
+    u = dolfinx.fem.Function(Q, dtype=dtype)
+    num_cells = mesh.topology.index_map(tdim).size_local
+    dofs = Q.dofmap.list[:num_cells]
+    nodes = mesh.geometry.dofmaps[0][:num_cells]
+    u.x.array[dofs] = func(mesh.geometry.x[nodes].reshape(-1, 3)).reshape(
+        dofs.shape)
+
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 10, seed=1)
+    p = pyleopart.Particles(mesh.comm, x, c)
+    p.add_field("v", [1])
+    pyleopart.transfer_to_particles(p, p.field("v"), u._cpp_object)
+
+    # The errors are up to 12 eps. Evaluated point by point on absolute
+    # coordinates they were 100 to 1300 eps, and in float32 on
+    # hexahedra the pull-back did not converge.
+    assert np.allclose(p.field("v").data()[:, 0], func(p.x().data()),
+                       rtol=0.0, atol=50 * np.finfo(dtype).eps)
+
+
+def test_transfer_to_particles_zeroes_components_past_the_functions():
+    # As the velocity of particles with three position components in a
+    # 2D mesh
+    mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
+    Q = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (2,)))
+    u = dolfinx.fem.Function(Q)
+    u.interpolate(lambda x: np.stack([1.0 + x[0], 2.0 + x[1]]))
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
+    p = pyleopart.Particles(mesh.comm, x, c)
+    p.add_field("v", [3])
+    p.field("v").data()[:] = 7.0
+    pyleopart.transfer_to_particles(p, p.field("v"), u._cpp_object)
+    assert np.allclose(p.field("v").data()[:, :2],
+                       p.x().data()[:, :2] + [1.0, 2.0])
+    assert not np.any(p.field("v").data()[:, 2])
+
+
+@pytest.mark.parametrize(("value_shape", "field_shape"),
+                         [((2,), (1,)), ((2, 2), (3,))])
+def test_transfer_to_particles_rejects_field_too_small(
+        value_shape, field_shape):
+    mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
+    Q = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, value_shape))
+    u = dolfinx.fem.Function(Q)
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
+    p = pyleopart.Particles(mesh.comm, x, c)
+    p.add_field("v", list(field_shape))
+    with pytest.raises(RuntimeError, match="value size"):
+        pyleopart.transfer_to_particles(p, p.field("v"), u._cpp_object)
+
+
+def test_transfer_to_particles_rejects_mixed_space():
+    mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
+    cell = mesh.basix_cell()
+    Q = dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element([
+        basix.ufl.element("Lagrange", cell, 2, shape=(2,)),
+        basix.ufl.element("Lagrange", cell, 1)]))
+    u = dolfinx.fem.Function(Q)
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
+    p = pyleopart.Particles(mesh.comm, x, c)
+    p.add_field("v", [3])
+    with pytest.raises(RuntimeError, match="mixed spaces"):
+        pyleopart.transfer_to_particles(p, p.field("v"), u._cpp_object)
+
+
 @pytest.mark.parametrize("k", [1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
