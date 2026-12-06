@@ -19,6 +19,8 @@
 #include <numeric>
 #include <optional>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -70,7 +72,8 @@ using FieldFunction
 /// @param maxit Maximum Newton iterations used in non-affine pull-backs
 /// @return The numbers of particles deleted and added on this process
 /// @throws std::runtime_error as generation::mesh_fill and
-/// transfer::transfer_to_particles do
+/// transfer::transfer_to_particles do, on every process if on any, with
+/// the particles unchanged
 /// @throws std::invalid_argument if a field's value type is not T, or
 /// as Particles::add_particles does
 /// @note Changes particle indices (see Particles).
@@ -121,29 +124,55 @@ std::array<std::int32_t, 2> particles_per_cell(
   // The new particles, in order of cell. Their positions have gdim
   // components, whereas the particles may store more, which
   // Field::gather pads with zeros.
-  const auto [x_fill, new_cells] = leopart::generation::mesh_fill(
-    mesh, fill_np, fill_cells, std::nullopt, key);
-  const std::size_t num_new = new_cells.size();
+  //
+  // Generating the particles and interpolating at them may fail on
+  // some processes only, so the processes agree whether any failed
+  // before the collective change to the particles, which is then made
+  // on none of them.
+  std::vector<std::int32_t> new_cells;
   Field<T> x_new("x", particles.x().value_shape(), 0);
-  {
-    std::vector<std::int32_t> rows(num_new);
-    std::iota(rows.begin(), rows.end(), 0);
-    x_new.gather(rows, x_fill, mesh.geometry().dim());
-  }
-
-  // Each function at the new particles
   std::vector<Field<T>> new_values;
   new_values.reserve(functions.size());
   std::vector<typename Particles<T>::InitialValues> initial;
-  for (const auto& [handle, f] : functions)
+  int failed = 0;
+  std::string error;
+  try
   {
-    const Field<T>& field = particles.template field<T>(handle);
-    Field<T>& values
-      = new_values.emplace_back(field.name, field.value_shape(), num_new);
-    leopart::transfer::impl::interpolate_at_particles<false, T, T>(
-      new_offsets, x_new, values, f, T(0), T(1), tol, maxit);
-    initial.emplace_back(handle, std::span<const T>(values.data()));
+    auto [x_fill, cells] = leopart::generation::mesh_fill(
+      mesh, fill_np, fill_cells, std::nullopt, key);
+    new_cells = std::move(cells);
+    {
+      std::vector<std::int32_t> rows(new_cells.size());
+      std::iota(rows.begin(), rows.end(), 0);
+      x_new.gather(rows, x_fill, mesh.geometry().dim());
+    }
+
+    // Each function at the new particles
+    for (const auto& [handle, f] : functions)
+    {
+      const Field<T>& field = particles.template field<T>(handle);
+      Field<T>& values = new_values.emplace_back(
+        field.name, field.value_shape(), new_cells.size());
+      leopart::transfer::impl::interpolate_at_particles<false, T, T>(
+        new_offsets, x_new, values, f, T(0), T(1), tol, maxit);
+      initial.emplace_back(handle, std::span<const T>(values.data()));
+    }
   }
+  catch (const std::runtime_error& e)
+  {
+    failed = 1;
+    error = e.what();
+  }
+  const bool failed_here = failed;
+  MPI_Allreduce(MPI_IN_PLACE, &failed, 1, MPI_INT, MPI_MAX,
+                particles.comm());
+  if (failed)
+  {
+    throw std::runtime_error(
+      failed_here ? error
+                  : "Balancing particles failed on another process");
+  }
+  const std::size_t num_new = new_cells.size();
 
   particles.delete_and_add_particles(pidxs_delete, x_new.data(), new_cells,
                                      initial);
