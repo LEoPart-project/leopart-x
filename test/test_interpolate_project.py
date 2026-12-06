@@ -375,7 +375,7 @@ def test_constrained_transfer_rejects_blocked_space():
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-@pytest.mark.parametrize("k, cell_type", [
+@pytest.mark.parametrize(("k", "cell_type"), [
     (1, dolfinx.mesh.CellType.triangle),
     (2, dolfinx.mesh.CellType.triangle),
     (1, dolfinx.mesh.CellType.tetrahedron),
