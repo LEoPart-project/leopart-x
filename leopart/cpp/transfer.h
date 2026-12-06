@@ -11,9 +11,13 @@
 #include "math.h"
 #include "utils.h"
 
-#include <basix/math.h>
+#include <algorithm>
+#include <array>
 #include <dolfinx.h>
-#include <iostream>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 
 namespace leopart::transfer
@@ -103,7 +107,9 @@ std::vector<std::int32_t> find_deficient_cells(
 /// Throw unless cell-local l_2 projection of the particle field onto the
 /// space is well defined. The projection solves one small problem per
 /// cell, so it needs:
-///  - a scalar-valued basis, possibly blocked (e.g. a vector DG space);
+///  - a scalar-valued basis, possibly blocked (e.g. a vector DG space),
+///    whose values on a cell are those on the reference cell (an
+///    identity map), as for Lagrange elements;
 ///  - DoFs that belong to a single cell. DoFs shared between cells, as
 ///    in a continuous space, would take the value from whichever cell
 ///    was solved last;
@@ -134,6 +140,13 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
         "Projection requires a scalar-valued basis, optionally blocked "
         "(e.g. a vector DG space). Spaces with a vector-valued basis, such "
         "as Raviart-Thomas or Nedelec, are not supported.");
+  }
+
+  if (element->map_type() != basix::maps::type::identity)
+  {
+    throw std::runtime_error(
+        "Projection requires a basis mapped from the reference cell by the "
+        "identity.");
   }
 
   // DoFs on a vertex, edge or facet of the cell are shared with
@@ -171,17 +184,65 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
   }
 }
 
+/// Assemble the least squares problem of one cell: the matrix
+/// \f(A = Q^T Q\f) and the right-hand sides \f(b = Q^T L\f), where
+/// \f(Q_{pi} = \phi_i(x_p)\f) is the \f(i\f)th basis function at the
+/// \f(p\f)th particle of the cell and \f(L_{pk}\f) is the \f(k\f)th
+/// component of that particle's datum.
+///
+/// It sees nothing of the mesh, the element or the particles: the basis
+/// tabulated at the cell's particles and their data go in, and the
+/// local problem comes out. Both are accumulated in double precision.
+///
+/// @param[in] phi The basis functions at the cell's particles, shape
+/// (number of particles, number of basis functions)
+/// @param[in] values The particles' data, shape (number of particles,
+/// block size)
+/// @param[out] A The matrix, shape (number of basis functions, number
+/// of basis functions)
+/// @param[out] b The right-hand sides, shape (number of basis
+/// functions, block size)
+template <std::floating_point U, std::floating_point T>
+void assemble_l2_cell(mdspan_t<const U, 2> phi, mdspan_t<const T, 2> values,
+                      mdspan_t<double, 2> A, mdspan_t<double, 2> b)
+{
+  const std::size_t n = phi.extent(1);
+  const std::size_t bs = values.extent(1);
+  std::fill_n(A.data_handle(), A.size(), 0.0);
+  std::fill_n(b.data_handle(), b.size(), 0.0);
+  for (std::size_t p = 0; p < phi.extent(0); ++p)
+  {
+    for (std::size_t i = 0; i < n; ++i)
+    {
+      const double phi_i = phi(p, i);
+      for (std::size_t j = 0; j <= i; ++j)
+        A(i, j) += phi_i * phi(p, j);
+      for (std::size_t k = 0; k < bs; ++k)
+        b(i, k) += phi_i * values(p, k);
+    }
+  }
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < i; ++j)
+      A(j, i) = A(i, j);
+}
+
 /// Transfer the provided particle field data to the finite element
-/// function using local l_2 projection. The solve_callback function
-/// returns \f(x\f) which solves (as required by the user)
+/// function using local l_2 projection. In each cell, \p solve finds
+/// \f(x\f) from (as required by the user)
 ///
 /// \f[
-///    Q^T Q x = Q^T L.
+///    Q^T Q x = Q^T L,
 /// \f]
 ///
-/// where \f(Q = u_h(x_p)\f), \f(Q^T = v(x_p)\f) \f(L = u_p\f),
-/// \f(u_p\f) is the \f(p\f)th particle's data, \f(x_p\f) is the \f(p\f)th
-/// particle's position.
+/// where \f(Q = \phi(x_p)\f) is the basis at the cell's particles and
+/// \f(L = u_p\f) their data (see assemble_l2_cell).
+///
+/// The cells are visited in order, a batch at a time: the particles of
+/// a batch of cells are pulled back to reference coordinates, relative
+/// to each cell's first node (see utils::cell_nodes_relative_to_first),
+/// the basis is tabulated at all of them in one call, and each cell's
+/// problem is then assembled and solved. Work memory is that of one
+/// batch, whatever the number of particles.
 ///
 /// Each cell's system is assembled and solved in double precision,
 /// whatever T and U. The normal equations square the condition number
@@ -192,107 +253,214 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
 /// @tparam T The function scalar type, and the field's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
+/// @tparam Solve bool(mdspan_t<double, 2> A, mdspan_t<double, 2> b),
+/// which solves a cell's problem, A of shape (n, n) and b of shape
+/// (n, block size) for n basis functions, overwriting b with the
+/// solution, and may overwrite A. It returns false if it failed.
 /// @param f The finite element function
 /// @param pax The particles collection
 /// @param field The field data to be transferred
-template <std::floating_point T, std::floating_point U = T>
+/// @param solve The solver of each cell's problem
+/// @throws std::runtime_error if \p solve fails in a cell
+template <std::floating_point T, std::floating_point U, typename Solve>
 void transfer_to_function_l2_callback(
   std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
-  const Particles<U>& pax, const Field<T>& field,
-  std::function<std::vector<double>(mdspan_t<double, 2>, mdspan_t<double, 2>)>
-    solve_callback)
+  const Particles<U>& pax, const Field<T>& field, Solve&& solve)
 {
   check_l2_projection<T, U>(*f->function_space(), field);
 
+  dolfinx::common::Timer timer("leopart::transfer::transfer_to_function");
+  dolfinx::common::Timer timer_pull_back(
+    "leopart::transfer::transfer_to_function pull back");
+  timer_pull_back.stop();
+  dolfinx::common::Timer timer_tabulate(
+    "leopart::transfer::transfer_to_function tabulate");
+  timer_tabulate.stop();
+  dolfinx::common::Timer timer_solve(
+    "leopart::transfer::transfer_to_function assemble and solve");
+  timer_solve.stop();
+
+  using mdspan2_t = mdspan_t<U, 2>;
+  using cmdspan2_t = mdspan_t<const U, 2>;
+
   std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh
       = f->function_space()->mesh();
-  const int tdim = mesh->topology()->dim();
-  std::int32_t ncells = mesh->topology()->index_map(tdim)->size_local();
+  const std::size_t tdim = mesh->topology()->dim();
+  const std::size_t gdim = mesh->geometry().dim();
+  const std::int32_t ncells = mesh->topology()->index_map(tdim)->size_local();
 
-  // Get element
-  assert(f->function_space()->element());
   std::shared_ptr<const dolfinx::fem::FiniteElement<U>> element
       = f->function_space()->element();
   assert(element);
-
-  // @todo these definitions are legacy DOLFIN and should be refactored for
-  // appropriate unrolling of DoFs.
-  const int block_size = element->block_size();
+  const std::size_t block_size = element->block_size();
   const std::size_t space_dimension = element->space_dimension() / block_size;
-
   std::shared_ptr<const dolfinx::fem::DofMap> dm
       = f->function_space()->dofmap();
-
-  // Vector of expansion_coefficients to be set
   std::span<T> expansion_coefficients = f->x()->array();
+
+  // The particles of cell c are [cell_begin(c), cell_begin(c + 1)).
+  // Cells past those the particles hold offsets for have none.
   std::span<const std::int32_t> offsets = pax.cell_offsets();
+  const std::int32_t num_indexed_cells = pax.num_cells();
+  auto cell_begin = [&](std::int32_t c)
+  { return offsets[std::min(c, num_indexed_cells)]; };
 
-  // Basis evaluations, shape (np, space_dimension, value_size)
-  const auto [basis_evals, basis_shape]
-      = leopart::utils::evaluate_basis_functions<U>(
-          *f->function_space(), pax.x().data(), pax.x().value_size(),
-          pax.particle_to_cell());
-  const mdspan_t<const U, 3> basis_evals_md(basis_evals.data(), basis_shape);
-
-  // Assemble and solve Q^T Q u = Q^T L in each cell, where
-  // Q = \phi(x_p), Q^T = \psi(x_p), L = u_p,
-  // \phi is the trial function, \psi is the test function, x_p
-  // are particles' position and u_p are particles' datum/data.
-  // Dimensions:
-  //  Q: (n_p x space_dimension)
-  //  QT: (space_dimension x n_p)
-  //  QT . Q: (space_dimension x space_dimension)
-  //  L: (n_p x block_size)
-  //  QT . L: (space_dimension x block_size)
-  for (std::int32_t c = 0; c < ncells; ++c)
+  const std::span<const U> x = pax.x().data();
+  const std::size_t xdim = pax.x().value_size();
+  if (xdim < gdim)
   {
-    // The cell's particles are [p0, p0 + cell_np)
-    const bool indexed = c < pax.num_cells();
-    const std::int32_t p0 = indexed ? offsets[c] : 0;
-    const std::size_t cell_np = indexed ? offsets[c + 1] - p0 : 0;
-
-    // Assemble Q
-    std::vector<double> Q_T_data(cell_np * space_dimension);
-    mdspan_t<double, 2> Q_T(Q_T_data.data(), space_dimension, cell_np);
-
-    std::vector<double> Q_data(cell_np * space_dimension);
-    mdspan_t<double, 2> Q(Q_data.data(), cell_np, space_dimension);
-    for (std::size_t cell_p = 0; cell_p < cell_np; ++cell_p)
-    {
-      const std::size_t p_idx = p0 + cell_p;
-      for (std::size_t i = 0; i < space_dimension; ++i)
-        Q(cell_p, i) = basis_evals_md(p_idx, i, 0); // Scalar basis, checked above
-    }
-    leopart::math::transpose<double>(Q, Q_T);
-
-    // Assemble L. Each column corresponds to a block's DoFs
-    std::vector<double> L_data(cell_np * block_size);
-    mdspan_t<double, 2> L(L_data.data(), cell_np, block_size);
-    for (std::size_t cell_p = 0; cell_p < cell_np; ++cell_p)
-    {
-      const std::size_t p_idx = p0 + cell_p;
-      for (int b = 0; b < block_size; ++b)
-        L(cell_p, b) = field.data()[p_idx * block_size + b];
-    }
-
-    // Solve element local l2 minimisation. Solve for each column in L.
-    std::vector<double> QT_Q_data(Q_T.extent(0) * Q.extent(1));
-    mdspan_t<double, 2> QT_Q(QT_Q_data.data(), Q_T.extent(0), Q.extent(1));
-    leopart::math::matmult<double>(Q_T, Q, QT_Q);
-
-    std::vector<double> QT_L_data(Q_T.extent(0) * L.extent(1));
-    mdspan_t<double, 2> QT_L(QT_L_data.data(), Q_T.extent(0), L.extent(1));
-    leopart::math::matmult<double>(Q_T, L, QT_L);
-
-    const std::vector<double> soln = solve_callback(QT_Q, QT_L);
-
-    // Populate FE function DoFs
-    const auto& dofs = dm->cell_dofs(c);
-    for (std::size_t i = 0; i < dofs.size(); ++i)
-      for (int k = 0; k < block_size; ++k)
-        expansion_coefficients[dofs[i]*block_size + k]
-          = static_cast<T>(soln[i*block_size + k]);
+    throw std::runtime_error(
+        "Number of point components must be at least the geometric dimension");
   }
+  const std::span<const T> values = field.data();
+
+  // Geometry
+  const dolfinx::fem::CoordinateElement<U>& cmap
+      = mesh->geometry().cmaps().front();
+  auto x_dofmap = mesh->geometry().dofmaps().front();
+  std::span<const U> x_g = mesh->geometry().x();
+  const std::size_t num_nodes = cmap.dim();
+  const bool affine = cmap.is_affine();
+  const double tol = leopart::utils::newton_tol<U>();
+  const int maxit = 15;
+
+  // Derivatives of the geometry basis, constant on an affine cell,
+  // shape (tdim, number of geometry nodes). The tabulated basis has
+  // shape (tdim + 1, 1, number of geometry nodes, 1): the basis, then
+  // its derivative in each reference direction.
+  std::vector<U> dphi0_b(tdim * num_nodes);
+  if (affine)
+  {
+    const std::array<std::size_t, 4> shape = cmap.tabulate_shape(1, 1);
+    std::vector<U> phi0(shape[0] * shape[1] * shape[2] * shape[3]);
+    cmap.tabulate(1, std::vector<U>(tdim, 0), {1, tdim}, phi0);
+    std::copy_n(phi0.begin() + num_nodes, tdim * num_nodes, dphi0_b.begin());
+  }
+  const cmdspan2_t dphi0(dphi0_b.data(), tdim, num_nodes);
+
+  // A cell's geometry: its nodes relative to its first, and on an
+  // affine cell its Jacobian and the inverse
+  std::vector<U> coords_b(num_nodes * gdim);
+  const cmdspan2_t coords(coords_b.data(), num_nodes, gdim);
+  std::array<U, 9> J_b{}, K_b{};
+  const mdspan2_t J(J_b.data(), gdim, tdim);
+  const mdspan2_t K(K_b.data(), tdim, gdim);
+
+  // Work arrays of a batch: its particles' reference coordinates, shape
+  // (number of particles, tdim), and the basis at them, shape (number
+  // of particles, space_dimension), which is how a scalar basis is
+  // tabulated without derivatives. Then one cell's particles relative
+  // to its first node, and its problem.
+  std::vector<U> X_b, phi_b, dx_b;
+  std::vector<double> A_b(space_dimension * space_dimension);
+  std::vector<double> b_b(space_dimension * block_size);
+  const mdspan_t<double, 2> A(A_b.data(), space_dimension, space_dimension);
+  const mdspan_t<double, 2> b(b_b.data(), space_dimension, block_size);
+
+  // A batch is as many consecutive cells as hold at most this many
+  // particles, and at least one cell. Tabulating cell by cell costs a
+  // call's overhead for a few points, and much larger batches fall out
+  // of the cache: 512 was the fastest of 1 cell, 64, 512, 4096 and
+  // 32768 particles for DG1 and DG2 on triangles and tetrahedra.
+  constexpr std::int32_t batch_size = 512;
+
+  for (std::int32_t c0 = 0; c0 < ncells;)
+  {
+    std::int32_t c1 = c0 + 1;
+    while (c1 < ncells and cell_begin(c1 + 1) - cell_begin(c0) <= batch_size)
+      ++c1;
+    const std::int32_t p0 = cell_begin(c0);
+    const std::size_t batch_np = cell_begin(c1) - p0;
+    X_b.resize(batch_np * tdim);
+    phi_b.resize(batch_np * space_dimension);
+
+    // Pull the batch's particles back to reference coordinates
+    timer_pull_back.resume();
+    for (std::int32_t c = c0; c < c1; ++c)
+    {
+      const std::int32_t q0 = cell_begin(c);
+      const std::size_t cell_np = cell_begin(c + 1) - q0;
+      if (cell_np == 0)
+        continue;
+      const std::array<U, 3> origin
+        = leopart::utils::cell_nodes_relative_to_first<U>(
+            x_g, x_dofmap, c, gdim, coords_b);
+      U* X = X_b.data() + (q0 - p0) * tdim;
+      if (affine)
+      {
+        // X = K (x - x0). compute_jacobian adds to J.
+        J_b.fill(0);
+        dolfinx::fem::CoordinateElement<U>::compute_jacobian(dphi0, coords, J);
+        dolfinx::fem::CoordinateElement<U>::compute_jacobian_inverse(J, K);
+        for (std::size_t p = 0; p < cell_np; ++p)
+        {
+          std::array<U, 3> dx{};
+          for (std::size_t j = 0; j < gdim; ++j)
+            dx[j] = x[(q0 + p) * xdim + j] - origin[j];
+          for (std::size_t i = 0; i < tdim; ++i)
+          {
+            U Xi = 0;
+            for (std::size_t j = 0; j < gdim; ++j)
+              Xi += K(i, j) * dx[j];
+            X[p * tdim + i] = Xi;
+          }
+        }
+      }
+      else
+      {
+        dx_b.resize(cell_np * gdim);
+        for (std::size_t p = 0; p < cell_np; ++p)
+          for (std::size_t j = 0; j < gdim; ++j)
+            dx_b[p * gdim + j] = x[(q0 + p) * xdim + j] - origin[j];
+        cmap.pull_back_nonaffine(mdspan2_t(X, cell_np, tdim),
+                                 cmdspan2_t(dx_b.data(), cell_np, gdim),
+                                 coords, tol, maxit);
+      }
+    }
+    timer_pull_back.stop();
+
+    // The basis is discontinuous and mapped by the identity (see
+    // check_l2_projection), so its values on the reference cell are
+    // those on the cell: no DoF transformation or push-forward
+    timer_tabulate.resume();
+    if (batch_np > 0)
+      element->tabulate(phi_b, X_b, {batch_np, tdim}, 0);
+    timer_tabulate.stop();
+
+    // Assemble and solve each cell's problem, and set its DoFs
+    timer_solve.resume();
+    for (std::int32_t c = c0; c < c1; ++c)
+    {
+      const std::int32_t q0 = cell_begin(c);
+      const std::size_t cell_np = cell_begin(c + 1) - q0;
+      assemble_l2_cell<U, T>(
+        mdspan_t<const U, 2>(phi_b.data() + (q0 - p0) * space_dimension,
+                             cell_np, space_dimension),
+        mdspan_t<const T, 2>(values.data() + q0 * block_size, cell_np,
+                             block_size),
+        A, b);
+      if (!solve(A, b))
+      {
+        throw std::runtime_error(
+            "Projection failed in cell " + std::to_string(c) + ", which has "
+            + std::to_string(cell_np) + " particles for "
+            + std::to_string(space_dimension) + " basis functions.");
+      }
+
+      std::span<const std::int32_t> dofs = dm->cell_dofs(c);
+      for (std::size_t i = 0; i < dofs.size(); ++i)
+        for (std::size_t k = 0; k < block_size; ++k)
+          expansion_coefficients[dofs[i] * block_size + k]
+            = static_cast<T>(b(i, k));
+    }
+    timer_solve.stop();
+
+    c0 = c1;
+  }
+
+  timer_pull_back.flush();
+  timer_tabulate.flush();
+  timer_solve.flush();
 }
 
 /// Transfer the provided particle field data to the finite element
@@ -308,24 +476,25 @@ void transfer_to_function_l2_callback(
 /// and \f(V\f) is the function space to which the provided finite element
 /// function belongs.
 ///
+/// Each cell's problem is solved by Cholesky factorisation, once for
+/// all components of a blocked space.
+///
 /// @tparam T The function scalar type, and the field's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
 /// @param f The finite element function
 /// @param pax The particles collection
 /// @param field The field data to be transferred
+/// @throws std::runtime_error if a cell's particles do not determine
+/// its DoFs: too few of them, or a degenerate layout
 template <std::floating_point T, std::floating_point U = T>
 void transfer_to_function(
   std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const Particles<U>& pax, const Field<T>& field)
 {
-  // Simply solve the particle mass matrix / rhs system
-  std::function<std::vector<double>(mdspan_t<double, 2>, mdspan_t<double, 2>)>
-   solve_function = [](mdspan_t<double, 2> QT_Q, mdspan_t<double, 2> QT_L)
-  {
-    return basix::math::solve<double>(QT_Q, QT_L);
-  };
-  transfer_to_function_l2_callback<T, U>(f, pax, field, solve_function);
+  transfer_to_function_l2_callback<T, U>(
+    f, pax, field, [](mdspan_t<double, 2> A, mdspan_t<double, 2> b)
+    { return leopart::math::cholesky_solve(A, b); });
 }
 
 /// Transfer the provided particle field data to the finite element
@@ -381,19 +550,19 @@ void transfer_to_function_constrained(
     ci0[i + space_dimension] = u;
   }
 
-  // Solve the  mass matrix / rhs optimisation problem with quadprog
-  std::function<std::vector<double>(mdspan_t<double, 2>, mdspan_t<double, 2>)>
-    solve_function = [&CE, &ce0, &CI, &ci0](
-      mdspan_t<double, 2> QT_Q, mdspan_t<double, 2> QT_L)
+  // Solve the mass matrix / rhs optimisation problem with quadprog
+  std::vector<double> x(space_dimension);
+  auto solve = [&](mdspan_t<double, 2> QT_Q, mdspan_t<double, 2> QT_L)
   {
     std::span<double> g0(QT_L.data_handle(), QT_L.extent(0));
     for (auto& v : g0)
       v *= -1.0;
-    std::vector<double> x(QT_Q.extent(1), 0.0);
+    std::fill(x.begin(), x.end(), 0.0);
     quadprogpp::solve_quadprog(QT_Q, g0, CE, ce0, CI, ci0, x);
-    return x;
+    std::copy(x.begin(), x.end(), g0.begin());
+    return true;
   };
 
-  transfer_to_function_l2_callback<T, U>(f, pax, field, solve_function);
+  transfer_to_function_l2_callback<T, U>(f, pax, field, solve);
 }
 } // namespace leopart::transfer
