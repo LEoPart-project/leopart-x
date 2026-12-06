@@ -200,6 +200,7 @@ def test_transfer_to_particles_far_from_the_origin(dtype, cell_type):
     nodes = mesh.geometry.dofmaps[0][:num_cells]
     u.x.array[dofs] = func(mesh.geometry.x[nodes].reshape(-1, 3)).reshape(
         dofs.shape)
+    u.x.scatter_forward()
 
     x, c = pyleopart.mesh_fill(mesh._cpp_object, 10, seed=1)
     p = pyleopart.Particles(mesh.comm, x, c)
@@ -244,12 +245,49 @@ def test_transfer_to_particles_rejects_field_too_small(
         pyleopart.transfer_to_particles(p, p.field("v"), u._cpp_object)
 
 
-def test_transfer_to_particles_rejects_mixed_space():
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
+                                       dolfinx.mesh.CellType.tetrahedron,
+                                       dolfinx.mesh.CellType.quadrilateral,
+                                       dolfinx.mesh.CellType.hexahedron])
+def test_transfer_to_particles_from_subspaces(cell_type, dtype):
+    # A subspace's DoF map lists the DoF of every component, where a
+    # blocked space's lists one DoF per basis function
+    mesh = deformed_mesh(cell_type, dtype, 4)
+    gdim = mesh.geometry.dim
+    cell = mesh.basix_cell()
+    W = dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element([
+        basix.ufl.element("Lagrange", cell, 2, shape=(gdim,), dtype=dtype),
+        basix.ufl.element("Lagrange", cell, 1, dtype=dtype)]))
+    w = dolfinx.fem.Function(W, dtype=dtype)
+    rng = np.random.default_rng(1 + mesh.comm.rank)
+    w.x.array[:] = rng.uniform(-1.0, 1.0, w.x.array.shape)
+    w.x.scatter_forward()
+
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 7, seed=1)
+    p = pyleopart.Particles(mesh.comm, x, c)
+    x3 = np.zeros((p.num_particles(), 3), dtype=dtype)
+    x3[:, :gdim] = p.x().data()
+
+    # The velocity, the pressure, and one component of the velocity
+    subfunctions = {"u": w.sub(0), "p": w.sub(1), "u1": w.sub(0).sub(1)}
+    for name, f in subfunctions.items():
+        p.add_field(name, list(f.function_space.value_shape) or [1])
+        pyleopart.transfer_to_particles(p, p.field(name), f._cpp_object)
+        expected = f.eval(x3, p.particle_to_cell())
+        v = p.field(name).data().reshape(expected.shape)
+        assert np.allclose(v, expected, rtol=0.0,
+                           atol=1000 * np.finfo(dtype).eps), name
+
+
+@pytest.mark.parametrize("num_sub_elements", [1, 2])
+def test_transfer_to_particles_rejects_mixed_space(num_sub_elements):
     mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
     cell = mesh.basix_cell()
-    Q = dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element([
-        basix.ufl.element("Lagrange", cell, 2, shape=(2,)),
-        basix.ufl.element("Lagrange", cell, 1)]))
+    elements = [basix.ufl.element("Lagrange", cell, 1),
+                basix.ufl.element("Lagrange", cell, 2, shape=(2,))]
+    Q = dolfinx.fem.functionspace(
+        mesh, basix.ufl.mixed_element(elements[:num_sub_elements]))
     u = dolfinx.fem.Function(Q)
     x, c = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
     p = pyleopart.Particles(mesh.comm, x, c)

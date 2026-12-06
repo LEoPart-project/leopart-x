@@ -246,7 +246,8 @@ private:
 /// A basis that is not mapped from the reference cell by the identity,
 /// such as Raviart-Thomas or Nedelec, is pushed forward, and the
 /// orientation of each cell's DoFs is accounted for. Mixed spaces are
-/// not supported.
+/// not supported, but a function in a subspace of one is, such as the
+/// velocity of a mixed velocity and pressure.
 ///
 /// The values of ghost DoFs are read, so the function must have been
 /// scattered forward.
@@ -292,8 +293,7 @@ void transfer_to_particles(
       = V->element();
   assert(element);
   const std::size_t bs = element->block_size();
-  if (element->num_sub_elements() > 1
-      and static_cast<std::size_t>(element->num_sub_elements()) != bs)
+  if (element->is_mixed())
   {
     throw std::runtime_error(
         "Interpolation from mixed spaces is not supported. Interpolate "
@@ -318,8 +318,14 @@ void transfer_to_particles(
   const std::size_t basis_value_size = (bs == 1) ? value_size : 1;
   const bool identity_map
       = element->map_type() == basix::maps::type::identity;
-  std::shared_ptr<const dolfinx::fem::DofMap> dofmap = V->dofmap();
   std::span<const T> coefficients = f->x()->array();
+
+  // A cell's coefficients are gathered by the DoF map's block size,
+  // which is the element's, or one in a subspace, whose DoF map lists
+  // every component's DoF: either way in the order (basis function,
+  // block)
+  std::shared_ptr<const dolfinx::fem::DofMap> dofmap = V->dofmap();
+  const std::size_t bs_dof = dofmap->bs();
 
   // The components of a particle's datum that block k is written to:
   // component k, or for a symmetric tensor, whose blocks are its lower
@@ -423,9 +429,10 @@ void transfer_to_particles(
         continue;
 
       std::span<const std::int32_t> dofs = dofmap->cell_dofs(c);
-      for (std::size_t i = 0; i < space_dimension; ++i)
-        for (std::size_t k = 0; k < bs; ++k)
-          cell_coefficients[i * bs + k] = coefficients[dofs[i] * bs + k];
+      for (std::size_t i = 0; i < dofs.size(); ++i)
+        for (std::size_t k = 0; k < bs_dof; ++k)
+          cell_coefficients[i * bs_dof + k]
+              = coefficients[dofs[i] * bs_dof + k];
       apply_dof_transformation(cell_coefficients, cell_info, c, 1);
 
       // A push-forward needs the Jacobian: the cell's, if it is
@@ -547,8 +554,7 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
   assert(element);
   const int block_size = element->block_size();
 
-  if (element->num_sub_elements() > 1
-      and element->num_sub_elements() != block_size)
+  if (element->is_mixed())
   {
     throw std::runtime_error(
         "Projection onto mixed spaces is not supported. Project onto each "
