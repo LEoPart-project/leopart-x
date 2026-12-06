@@ -241,9 +241,13 @@ namespace impl
 /// \p combine is a template parameter because storing by way of the
 /// combining loop, with scales zero and one, is measurably slower than
 /// assigning.
+///
+/// The particles are given as Particles holds them, and need not be in
+/// one: the particles of cell c are [offsets[c], offsets[c + 1]) of the
+/// positions \p x and of \p field.
 template <bool combine, std::floating_point T, std::floating_point U>
 void interpolate_at_particles(
-  const Particles<U>& particles, Field<T>& field,
+  std::span<const std::int32_t> offsets, const Field<U>& x, Field<T>& field,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const T field_scale, const T f_scale, const double tol, const int maxit)
 {
@@ -337,12 +341,10 @@ void interpolate_at_particles(
           mdspan_t<T, 2>, mdspan_t<const T, 2>, mdspan_t<const U, 2>,
           mdspan_t<const U, 2>>();
 
-  // The particles of cell c are [offsets[c], offsets[c + 1])
-  std::span<const std::int32_t> offsets = particles.cell_offsets();
-  const std::int32_t ncells = particles.num_cells();
+  const std::int32_t ncells = static_cast<std::int32_t>(offsets.size()) - 1;
   const std::span<T> u = field.data();
   [[maybe_unused]] const bool keep = field_scale != 0;
-  CellPullBack<U> pull(*mesh, particles.x(), tol, maxit);
+  CellPullBack<U> pull(*mesh, x, tol, maxit);
 
   // Work arrays of a batch: its particles' reference coordinates, shape
   // (number of particles, tdim), and the basis at them, shape (number
@@ -535,8 +537,8 @@ void transfer_to_particles(
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
 {
-  impl::interpolate_at_particles<false, T, U>(particles, field, f, T(0), T(1),
-                                              tol, maxit);
+  impl::interpolate_at_particles<false, T, U>(
+    particles.cell_offsets(), particles.x(), field, f, T(0), T(1), tol, maxit);
 }
 
 /// As transfer_to_particles(), combining the function's value with the
@@ -567,8 +569,9 @@ void accumulate_to_particles(
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
 {
-  impl::interpolate_at_particles<true, T, U>(particles, field, f, field_scale,
-                                             f_scale, tol, maxit);
+  impl::interpolate_at_particles<true, T, U>(
+    particles.cell_offsets(), particles.x(), field, f, field_scale, f_scale,
+    tol, maxit);
 }
 
 /// Transfer the provided particle field data to the finite element

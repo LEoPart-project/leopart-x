@@ -220,6 +220,25 @@ public:
   /// @note Changes particle indices (see the class description).
   void delete_particles(std::span<const std::int32_t> pidxs);
 
+  /// Delete particles and add particles, as delete_particles() followed
+  /// by add_particles() do, with one sort in place of two. A process
+  /// that neither deletes nor adds a particle does not sort. Collective,
+  /// as add_particles() is.
+  ///
+  /// @param pidxs Indices of the particles to delete
+  /// @param x Positions of the new particles, as for add_particles()
+  /// @param cells Cell containing each new particle
+  /// @param values Initial values of some fields, as for add_particles()
+  /// @return Index of each new particle, in the order given
+  /// @throws std::out_of_range, std::invalid_argument as
+  /// delete_particles() and add_particles() do
+  /// @note Changes particle indices (see the class description).
+  /// New particles follow the remaining particles of their cell.
+  std::vector<std::int32_t> delete_and_add_particles(
+    std::span<const std::int32_t> pidxs, std::span<const T> x,
+    std::span<const std::int32_t> cells,
+    std::span<const InitialValues> values = {});
+
   /// Number of fields, excluding the positions x()
   std::int32_t num_fields() const
   {
@@ -591,22 +610,6 @@ public:
   /// @note Changes particle indices (see the class description).
   void relocate_refined(const dolfinx::mesh::Mesh<T>& mesh,
                         std::span<const std::int32_t> parent_cell);
-
-  /// @brief Generate particles such that a minimum number per mesh cell
-  /// is available
-  ///
-  /// @note The underlying particles are assumed to be configured for
-  ///       the provided mesh. Consider relocating particles prior to call.
-  /// @note Collective over comm(), to assign the new particles' global
-  ///       IDs.
-  ///
-  /// @param[in] np_per_cell Minimum number of particles per cell
-  /// @param[in] key The index of a cell that selects its sequence of
-  /// points, as generation::mesh_fill takes it
-  /// @throws std::runtime_error as generation::mesh_fill does
-  void generate_minimum_particles_per_cell(
-    const dolfinx::mesh::Mesh<T>& mesh, const std::size_t np_per_cell,
-    generation::CellKey key = generation::CellKey::original_index);
 
 private:
   /// The alternative Field<U> of \p f

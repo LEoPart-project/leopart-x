@@ -340,7 +340,8 @@ def test_new_particles_start_with_zero_data(cell_type, dtype):
 
     emptied_cell = 0
     delete_cell_particles(ptcls, emptied_cell)
-    ptcls.generate_minimum_particles_per_cell(mesh._cpp_object, np_per_cell)
+    pyleopart.balance_particles_per_cell(
+        ptcls, mesh._cpp_object, np_per_cell, np.iinfo(np.int32).max)
 
     pidxs = active_indices(ptcls)
     cells = particle_cells(ptcls, pidxs)
