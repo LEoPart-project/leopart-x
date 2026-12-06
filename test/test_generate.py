@@ -235,9 +235,11 @@ def test_minimum_particles_per_cell_of_a_submesh(dtype):
         submesh.comm, np.empty((0, mesh.geometry.dim), dtype=dtype),
         np.empty(0, dtype=np.int32))
     with pytest.raises(RuntimeError, match="original indices"):
-        ptcls.generate_minimum_particles_per_cell(submesh._cpp_object, num_p)
-    ptcls.generate_minimum_particles_per_cell(
-        submesh._cpp_object, num_p, key=pyleopart.CellKey.global_index)
+        pyleopart.balance_particles_per_cell(
+            ptcls, submesh._cpp_object, num_p, num_p)
+    pyleopart.balance_particles_per_cell(
+        ptcls, submesh._cpp_object, num_p, num_p,
+        key=pyleopart.CellKey.global_index)
     assert ptcls.x().data().shape[0] == num_p * num_cells
 
 

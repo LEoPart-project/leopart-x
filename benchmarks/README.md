@@ -11,6 +11,7 @@ show its gain, or at least no loss, here.
 | `bench_project.py` | `transfer_to_function` onto a scalar DG function |
 | `bench_relocate.py` | moving particles, then `relocate` (`--method walk`) or `relocate_bbox` (`--method bbox`), with `--motion small` or `reflect` |
 | `bench_rk.py` | one explicit Runge–Kutta step (`--rk-order 1` to `4`), with `--low-storage` by the low-storage method of that order |
+| `bench_balance.py` | `balance_particles_per_cell`, filling `--fraction` of the cells from half the particles of the others and cutting the same fraction down from twice as many; `--fraction 0` is a call that finds every cell within the bounds |
 
 ## Running
 

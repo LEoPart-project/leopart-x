@@ -6,6 +6,7 @@
 #include "Field.h"
 #include "Particles.h"
 #include "advect.h"
+#include "balance.h"
 #include "generation.h"
 #include "io.h"
 #include "transfer.h"
@@ -546,21 +547,6 @@ void declare_particles(nb::module_& m)
            "so a particle kept just outside the domain may be deleted by "
            "the next relocation on mesh. Create the relocation trees of "
            "mesh before relocating on it. Collective.")
-      .def("generate_minimum_particles_per_cell",
-           [](Particles<T>& self,
-              const dolfinx::mesh::Mesh<T>& mesh,
-              const std::size_t np_per_cell,
-              leopart::generation::CellKey key)
-           {
-             self.generate_minimum_particles_per_cell(mesh, np_per_cell,
-                                                      key);
-           },
-           nb::arg("mesh"), nb::arg("np_per_cell"),
-           nb::arg("key") = leopart::generation::CellKey::original_index,
-           "Generate particles at random positions in each owned cell of "
-           "mesh that holds fewer than np_per_cell, to make them up to "
-           "np_per_cell, as an unseeded mesh_fill with this key does. "
-           "Collective.")
       .def("field_exists",
            [](const Particles<T>& self, const std::string& name)
            { return self.field_exists(name); },
@@ -653,6 +639,39 @@ void declare_particles(nb::module_& m)
           return as_nbarray(std::move(cells), {n});
         },
         nb::arg("f"), nb::arg("particles"));
+  m.def("balance_particles_per_cell",
+        [](Particles<T>& pax, const dolfinx::mesh::Mesh<T>& mesh,
+           std::int32_t np_min, std::int32_t np_max,
+           const std::vector<
+             std::pair<std::string,
+                       std::shared_ptr<dolfinx::fem::Function<T>>>>&
+             functions,
+           leopart::generation::CellKey key)
+        {
+          std::vector<leopart::balance::FieldFunction<T>> field_functions;
+          for (const auto& [name, f] : functions)
+            field_functions.emplace_back(pax.field_handle(name), f);
+          return leopart::balance::particles_per_cell<T>(
+            pax, mesh, np_min, np_max, field_functions, key);
+        },
+        nb::arg("particles"), nb::arg("mesh"), nb::arg("np_min"),
+        nb::arg("np_max"),
+        nb::arg("functions")
+          = std::vector<
+            std::pair<std::string,
+                      std::shared_ptr<dolfinx::fem::Function<T>>>>(),
+        nb::arg("key") = leopart::generation::CellKey::original_index,
+        "Bound the number of particles in each owned cell of mesh. A "
+        "cell holding fewer than np_min is made up to np_min with "
+        "particles at random positions, as an unseeded mesh_fill with "
+        "this key gives them; a cell holding more than np_max is cut "
+        "down to np_max by deleting particles evenly spaced through its "
+        "range of indices. functions lists (field name, function) "
+        "pairs: a new particle's datum of the field is the function at "
+        "the particle, and its data of fields not listed are zero. "
+        "Relocate the particles first. Returns the numbers of particles "
+        "deleted and added on this process. Changes particle indices. "
+        "Collective.");
   m.def("transfer_to_particles",
         [](const Particles<T>& pax, Field<T>& field,
            std::shared_ptr<dolfinx::fem::Function<T>> f)

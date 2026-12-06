@@ -367,6 +367,16 @@ std::vector<std::int32_t> Particles<T>::add_particles(
   std::span<const T> x, std::span<const std::int32_t> cells,
   std::span<const InitialValues> values)
 {
+  return delete_and_add_particles({}, x, cells, values);
+}
+//------------------------------------------------------------------------
+template <std::floating_point T>
+std::vector<std::int32_t> Particles<T>::delete_and_add_particles(
+  std::span<const std::int32_t> pidxs, std::span<const T> x,
+  std::span<const std::int32_t> cells,
+  std::span<const InitialValues> values)
+{
+  check_indices(pidxs);
   const std::size_t xdim = _x.value_size();
   if (x.size() != cells.size() * xdim)
     throw std::invalid_argument(
@@ -404,6 +414,11 @@ std::vector<std::int32_t> Particles<T>::add_particles(
 
   std::vector<std::int64_t> ids(cells.size());
   assign_new_global_ids(ids);
+  if (pidxs.empty() and cells.empty())
+    return {};
+
+  for (const std::int32_t p : pidxs)
+    _particle_to_cell[p] = INVALID_CELL;
   sort_by_cell(num_cells(), {.cells = cells,
                              .x = x,
                              .x_stride = xdim,
@@ -417,10 +432,10 @@ std::vector<std::int32_t> Particles<T>::add_particles(
     ++next[c];
   for (std::int32_t c = 0; c < num_cells(); ++c)
     next[c] = _cell_offsets[c + 1] - next[c];
-  std::vector<std::int32_t> pidxs(cells.size());
+  std::vector<std::int32_t> added(cells.size());
   for (std::size_t i = 0; i < cells.size(); ++i)
-    pidxs[i] = next[cells[i]]++;
-  return pidxs;
+    added[i] = next[cells[i]]++;
+  return added;
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
@@ -1260,45 +1275,6 @@ void Particles<T>::relocate_refined(const dolfinx::mesh::Mesh<T>& mesh,
   }
 
   sort_by_cell(num_cells1);
-}
-//------------------------------------------------------------------------
-template <std::floating_point T>
-void Particles<T>::generate_minimum_particles_per_cell(
-  const dolfinx::mesh::Mesh<T>& mesh,
-  const std::size_t np_per_cell,
-  const generation::CellKey key)
-{
-  const std::int32_t num_cells = mesh.topology()->index_map(
-    mesh.topology()->dim())->size_local();
-
-  std::vector<std::int32_t> cells_to_populate;
-  std::vector<std::int32_t> np_per_cell_vec;
-  for (std::int32_t c = 0; c < num_cells; ++c)
-  {
-    const std::size_t np_cell = (c < this->num_cells())
-      ? _cell_offsets[c + 1] - _cell_offsets[c] : 0;
-    if (np_cell >= np_per_cell)
-      continue;
-
-    cells_to_populate.push_back(c);
-    np_per_cell_vec.push_back(
-      static_cast<std::int32_t>(np_per_cell - np_cell));
-  }
-
-  const auto [xp_new, p2cell_new] = leopart::generation::mesh_fill(
-    mesh, np_per_cell_vec, cells_to_populate, std::nullopt, key);
-
-  // Generated points have gdim components, whereas the particles may
-  // store a different number (e.g. 2D positions padded to 3 components),
-  // which Field::gather truncates or pads with zeros
-  std::vector<std::int64_t> ids(p2cell_new.size());
-  assign_new_global_ids(ids);
-  sort_by_cell(num_cells, {.cells = p2cell_new,
-                           .x = xp_new,
-                           .x_stride = static_cast<std::size_t>(
-                             mesh.geometry().dim()),
-                           .global_ids = ids,
-                           .fields = {}});
 }
 //------------------------------------------------------------------------
 template class leopart::Particles<float>;

@@ -79,6 +79,8 @@ LEOPART_TIMERS = [
     "leopart::Particles::relocate_bbox_on_proc",
     "leopart::Particles::relocate_bbox_on_proc collisions",
     "leopart::Particles::sort_by_cell",
+    "leopart::balance::particles_per_cell",
+    "leopart::generation::mesh_fill",
     _INTERPOLATE,
     f"{_INTERPOLATE} pull back",
     f"{_INTERPOLATE} tabulate",
