@@ -248,4 +248,4 @@ def test_low_storage_step_does_not_read_the_register(dtype):
     assert np.all(np.isfinite(positions[1]))
     assert np.array_equal(positions[0], positions[1])
     # Positions keep their third component on a 2D mesh
-    assert np.all(positions[0][:, 2] == 0.0)
+    assert not np.any(positions[0][:, 2])
