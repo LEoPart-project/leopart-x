@@ -576,8 +576,9 @@ void rk(
 /// Explicit Runge-Kutta step of the particles' positions by a method
 /// in low-storage form (see LowStorageTableau). Each stage interpolates
 /// the velocity into the register, moves the particles and relocates
-/// them. The step itself allocates nothing for the particles; what the
-/// relocation allocates is its own.
+/// them. The step itself allocates no array of the particles' size:
+/// the interpolation allocates the work arrays of a batch of cells at
+/// each stage, and what the relocation allocates is its own.
 ///
 /// The relocation must not stop particles at facets (the stop_facets
 /// of Particles::relocate()): the register does not see a stop, so the
