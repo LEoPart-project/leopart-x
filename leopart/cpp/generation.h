@@ -5,8 +5,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
-#include <cinttypes>
+#include <cassert>
+#include <concepts>
+#include <cstdint>
+#include <limits>
+#include <numeric>
+#include <optional>
 #include <random>
 #include <span>
 #include <stdexcept>
@@ -23,51 +29,202 @@ namespace leopart
 namespace generation
 {
 
-// Forward declarations
-template<std::floating_point T>
-std::vector<T> random_reference(
-  const dolfinx::mesh::CellType celltype,
-  const std::size_t n, const std::size_t seed);
+/// A batch of mesh_fill is as many consecutive cells as are given at
+/// most this many points between them, and at least one cell: the
+/// geometry basis is tabulated at a batch's points in one call. The
+/// transfers' batch size (transfer::batch_size), not measured again
+/// here.
+constexpr std::size_t batch_size = 512;
 
-template<std::floating_point T>
-std::vector<T> random_reference_tetrahedron(
-  const std::size_t n, const std::size_t seed);
+/// The finaliser of SplitMix64 (Steele, Lea and Flood, 2014), a
+/// bijection of the 64-bit integers that mixes every bit of its
+/// argument into every bit of its result
+constexpr std::uint64_t mix64(std::uint64_t z)
+{
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9u;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBu;
+  return z ^ (z >> 31);
+}
 
-template<std::floating_point T>
-std::vector<T> random_reference_triangle(
-  const std::size_t n, const std::size_t seed);
-
-template<std::floating_point T>
-std::vector<T> random_reference_cube(
-  const std::size_t n, const std::size_t gdim, const std::size_t seed);
-
-/// Create a set of points, distributed pro rata to the cell volumes.
+/// The SplitMix64 random number generator, with a sequence for each
+/// pair of a seed and a stream.
 ///
-/// @todo `dolfinx::fem::CoordinateElement::tabulate` performance is slow
+/// Its state is one integer, so starting a sequence costs two calls of
+/// mix64, where seeding a `std::mt19937` fills 624 words: mesh_fill
+/// starts one for each cell. The numbers are defined here and not by
+/// the standard library, whose distributions differ between
+/// implementations, so that a seed gives the same points everywhere.
+class SplitMix64
+{
+public:
+  /// Start the sequence of a seed and a stream
+  void seed(std::uint64_t seed, std::uint64_t stream)
+  {
+    _state = mix64(mix64(seed + increment) + stream);
+  }
+
+  /// The next 64 random bits
+  std::uint64_t operator()() { return mix64(_state += increment); }
+
+  /// The next number, uniformly distributed in [0, 1): the leading bits
+  /// of the next 64 as a fraction, as many as the type's mantissa
+  /// holds. The `float` of a sequence is therefore its `double`
+  /// rounded down.
+  template <std::floating_point T>
+  T uniform()
+  {
+    constexpr int digits = std::numeric_limits<T>::digits;
+    constexpr T scale = T(1) / static_cast<T>(std::uint64_t(1) << digits);
+    return static_cast<T>((*this)() >> (64 - digits)) * scale;
+  }
+
+private:
+  static constexpr std::uint64_t increment = 0x9E3779B97F4A7C15u;
+  std::uint64_t _state = 0;
+};
+
+/// Fill an array with points at random positions, uniformly
+/// distributed, in the reference triangle
 ///
-/// @note Particles are generated in process owned cells only
+/// @param[in,out] rng The generator, which is advanced
+/// @param[out] X The points, shape (number of points, 2), row major
+template <std::floating_point T>
+void random_reference_triangle(SplitMix64& rng, std::span<T> X)
+{
+  for (std::size_t i = 0; i + 1 < X.size(); i += 2)
+  {
+    T x = rng.uniform<T>();
+    T y = rng.uniform<T>();
+
+    // Fold the unit square into the triangle
+    if (x + y > 1)
+    {
+      x = 1 - x;
+      y = 1 - y;
+    }
+    X[i] = x;
+    X[i + 1] = y;
+  }
+}
+
+/// Fill an array with points at random positions, uniformly
+/// distributed, in the reference tetrahedron
+///
+/// @param[in,out] rng The generator, which is advanced
+/// @param[out] X The points, shape (number of points, 3), row major
+template <std::floating_point T>
+void random_reference_tetrahedron(SplitMix64& rng, std::span<T> X)
+{
+  for (std::size_t i = 0; i + 2 < X.size(); i += 3)
+  {
+    T x = 2 * rng.uniform<T>() - 1;
+    T y = 2 * rng.uniform<T>() - 1;
+    T z = 2 * rng.uniform<T>() - 1;
+
+    // Fold the cube (-1, 1)^3 into the tetrahedron
+    if ((x + z) > 0)
+    {
+      x = -x;
+      z = -z;
+    }
+
+    if ((y + z) > 0)
+    {
+      z = -z - x - 1;
+      y = -y;
+    }
+    else if ((x + y + z) > -1)
+    {
+      x = -x - z - 1;
+      y = -y - z - 1;
+    }
+
+    X[i] = (1 + x) / 2;
+    X[i + 1] = (1 + y) / 2;
+    X[i + 2] = (1 + z) / 2;
+  }
+}
+
+/// Fill an array with points at random positions, uniformly
+/// distributed, in the reference quadrilateral or hexahedron,
+/// \f( [0, 1)^d \f)
+///
+/// @param[in,out] rng The generator, which is advanced
+/// @param[out] X The points, shape (number of points, d), row major
+template <std::floating_point T>
+void random_reference_cube(SplitMix64& rng, std::span<T> X)
+{
+  for (T& Xi : X)
+    Xi = rng.uniform<T>();
+}
+
+/// Fill an array with points at random positions, uniformly
+/// distributed, in the reference cell
+///
+/// @param[in] celltype The cell type: a triangle, a quadrilateral, a
+/// tetrahedron or a hexahedron
+/// @param[in,out] rng The generator, which is advanced
+/// @param[out] X The points, shape (number of points, tdim), row major
+/// @throws std::runtime_error for any other cell type
+template <std::floating_point T>
+void random_reference(
+  dolfinx::mesh::CellType celltype, SplitMix64& rng, std::span<T> X)
+{
+  switch (celltype)
+  {
+  case dolfinx::mesh::CellType::triangle:
+    return random_reference_triangle(rng, X);
+  case dolfinx::mesh::CellType::tetrahedron:
+    return random_reference_tetrahedron(rng, X);
+  case dolfinx::mesh::CellType::quadrilateral:
+  case dolfinx::mesh::CellType::hexahedron:
+    return random_reference_cube(rng, X);
+  default:
+    throw std::runtime_error("Unsupported cell type");
+  }
+}
+
+/// Create points at random positions in cells of the mesh, uniformly
+/// distributed in each cell's reference coordinates.
+///
+/// A cell's points depend only on the seed and on the cell's index in
+/// the mesh as it was created (`Topology::original_cell_index`): they
+/// are a sequence of the cell's own, of which the cell is given the
+/// first `np_per_cell[i]`. So a seed gives each cell the same points
+/// however the mesh is partitioned, whichever other cells are filled
+/// and in whatever order, up to rounding in the tabulated geometry
+/// basis, and a cell given more points keeps those it had. It follows
+/// that filling a cell twice with one seed gives the same points twice.
+///
+/// @note Particles are generated in the cells given, which need not be
+/// owned
 ///
 /// @tparam T Position data type
 /// @param mesh Finite element mesh
 /// @param[in] np_per_cell Number of particles per cell
 /// @param[in] cells The cells in which to generate particles
+/// @param[in] seed The seed. Without one, each call on each process
+/// draws its own from `std::random_device`.
 ///
-/// @return tuple with point coordinates, cell indices
+/// @return tuple with point coordinates, shape (number of points,
+/// gdim), row major, and cell indices, in the order of `cells`
+/// @throws std::runtime_error if the mesh has more than one cell type,
+/// or one that random_reference does not take
 template<std::floating_point T>
 std::tuple<std::vector<T>, std::vector<std::int32_t>>
 mesh_fill(
   const dolfinx::mesh::Mesh<T>& mesh,
   std::span<const std::int32_t> np_per_cell,
   std::span<const std::int32_t> cells,
-  const std::optional<std::size_t>& seed_int = std::nullopt)
+  const std::optional<std::size_t>& seed = std::nullopt)
 {
   if (np_per_cell.size() != cells.size())
     throw std::runtime_error(
       "Length of cells (" + std::to_string(cells.size()) + ") "
       "and particles per cell (" + std::to_string(np_per_cell.size()) + ") "
       "must be same");
-  
-  namespace md = dolfinx::md;
+
+  dolfinx::common::Timer timer("leopart::generation::mesh_fill");
 
   // Geometric and topological dimensions
   const std::size_t gdim = mesh.geometry().dim();
@@ -78,63 +235,96 @@ mesh_fill(
     throw std::runtime_error("Mixed topology not supported");
   const dolfinx::fem::CoordinateElement<T>& cmap
     = mesh.geometry().cmaps().front();
-  const std::vector<dolfinx::mesh::CellType> celltype
-    = mesh.topology()->cell_types();
+  const dolfinx::mesh::CellType celltype
+    = mesh.topology()->cell_types().front();
 
   // Prepare cell geometry
   auto x_dofmap = mesh.geometry().dofmaps().front();
   const std::size_t num_dofs_g = cmap.dim();
   std::span<const T> x_g = mesh.geometry().x();
 
-  using mdspan2_t = leopart::utils::mdspan_t<T, 2>;
-  using cmdspan4_t = leopart::utils::mdspan_t<const T, 4>;
+  // The index of each cell, ghosts too, in the mesh as it was created,
+  // which does not depend on the partition
+  std::span<const std::int64_t> original_cell
+    = mesh.topology()->original_cell_index.front();
+
+  SplitMix64 rng;
+  const std::uint64_t seed_value
+    = seed.has_value() ? *seed : std::random_device{}();
 
   // Data to be returned
-  std::vector<std::int32_t> p_cells;
-  std::vector<T> xp_all;
+  const std::size_t num_points = std::accumulate(
+    np_per_cell.begin(), np_per_cell.end(), std::size_t(0));
+  std::vector<T> xp_all(num_points * gdim);
+  std::vector<std::int32_t> p_cells(num_points);
 
-  const std::size_t idxs = cells.size();
-  for (std::size_t i = 0; i < idxs; ++i)
+  // Work arrays of a batch: its points' reference coordinates, shape
+  // (points, tdim), and the geometry basis at them, shape (points,
+  // num_dofs_g), which grow to the largest batch; and a cell's nodes
+  // relative to its first, shape (num_dofs_g, gdim)
+  std::vector<T> X_b;
+  std::vector<T> phi_b;
+  std::vector<T> coordinate_dofs_b(num_dofs_g * gdim);
+
+  // The first point of the batch among all points
+  std::size_t p0 = 0;
+  for (std::size_t i0 = 0; i0 < cells.size();)
   {
-    const std::int32_t c = cells[i];
-    const std::size_t np = static_cast<std::size_t>(np_per_cell[i]);
+    // The batch is the cells [i0, i1)
+    std::size_t i1 = i0;
+    std::size_t batch_np = 0;
+    do
+    {
+      batch_np += np_per_cell[i1];
+      ++i1;
+    } while (i1 < cells.size()
+             and batch_np + np_per_cell[i1] <= batch_size);
 
-    // Generate coordinates on reference element
-    const std::array<std::size_t, 2> Xshape = {np, tdim};
-    const std::size_t seed = seed_int.value_or(std::random_device{}());
-    const std::vector<T> X = random_reference<T>(celltype[0], np, seed);
+    // Each cell's points on the reference cell, from the cell's own
+    // sequence
+    X_b.resize(batch_np * tdim);
+    for (std::size_t i = i0, q = 0; i < i1; ++i)
+    {
+      const std::size_t np = np_per_cell[i];
+      rng.seed(seed_value, original_cell[cells[i]]);
+      random_reference(
+        celltype, rng, std::span<T>(X_b.data() + q * tdim, np * tdim));
+      q += np;
+    }
 
-    // Physical coordinates of the generated points
-    std::vector<T> x_b(np * gdim);
-    mdspan2_t x(x_b.data(), np, gdim);
+    // The geometry basis at every point of the batch
+    phi_b.resize(batch_np * num_dofs_g);
+    if (batch_np > 0)
+      cmap.tabulate(0, X_b, {batch_np, tdim}, phi_b);
 
-    std::vector<T> coordinate_dofs_b(num_dofs_g * gdim);
-    mdspan2_t coordinate_dofs(coordinate_dofs_b.data(), num_dofs_g, gdim);
-
-    const std::array<std::size_t, 4> phi_shape
-        = cmap.tabulate_shape(0, Xshape[0]);
-    std::vector<T> phi_b(std::reduce(
-      phi_shape.begin(), phi_shape.end(), std::size_t(1), std::multiplies{}));
-    cmdspan4_t phi_full(phi_b.data(), phi_shape);
-    auto phi = md::submdspan(phi_full, 0, md::full_extent, md::full_extent, 0);
-
-    cmap.tabulate(0, X, Xshape, phi_b);
-
-    // Push forward relative to the cell's first node, so that float32
+    // Push forward relative to each cell's first node, so that float32
     // points are not rounded outside their cell (see
     // utils::cell_nodes_relative_to_first)
-    const std::array<T, 3> origin
-      = leopart::utils::cell_nodes_relative_to_first<T>(
-        x_g, x_dofmap, c, gdim, coordinate_dofs_b);
-    cmap.push_forward(x, coordinate_dofs, phi);
-    for (std::size_t p = 0; p < np; ++p)
-      for (std::size_t j = 0; j < gdim; ++j)
-        x(p, j) += origin[j];
+    const T* phi = phi_b.data();
+    T* x = xp_all.data() + p0 * gdim;
+    for (std::size_t i = i0; i < i1; ++i)
+    {
+      const std::int32_t c = cells[i];
+      const std::size_t np = np_per_cell[i];
+      const std::array<T, 3> origin
+        = leopart::utils::cell_nodes_relative_to_first<T>(
+          x_g, x_dofmap, c, gdim, coordinate_dofs_b);
+      for (std::size_t p = 0; p < np; ++p, phi += num_dofs_g, x += gdim)
+      {
+        for (std::size_t j = 0; j < gdim; ++j)
+        {
+          // The first node, relative to itself, is zero
+          T xj = 0;
+          for (std::size_t k = 1; k < num_dofs_g; ++k)
+            xj += phi[k] * coordinate_dofs_b[k * gdim + j];
+          x[j] = origin[j] + xj;
+        }
+      }
+      std::fill_n(p_cells.begin() + p0, np, c);
+      p0 += np;
+    }
 
-    // Fill data to be returned
-    xp_all.insert(xp_all.end(), x_b.begin(), x_b.end());
-    const std::vector<int> npcells(np, c);
-    p_cells.insert(p_cells.end(), npcells.begin(), npcells.end());
+    i0 = i1;
   }
 
   return {std::move(xp_all), std::move(p_cells)};
@@ -157,146 +347,6 @@ mesh_fill(
   const std::vector<std::int32_t> np_per_cell_vec(
     num_cells, static_cast<std::int32_t>(np_per_cell));
   return mesh_fill(mesh, np_per_cell_vec, cells, seed);
-}
-
-/// Create a set of n points at random positions within the cell.
-///
-/// @tparam Position data type
-/// @param[in] celltype The DOLFINx cell type
-/// @param[in] n Number of particles per cell
-///
-/// @return Array of \f(\mathbb{R}^d\f)-coordinates
-template<std::floating_point T>
-std::vector<T> random_reference(
-  const dolfinx::mesh::CellType celltype,
-  const std::size_t n, const std::size_t seed)
-{
-  if (celltype == dolfinx::mesh::CellType::triangle)
-    return random_reference_triangle<T>(n, seed);
-  if (celltype == dolfinx::mesh::CellType::tetrahedron)
-    return random_reference_tetrahedron<T>(n, seed);
-  if (celltype == dolfinx::mesh::CellType::quadrilateral)
-    return random_reference_cube<T>(n, 2, seed);
-  if (celltype == dolfinx::mesh::CellType::hexahedron)
-    return random_reference_cube<T>(n, 3, seed);
-
-  throw std::runtime_error("Unsupported cell type");
-  return std::vector<T>{};
-}
-
-/// Create a set of n points at random positions within the reference
-/// tetrahedron
-///
-/// @tparam T Position data type
-/// @param[in] n Number of particles
-///
-/// @return Array of \f(\mathbb{R}^3\f)-coordinates
-template<std::floating_point T>
-std::vector<T> random_reference_tetrahedron(
-  const std::size_t n, const std::size_t seed)
-{
-  const std::size_t gdim = 3;
-  std::vector<T> p(n * gdim, 1.0);
-  std::vector<T> r(gdim);
-
-  std::mt19937 rgen(seed);
-  std::uniform_real_distribution<T> dist(-1.0, 1.0);
-
-  for (std::size_t i = 0; i < n; ++i)
-  {
-    std::generate(r.begin(), r.end(),
-                  [&dist, &rgen]() { return dist(rgen); });
-    T& x = r[0];
-    T& y = r[1];
-    T& z = r[2];
-
-    // Fold cube into tetrahedron
-    if ((x + z) > 0)
-    {
-      x = -x;
-      z = -z;
-    }
-
-    if ((y + z) > 0)
-    {
-      z = -z - x - 1;
-      y = -y;
-    }
-    else if ((x + y + z) > -1)
-    {
-      x = -x - z - 1;
-      y = -y - z - 1;
-    }
-
-    const auto p_row = &p[i * gdim];
-    for (std::size_t j = 0; j < gdim; ++j)
-      p_row[j] += r[j];
-  }
-
-  for (T& val : p)
-    val /= 2.0;
-  return p;
-}
-
-/// Create a set of n points at random positions within the reference
-/// triangle
-///
-/// @tparam T Position data type
-/// @param[in] n Number of particles
-///
-/// @return Array of \f(\mathbb{R}^2\f)-coordinates
-template<std::floating_point T>
-std::vector<T> random_reference_triangle(
-  const std::size_t n, const std::size_t seed)
-{
-  const std::size_t gdim = 2;
-  std::vector<T> p(n * gdim);
-
-  std::mt19937 rgen(seed);
-  std::uniform_real_distribution<T> dist(-1.0, 1.0);
-
-  std::generate(p.begin(), p.end(), [&dist, &rgen]() { return dist(rgen); });
-
-  for (std::size_t i = 0; i < n; ++i)
-  {
-    std::span x(p.begin() + i * gdim, gdim);
-    if (x[0] + x[1] > 0.0)
-    {
-      x[0] = (1 - x[0]);
-      x[1] = (1 - x[1]);
-    }
-    else
-    {
-      x[0] = (1 + x[0]);
-      x[1] = (1 + x[1]);
-    }
-  }
-  
-  for (T& val : p)
-    val /= 2.0;
-  return p;
-}
-
-/// Create a set of points in the given dimension, \f(d\f)
-/// at random positions within the reference domain \f( (0, 1)^d \f)
-///
-/// @tparam T Position data type
-/// @param[in] n Number of particles
-/// @param[in] gdim Spatial dimension
-///
-/// @return Array of \f(\mathbb{R}^d\f)-coordinates
-template<std::floating_point T>
-std::vector<T> random_reference_cube(
-  const std::size_t n, const std::size_t gdim,
-  const std::size_t seed)
-{
-  std::vector<T> p(n * gdim);
-
-  std::mt19937 rgen(seed);
-  std::uniform_real_distribution<T> dist(0.0, 1.0);
-
-  std::generate(p.begin(), p.end(), [&dist, &rgen]() { return dist(rgen); });
-  return p;
 }
 
 /// Create a set of points located at the DoF coordinates of a

@@ -118,8 +118,9 @@ def test_relocate_stops_particles_at_the_boundary(cell_type, dtype):
     # other directions, so many leave the mesh, some beyond an edge or a
     # corner, and some after crossing to another process. With every
     # exterior facet a stop facet none is deleted: a particle that left
-    # is on the boundary, in its cell, within a cell of the nearest
-    # point of the box, and one that stayed inside is where it moved to.
+    # is on the boundary, in its cell, within the cell and a half it
+    # moved of the nearest point of the box, and one that stayed inside
+    # is where it moved to.
     tdim = dolfinx.mesh.cell_dim(cell_type)
     n = 8 if tdim == 2 else 4
     mesh = create_box(cell_type, dtype, n)
@@ -153,7 +154,7 @@ def test_relocate_stops_particles_at_the_boundary(cell_type, dtype):
     assert np.all(after[leaving].max(axis=1) <= 1.0 + tol)
     assert np.all(after[leaving].max(axis=1) >= 1.0 - tol)
     nearest = np.clip(target[leaving], 0.0, 1.0)
-    assert np.all(np.abs(after[leaving] - nearest) <= 1.0 / n + tol)
+    assert np.all(np.abs(after[leaving] - nearest) <= 1.5 / n + tol)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

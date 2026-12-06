@@ -589,7 +589,9 @@ void declare_particles(nb::module_& m)
                                   mesh.geometry().dim());
         },
         nb::arg("mesh"), nb::arg("np_per_cell"),
-        nb::arg("seed").none() = nb::none());
+        nb::arg("seed").none() = nb::none(),
+        "Generate np_per_cell particles at random positions in each "
+        "owned cell, as mesh_fill(mesh, np_per_cell, cells, seed) does.");
   m.def("mesh_fill",
         [](const dolfinx::mesh::Mesh<T>& mesh,
            array_view<std::int32_t> np_per_cell,
@@ -605,7 +607,14 @@ void declare_particles(nb::module_& m)
         nb::arg("cells").noconvert(), nb::arg("seed").none() = nb::none(),
         "Generate np_per_cell[i] particles at random positions in each "
         "cells[i], both int32 arrays. Returns the positions, shape "
-        "(num_particles, gdim), and their cells, an int32 array.");
+        "(num_particles, gdim), and their cells, an int32 array. A "
+        "cell's particles depend only on the seed and on the cell's "
+        "index in the mesh as it was created "
+        "(mesh.topology.original_cell_index), so a seed gives each cell "
+        "the same particles, up to rounding, however the mesh is "
+        "partitioned and whichever other cells are filled; a cell "
+        "filled twice with one seed is given the same particles twice. "
+        "Without a seed, each call on each process draws its own.");
   m.def("generate_at_dof_coords",
         [](const dolfinx::fem::FunctionSpace<T>& V)
         {
@@ -903,20 +912,27 @@ NB_MODULE(cpp, m)
   m.def("random_reference_tetrahedron",
         [](const std::size_t n, const std::size_t seed)
         {
-          std::vector<double> x
-            = leopart::generation::random_reference_tetrahedron<double>(
-              n, seed);
+          std::vector<double> x(n * 3);
+          leopart::generation::SplitMix64 rng;
+          rng.seed(seed, 0);
+          leopart::generation::random_reference_tetrahedron<double>(rng, x);
           return as_nbarray(std::move(x), {n, 3});
         },
-        nb::arg("n"), nb::arg("seed"));
+        nb::arg("n"), nb::arg("seed"),
+        "n points at random positions, uniformly distributed, in the "
+        "reference tetrahedron, shape (n, 3).");
   m.def("random_reference_triangle",
         [](const std::size_t n, const std::size_t seed)
         {
-          std::vector<double> x
-            = leopart::generation::random_reference_triangle<double>(n, seed);
+          std::vector<double> x(n * 2);
+          leopart::generation::SplitMix64 rng;
+          rng.seed(seed, 0);
+          leopart::generation::random_reference_triangle<double>(rng, x);
           return as_nbarray(std::move(x), {n, 2});
         },
-        nb::arg("n"), nb::arg("seed"));
+        nb::arg("n"), nb::arg("seed"),
+        "n points at random positions, uniformly distributed, in the "
+        "reference triangle, shape (n, 2).");
   // Advection Butcher Tableau
   using Tableau = leopart::advect::Tableau<double>;
   nb::class_<Tableau>(m, "ButcherTableau")

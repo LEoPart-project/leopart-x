@@ -10,17 +10,37 @@ import pytest
 
 import dolfinx
 import leopart.cpp as pyleopart
+from containment import reference_coordinates, reference_distance
+
+cell_types = [dolfinx.mesh.CellType.triangle,
+              dolfinx.mesh.CellType.tetrahedron,
+              dolfinx.mesh.CellType.quadrilateral,
+              dolfinx.mesh.CellType.hexahedron]
 
 
-def create_mesh(cell_type, dtype, n):
+def create_mesh(cell_type, dtype, n, comm=MPI.COMM_WORLD):
     mesh_fn = {
         2: dolfinx.mesh.create_unit_square,
         3: dolfinx.mesh.create_unit_cube
     }
 
     cell_dim = dolfinx.mesh.cell_dim(cell_type)
-    return mesh_fn[cell_dim](MPI.COMM_WORLD, *[n] * cell_dim,
+    return mesh_fn[cell_dim](comm, *[n] * cell_dim,
                              cell_type=cell_type, dtype=dtype)
+
+
+def deform(mesh):
+    """Move the mesh's nodes so that no cell is affine or a copy of
+    another, keeping the boundary where it is."""
+    x = mesh.geometry.x
+    gdim = mesh.geometry.dim
+    bump = np.prod(np.sin(np.pi * x[:, :gdim]), axis=1)
+    for j in range(gdim):
+        x[:, j] += 0.05 * bump * np.sin(3.0 * x[:, (j + 1) % gdim] + j)
+
+
+def num_owned_cells(mesh):
+    return mesh.topology.index_map(mesh.topology.dim).size_local
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -35,3 +55,131 @@ def test_simple_mesh_fill(dtype, cell_type):
     p = pyleopart.Particles(mesh.comm, x, c)
     assert p.x().data().shape[1] == mesh.geometry.dim
     assert np.all(p.x().data() == x)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", cell_types)
+def test_mesh_fill_points_are_in_their_cells(dtype, cell_type):
+    mesh = create_mesh(cell_type, dtype, n=3)
+    deform(mesh)
+    num_p = 20
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=3)
+
+    assert x.dtype == dtype and c.dtype == np.int32
+    assert x.shape == (num_p * num_owned_cells(mesh), mesh.geometry.dim)
+    assert np.array_equal(c, np.repeat(np.arange(num_owned_cells(mesh)),
+                                       num_p))
+    # The pull-back here is of points rounded to the mesh's dtype
+    assert np.all(reference_distance(mesh, c, x) <= 16 * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("cell_type", cell_types)
+def test_mesh_fill_gives_every_cell_its_own_points(cell_type):
+    mesh = create_mesh(cell_type, np.float64, n=3)
+    num_p = 4
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=1)
+    X = reference_coordinates(mesh, c, x).reshape(-1, num_p * x.shape[1])
+    # No two cells have the same layout in reference coordinates
+    assert np.unique(np.round(X, 8), axis=0).shape[0] == X.shape[0]
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", cell_types)
+def test_mesh_fill_depends_on_the_seed_only(dtype, cell_type):
+    mesh = create_mesh(cell_type, dtype, n=3)
+    num_p = 5
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=7)
+    x_again, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=7)
+    assert np.array_equal(x, x_again)
+
+    if x.shape[0] > 0:
+        x_other, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=8)
+        assert not np.any(np.all(x == x_other, axis=1))
+        x_unseeded, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p)
+        assert not np.any(np.all(x == x_unseeded, axis=1))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", cell_types)
+def test_mesh_fill_of_chosen_cells(dtype, cell_type):
+    """A cell's points are the first of its own sequence, whichever
+    other cells are filled, in whatever order and with however many
+    points, including none and more than a batch holds."""
+    mesh = create_mesh(cell_type, dtype, n=3)
+    deform(mesh)
+    num_cells = num_owned_cells(mesh)
+    max_p = 600
+    x_all, _ = pyleopart.mesh_fill(mesh._cpp_object, max_p, seed=5)
+    x_all = x_all.reshape(num_cells, max_p, -1)
+
+    rng = np.random.default_rng(seed=2)
+    cells = rng.permutation(num_cells).astype(np.int32)[:(num_cells + 1) // 2]
+    num_p = rng.choice([0, 1, 3, 40, max_p], cells.shape[0]).astype(np.int32)
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, cells, seed=5)
+
+    assert np.array_equal(c, np.repeat(cells, num_p))
+    assert x.shape == (np.sum(num_p), mesh.geometry.dim)
+    expected = np.concatenate(
+        [x_all[cell, :n] for cell, n in zip(cells, num_p)]
+        + [np.empty((0, mesh.geometry.dim), dtype=dtype)])
+    # Basis values may depend on the batch they are tabulated in
+    np.testing.assert_allclose(x, expected, rtol=0.0,
+                               atol=100 * np.finfo(dtype).eps)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", cell_types)
+def test_mesh_fill_does_not_depend_on_the_partition(dtype, cell_type):
+    """Each process compares the points of its cells with those of the
+    same cells of the same mesh held whole by one process."""
+    num_p = 6
+    mesh = create_mesh(cell_type, dtype, n=4)
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=4)
+
+    mesh_self = create_mesh(cell_type, dtype, n=4, comm=MPI.COMM_SELF)
+    x_self, _ = pyleopart.mesh_fill(mesh_self._cpp_object, num_p, seed=4)
+
+    # Cells of the whole mesh by their index in the mesh as created
+    original_self = mesh_self.topology.original_cell_index
+    cell_self = np.empty_like(original_self)
+    cell_self[original_self] = np.arange(original_self.shape[0])
+    owned = mesh.topology.original_cell_index[:num_owned_cells(mesh)]
+
+    x = x.reshape(owned.shape[0], num_p, -1)
+    x_self = x_self.reshape(original_self.shape[0], num_p, -1)
+    np.testing.assert_allclose(x, x_self[cell_self[owned]], rtol=0.0,
+                               atol=100 * np.finfo(dtype).eps)
+
+
+def test_mesh_fill_float32_points_are_float64_points_rounded():
+    cell_type = dolfinx.mesh.CellType.tetrahedron
+    x = [pyleopart.mesh_fill(
+        create_mesh(cell_type, dtype, n=2)._cpp_object, 10, seed=1)[0]
+        for dtype in (np.float32, np.float64)]
+    np.testing.assert_allclose(x[0], x[1], rtol=0.0,
+                               atol=100 * np.finfo(np.float32).eps)
+
+
+@pytest.mark.parametrize("generate, tdim", [
+    (pyleopart.random_reference_triangle, 2),
+    (pyleopart.random_reference_tetrahedron, 3)])
+def test_random_reference_simplex_is_uniform(generate, tdim):
+    n = 200000
+    X = generate(n, 1)
+    assert X.shape == (n, tdim)
+    assert np.array_equal(X, generate(n, 1))
+    assert not np.array_equal(X, generate(n, 2))
+
+    # Barycentric coordinates of points uniformly distributed in a
+    # simplex are each in [0, 1], with mean 1 / (tdim + 1) and variance
+    # tdim / ((tdim + 1)^2 (tdim + 2)), and any pair has covariance
+    # -1 / ((tdim + 1)^2 (tdim + 2))
+    lam = np.column_stack([1.0 - np.sum(X, axis=1), X])
+    assert np.all(lam >= 0.0) and np.all(lam <= 1.0)
+    variance = tdim / ((tdim + 1)**2 * (tdim + 2))
+    tol = 5.0 * np.sqrt(variance / n)
+    assert np.all(np.abs(np.mean(lam, axis=0) - 1.0 / (tdim + 1)) < tol)
+    cov = np.cov(lam.T)
+    expected = (np.eye(tdim + 1) * (tdim + 1) - 1.0) \
+        / ((tdim + 1)**2 * (tdim + 2))
+    assert np.all(np.abs(cov - expected) < 5.0 * variance / np.sqrt(n))
