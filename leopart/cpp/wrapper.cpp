@@ -737,18 +737,6 @@ void declare_particles(nb::module_& m)
         "The trees are of the mesh as it is now: create them again after "
         "moving the mesh's nodes or replacing the mesh. Collective over "
         "the mesh's communicator.");
-
-  // Utility functions
-  m.def("evaluate_basis_functions",
-        [](const dolfinx::fem::FunctionSpace<T>& V,
-           array_view<T, 2> x, array_view<std::int32_t> cells)
-        {
-          auto [basis, shape] = leopart::utils::evaluate_basis_functions<T>(
-            V, as_span(x), x.shape(1), as_span(cells));
-          return as_nbarray(std::move(basis), shape.size(), shape.data());
-        },
-        nb::arg("V"), nb::arg("x").noconvert(),
-        nb::arg("cells").noconvert());
 }
 } // namespace
 

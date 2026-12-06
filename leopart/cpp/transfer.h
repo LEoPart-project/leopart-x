@@ -30,18 +30,23 @@ using leopart::utils::mdspan_t;
 /// A timer of a section of a function that is entered many times: it
 /// runs only between resume() and stop(). A stopped timer registers
 /// nothing when destroyed, so it is flushed, also on a throw.
-struct SectionTimer
+class SectionTimer
 {
-  explicit SectionTimer(const std::string& name) : timer(name)
+public:
+  explicit SectionTimer(const std::string& name) : _timer(name)
   {
-    timer.stop();
+    _timer.stop();
   }
   ~SectionTimer()
   {
-    timer.stop();
-    timer.flush();
+    _timer.stop();
+    _timer.flush();
   }
-  dolfinx::common::Timer<> timer;
+  void resume() { _timer.resume(); }
+  void stop() { _timer.stop(); }
+
+private:
+  dolfinx::common::Timer<> _timer;
 };
 
 /// A batch of the transfers is as many consecutive cells as hold at
@@ -277,12 +282,9 @@ void transfer_to_particles(
 {
   const std::string timer_name = "leopart::transfer::transfer_to_particles";
   dolfinx::common::Timer timer(timer_name);
-  SectionTimer section_pull_back(timer_name + " pull back");
-  SectionTimer section_tabulate(timer_name + " tabulate");
-  SectionTimer section_evaluate(timer_name + " evaluate");
-  dolfinx::common::Timer<>& timer_pull_back = section_pull_back.timer;
-  dolfinx::common::Timer<>& timer_tabulate = section_tabulate.timer;
-  dolfinx::common::Timer<>& timer_evaluate = section_evaluate.timer;
+  SectionTimer timer_pull_back(timer_name + " pull back");
+  SectionTimer timer_tabulate(timer_name + " tabulate");
+  SectionTimer timer_evaluate(timer_name + " evaluate");
 
   std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V
       = f->function_space();
@@ -706,12 +708,9 @@ void transfer_to_function_l2_callback(
   check_l2_projection<T, U>(*f->function_space(), field);
 
   dolfinx::common::Timer timer(timer_name);
-  SectionTimer section_pull_back(timer_name + " pull back");
-  SectionTimer section_tabulate(timer_name + " tabulate");
-  SectionTimer section_solve(timer_name + " assemble and solve");
-  dolfinx::common::Timer<>& timer_pull_back = section_pull_back.timer;
-  dolfinx::common::Timer<>& timer_tabulate = section_tabulate.timer;
-  dolfinx::common::Timer<>& timer_solve = section_solve.timer;
+  SectionTimer timer_pull_back(timer_name + " pull back");
+  SectionTimer timer_tabulate(timer_name + " tabulate");
+  SectionTimer timer_solve(timer_name + " assemble and solve");
 
   std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh
       = f->function_space()->mesh();

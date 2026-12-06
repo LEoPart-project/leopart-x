@@ -25,6 +25,57 @@ def create_mesh(cell_type, dtype, n):
                              cell_type=cell_type, dtype=dtype)
 
 
+def eval_at_particles(f, p):
+    """The function at the particles' positions, evaluated by DOLFINx
+    point by point."""
+    x = p.x().data()
+    x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
+    x3[:, :x.shape[1]] = x
+    return f.eval(x3, p.particle_to_cell())
+
+
+FAR_ORIGIN = 100.0
+
+
+def mesh_far_from_the_origin(cell_type, dtype):
+    """A unit square or cube of cells 1/6 wide with its corner at
+    coordinates of 100. A pull-back whose rounding scales with the
+    coordinates, rather than the cells, loses two digits of each
+    particle's reference coordinates in float32."""
+    n = 6
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    corners = [[FAR_ORIGIN] * tdim, [FAR_ORIGIN + 1.0] * tdim]
+    create = {2: dolfinx.mesh.create_rectangle, 3: dolfinx.mesh.create_box}
+    return create[tdim](MPI.COMM_WORLD, corners, [n] * tdim,
+                        cell_type=cell_type, dtype=dtype)
+
+
+def linear_far_from_the_origin(x, tdim):
+    """Linear in the first tdim components of the position relative to
+    the corner of mesh_far_from_the_origin, which is exact in float64
+    for positions and nodes of either dtype."""
+    return sum((j + 1) * (x[:, j].astype(np.float64) - FAR_ORIGIN)
+               for j in range(tdim))
+
+
+def dg1_dofs_far_from_the_origin(Q):
+    """The DoFs of linear_far_from_the_origin in the DG1 space Q, and
+    the owned DoFs. The DoFs of DG1 are its values at the cell's
+    vertices, in the order of the cell's geometry nodes. Interpolating
+    instead would round the DoFs' coordinates at the scale of the
+    coordinates."""
+    mesh = Q.mesh
+    tdim = mesh.topology.dim
+    num_cells = mesh.topology.index_map(tdim).size_local
+    dofs = Q.dofmap.list[:num_cells]
+    nodes = mesh.geometry.dofmaps[0][:num_cells]
+    values = np.zeros(
+        Q.dofmap.index_map.size_local + Q.dofmap.index_map.num_ghosts)
+    values[dofs] = linear_far_from_the_origin(
+        mesh.geometry.x[nodes].reshape(-1, 3), tdim).reshape(dofs.shape)
+    return values, np.unique(dofs)
+
+
 @pytest.mark.parametrize("k", [1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
@@ -156,9 +207,7 @@ def test_transfer_to_particles_matches_eval(element, cell_type, dtype):
     p.add_field("v", list(Q.value_shape) or [1])
     pyleopart.transfer_to_particles(p, p.field("v"), u._cpp_object)
 
-    x3 = np.zeros((p.num_particles(), 3), dtype=dtype)
-    x3[:, :gdim] = p.x().data()
-    expected = u.eval(x3, p.particle_to_cell())
+    expected = eval_at_particles(u, p)
     v = p.field("v").data().reshape(expected.shape)
     assert np.allclose(
         v, expected, rtol=0.0,
@@ -171,35 +220,10 @@ def test_transfer_to_particles_matches_eval(element, cell_type, dtype):
                                        dolfinx.mesh.CellType.quadrilateral,
                                        dolfinx.mesh.CellType.hexahedron])
 def test_transfer_to_particles_far_from_the_origin(dtype, cell_type):
-    # As test_transfer_to_function_far_from_the_origin: coordinates of
-    # about 100 on cells 1/6 wide
-    n, origin = 6, 100.0
-    tdim = dolfinx.mesh.cell_dim(cell_type)
-    corners = [[origin] * tdim, [origin + 1.0] * tdim]
-    if tdim == 2:
-        mesh = dolfinx.mesh.create_rectangle(
-            MPI.COMM_WORLD, corners, [n, n], cell_type=cell_type,
-            dtype=dtype)
-    else:
-        mesh = dolfinx.mesh.create_box(
-            MPI.COMM_WORLD, corners, [n, n, n], cell_type=cell_type,
-            dtype=dtype)
+    mesh = mesh_far_from_the_origin(cell_type, dtype)
     Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
-
-    # Linear in the position relative to the corner, which is exact in
-    # float64 for positions and nodes of either dtype
-    def func(x):
-        return sum((j + 1) * (x[:, j].astype(np.float64) - origin)
-                   for j in range(tdim))
-
-    # The DoFs of DG1 are its values at the cell's vertices, in the
-    # order of the cell's geometry nodes
     u = dolfinx.fem.Function(Q, dtype=dtype)
-    num_cells = mesh.topology.index_map(tdim).size_local
-    dofs = Q.dofmap.list[:num_cells]
-    nodes = mesh.geometry.dofmaps[0][:num_cells]
-    u.x.array[dofs] = func(mesh.geometry.x[nodes].reshape(-1, 3)).reshape(
-        dofs.shape)
+    u.x.array[:], _ = dg1_dofs_far_from_the_origin(Q)
     u.x.scatter_forward()
 
     x, c = pyleopart.mesh_fill(mesh._cpp_object, 10, seed=1)
@@ -210,7 +234,8 @@ def test_transfer_to_particles_far_from_the_origin(dtype, cell_type):
     # The errors are up to 12 eps. Evaluated point by point on absolute
     # coordinates they were 100 to 1300 eps, and in float32 on
     # hexahedra the pull-back did not converge.
-    assert np.allclose(p.field("v").data()[:, 0], func(p.x().data()),
+    expected = linear_far_from_the_origin(p.x().data(), mesh.topology.dim)
+    assert np.allclose(p.field("v").data()[:, 0], expected,
                        rtol=0.0, atol=50 * np.finfo(dtype).eps)
 
 
@@ -266,15 +291,13 @@ def test_transfer_to_particles_from_subspaces(cell_type, dtype):
 
     x, c = pyleopart.mesh_fill(mesh._cpp_object, 7, seed=1)
     p = pyleopart.Particles(mesh.comm, x, c)
-    x3 = np.zeros((p.num_particles(), 3), dtype=dtype)
-    x3[:, :gdim] = p.x().data()
 
     # The velocity, the pressure, and one component of the velocity
     subfunctions = {"u": w.sub(0), "p": w.sub(1), "u1": w.sub(0).sub(1)}
     for name, f in subfunctions.items():
         p.add_field(name, list(f.function_space.value_shape) or [1])
         pyleopart.transfer_to_particles(p, p.field(name), f._cpp_object)
-        expected = f.eval(x3, p.particle_to_cell())
+        expected = eval_at_particles(f, p)
         v = p.field(name).data().reshape(expected.shape)
         assert np.allclose(v, expected, rtol=0.0,
                            atol=1000 * np.finfo(dtype).eps), name
@@ -344,51 +367,24 @@ def test_transfer_to_function(k, dtype, cell_type, shape):
                                        dolfinx.mesh.CellType.quadrilateral,
                                        dolfinx.mesh.CellType.hexahedron])
 def test_transfer_to_function_far_from_the_origin(dtype, cell_type):
-    # Coordinates of about 100 on cells 1/6 wide. A pull-back whose
-    # rounding scales with the coordinates, rather than the cells, loses
-    # two digits of each particle's reference coordinates in float32.
-    n, origin = 6, 100.0
-    tdim = dolfinx.mesh.cell_dim(cell_type)
-    corners = [[origin] * tdim, [origin + 1.0] * tdim]
-    if tdim == 2:
-        mesh = dolfinx.mesh.create_rectangle(
-            MPI.COMM_WORLD, corners, [n, n], cell_type=cell_type,
-            dtype=dtype)
-    else:
-        mesh = dolfinx.mesh.create_box(
-            MPI.COMM_WORLD, corners, [n, n, n], cell_type=cell_type,
-            dtype=dtype)
+    mesh = mesh_far_from_the_origin(cell_type, dtype)
     Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
-
-    # Linear in the position relative to the corner, which is exact in
-    # float64 for positions and nodes of either dtype
-    def func(x):
-        return sum((j + 1) * (x[:, j].astype(np.float64) - origin)
-                   for j in range(tdim))
 
     x, c = pyleopart.mesh_fill(
         mesh._cpp_object, 2 * Q.dofmap.dof_layout.num_dofs, seed=1)
     p = pyleopart.Particles(mesh.comm, x, c)
     p.add_field("v", [1])
-    p.field("v").data()[:, 0] = func(p.x().data())
+    p.field("v").data()[:, 0] = linear_far_from_the_origin(
+        p.x().data(), mesh.topology.dim)
 
     u = dolfinx.fem.Function(Q, dtype=dtype)
     pyleopart.transfer_to_function(u._cpp_object, p, p.field("v"))
 
-    # The DoFs of DG1 are its values at the cell's vertices, in the
-    # order of the cell's geometry nodes. Interpolating instead would
-    # round the DoFs' coordinates at the scale of the coordinates.
-    num_cells = mesh.topology.index_map(tdim).size_local
-    dofs = Q.dofmap.list[:num_cells]
-    nodes = mesh.geometry.dofmaps[0][:num_cells]
-    expected = np.zeros_like(u.x.array)
-    expected[dofs] = func(mesh.geometry.x[nodes].reshape(-1, 3)).reshape(
-        dofs.shape)
+    expected, owned = dg1_dofs_far_from_the_origin(Q)
     # The errors are up to 250 eps, as they are at the origin, from the
     # conditioning of each cell's problem. Pulled back on absolute
     # coordinates they were up to 4500 eps, and in float32 on hexahedra
     # the pull-back did not converge.
-    owned = np.unique(dofs)
     assert np.allclose(u.x.array[owned], expected[owned],
                        rtol=0.0, atol=1000 * np.finfo(dtype).eps)
 
