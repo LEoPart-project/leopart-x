@@ -144,6 +144,61 @@ def test_transfer_to_function(k, dtype, cell_type, shape):
     assert l2error < tol
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
+                                       dolfinx.mesh.CellType.tetrahedron,
+                                       dolfinx.mesh.CellType.quadrilateral,
+                                       dolfinx.mesh.CellType.hexahedron])
+def test_transfer_to_function_far_from_the_origin(dtype, cell_type):
+    # Coordinates of about 100 on cells 1/6 wide. A pull-back whose
+    # rounding scales with the coordinates, rather than the cells, loses
+    # two digits of each particle's reference coordinates in float32.
+    n, origin = 6, 100.0
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    corners = [[origin] * tdim, [origin + 1.0] * tdim]
+    if tdim == 2:
+        mesh = dolfinx.mesh.create_rectangle(
+            MPI.COMM_WORLD, corners, [n, n], cell_type=cell_type,
+            dtype=dtype)
+    else:
+        mesh = dolfinx.mesh.create_box(
+            MPI.COMM_WORLD, corners, [n, n, n], cell_type=cell_type,
+            dtype=dtype)
+    Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
+
+    # Linear in the position relative to the corner, which is exact in
+    # float64 for positions and nodes of either dtype
+    def func(x):
+        return sum((j + 1) * (x[:, j].astype(np.float64) - origin)
+                   for j in range(tdim))
+
+    x, c = pyleopart.mesh_fill(
+        mesh._cpp_object, 2 * Q.dofmap.dof_layout.num_dofs, seed=1)
+    p = pyleopart.Particles(mesh.comm, x, c)
+    p.add_field("v", [1])
+    p.field("v").data()[:, 0] = func(p.x().data())
+
+    u = dolfinx.fem.Function(Q, dtype=dtype)
+    pyleopart.transfer_to_function(u._cpp_object, p, p.field("v"))
+
+    # The DoFs of DG1 are its values at the cell's vertices, in the
+    # order of the cell's geometry nodes. Interpolating instead would
+    # round the DoFs' coordinates at the scale of the coordinates.
+    num_cells = mesh.topology.index_map(tdim).size_local
+    dofs = Q.dofmap.list[:num_cells]
+    nodes = mesh.geometry.dofmaps[0][:num_cells]
+    expected = np.zeros_like(u.x.array)
+    expected[dofs] = func(mesh.geometry.x[nodes].reshape(-1, 3)).reshape(
+        dofs.shape)
+    # The errors are up to 250 eps, as they are at the origin, from the
+    # conditioning of each cell's problem. Pulled back on absolute
+    # coordinates they were up to 4500 eps, and in float32 on hexahedra
+    # the pull-back did not converge.
+    owned = np.unique(dofs)
+    assert np.allclose(u.x.array[owned], expected[owned],
+                       rtol=0.0, atol=1000 * np.finfo(dtype).eps)
+
+
 @pytest.mark.parametrize("k", [1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
@@ -317,3 +372,37 @@ def test_constrained_transfer_rejects_blocked_space():
     with pytest.raises(RuntimeError, match="block size"):
         pyleopart.transfer_to_function_constrained(
             u._cpp_object, p, p.field("v"), 0.0, 1.0)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize(("k", "cell_type"), [
+    (1, dolfinx.mesh.CellType.triangle),
+    (2, dolfinx.mesh.CellType.triangle),
+    (1, dolfinx.mesh.CellType.tetrahedron),
+    (1, dolfinx.mesh.CellType.quadrilateral),
+    (2, dolfinx.mesh.CellType.hexahedron)])
+def test_transfer_to_function_rejects_too_few_particles(k, dtype, cell_type):
+    # One particle fewer than basis functions in each cell: the cell's
+    # matrix is singular, but its last pivot is zero only to rounding,
+    # and for some seeds it is positive in every cell
+    mesh = create_mesh(cell_type, dtype, 4)
+    Q = dolfinx.fem.functionspace(mesh, ("DG", k))
+    u = dolfinx.fem.Function(Q, dtype=dtype)
+    for seed in range(20):
+        x, c = pyleopart.mesh_fill(
+            mesh._cpp_object, Q.dofmap.dof_layout.num_dofs - 1, seed=seed)
+        p = pyleopart.Particles(mesh.comm, x, c)
+        p.add_field("v", [1])
+        p.field("v").data()[:] = 1.0
+        with pytest.raises(RuntimeError, match="Projection failed in cell"):
+            pyleopart.transfer_to_function(u._cpp_object, p, p.field("v"))
+
+
+def test_constrained_transfer_rejects_infeasible_bounds():
+    mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
+    Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
+    p = particles_for_projection(Q, (1,))
+    u = dolfinx.fem.Function(Q)
+    with pytest.raises(RuntimeError, match="Projection failed in cell"):
+        pyleopart.transfer_to_function_constrained(
+            u._cpp_object, p, p.field("v"), 1.0, 0.0)

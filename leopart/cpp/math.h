@@ -5,33 +5,76 @@
 
 #pragma once
 
-#include <basix/math.h>
 #include "utils.h"
+
+#include <cmath>
+#include <cstddef>
+#include <limits>
 
 
 namespace leopart::math
 {
 using leopart::utils::mdspan_t;
 
-template <dolfinx::scalar T>
-void transpose(mdspan_t<const T, 2> A, mdspan_t<T, 2> A_T)
+/// Solve A X = B for a symmetric positive-definite A by Cholesky
+/// factorisation, in place and without allocating.
+///
+/// @param[in,out] A The matrix, shape (n, n). Only its lower triangle
+/// is read, and it is overwritten with the factor L of A = L L^T.
+/// @param[in,out] B The right-hand sides, shape (n, m), one per column,
+/// overwritten with the solutions
+/// @return false if a pivot is not positive to the rounding of the
+/// factorisation, so that A is not numerically positive definite. A and
+/// B are then partly overwritten. A singular A whose entries are
+/// themselves rounded, such as an assembled Q^T Q, may still pass.
+inline bool cholesky_solve(mdspan_t<double, 2> A, mdspan_t<double, 2> B)
 {
-  for (std::size_t i = 0; i < A_T.extent(0); ++i)
-    for (std::size_t j = 0; j < A_T.extent(1); ++j)
-      A_T(i, j) = A(j, i);
-}
+  const std::size_t n = A.extent(0);
 
-template <dolfinx::scalar T>
-void matmult(mdspan_t<const T, 2> A, mdspan_t<const T, 2> B, mdspan_t<T, 2> C)
-{
-  for (std::size_t i = 0; i < A.extent(0); ++i)
-    for (std::size_t j = 0; j < B.extent(1); ++j)
+  // The pivot of a dependent column is zero only up to the rounding of
+  // the sum below, which is of this size relative to the diagonal
+  // entry, and may come out positive
+  const double rtol = n * std::numeric_limits<double>::epsilon();
+  for (std::size_t j = 0; j < n; ++j)
+  {
+    const double a = A(j, j);
+    double d = a;
+    for (std::size_t k = 0; k < j; ++k)
+      d -= A(j, k) * A(j, k);
+    if (!(d > rtol * a))
+      return false;
+    d = std::sqrt(d);
+    A(j, j) = d;
+    for (std::size_t i = j + 1; i < n; ++i)
     {
-      T sum{0};
-      for (std::size_t k = 0; k < A.extent(1); ++k)
-        sum += A(i, k) * B(k, j);
-      C(i, j) = sum;
+      double s = A(i, j);
+      for (std::size_t k = 0; k < j; ++k)
+        s -= A(i, k) * A(j, k);
+      A(i, j) = s / d;
     }
+  }
+
+  for (std::size_t c = 0; c < B.extent(1); ++c)
+  {
+    // L Y = B
+    for (std::size_t i = 0; i < n; ++i)
+    {
+      double s = B(i, c);
+      for (std::size_t k = 0; k < i; ++k)
+        s -= A(i, k) * B(k, c);
+      B(i, c) = s / A(i, i);
+    }
+
+    // L^T X = Y
+    for (std::size_t i = n; i-- > 0;)
+    {
+      double s = B(i, c);
+      for (std::size_t k = i + 1; k < n; ++k)
+        s -= A(k, i) * B(k, c);
+      B(i, c) = s / A(i, i);
+    }
+  }
+  return true;
 }
 
 } // namespace leopart::math
