@@ -76,7 +76,6 @@ def create_unbalanced_particles(mesh):
     process the first cell is empty, the second holds 2 and the third
     16 (where the process owns as many cells). Field "u" is 3 and "w"
     is 7, and "gid" holds each particle's global ID."""
-    dtype = mesh.geometry.x.dtype
     gdim = mesh.geometry.dim
     num_cells = num_owned_cells(mesh)
     np_per_cell = np.full(num_cells, NP_PER_CELL, dtype=np.int32)
