@@ -9,76 +9,68 @@ import xml.etree.ElementTree as ET
 
 from mpi4py import MPI
 
-import adios2
-import numpy.typing as npt
+import numpy as np
 
-import dolfinx
 import leopart.cpp
 
-try:
-    # ADIOS2 >= 2.10 exposes the low-level API as adios2.bindings
-    import adios2.bindings as adios2_bindings
-except ImportError:
-    adios2_bindings = adios2
+
+def _data_item(parent: ET.Element, num_rows: int, num_cols: int,
+               dtype: np.dtype, path: str):
+    item = ET.SubElement(parent, "DataItem")
+    item.attrib["Dimensions"] = f"{num_rows} {num_cols}"
+    item.attrib["NumberType"] = "Float" if dtype.kind == "f" else "Int"
+    item.attrib["Precision"] = str(dtype.itemsize)
+    item.attrib["Format"] = "HDF"
+    item.text = path
 
 
 class XDMFParticlesFile:
 
-    def __init__(self, comm: MPI.Intracomm, filename: str, mode: adios2.Mode):
+    def __init__(self, comm: MPI.Intracomm, filename: str | pathlib.Path,
+                 mode: str = "w"):
         """
-        Class for writing particle data to binary hdf5 data files with XDMF
-        front end index.
+        Particles written at a sequence of times to an HDF5 file, with an
+        XDMF file indexing it for visualisation.
+
+        `filename` names the XDMF file, and the HDF5 file is beside it
+        with the suffix `.h5`. Each write adds a group `/Step<n>`, n = 0,
+        1, ..., to the HDF5 file, holding the datasets `x`, `global_ids`
+        and `fields/<name>`, with a row per particle.
+
+        Collective. The file must be closed with `close`, on every
+        process, or used as a context manager; it is not closed when
+        garbage collected.
 
         Args:
-            comm: MPI communicator
-            filename: Output file path
-            mode: adios2 enum mode (e.g., read, write append)
+            comm: MPI communicator of the particles to be written
+            filename: Path of the XDMF file
+            mode: "w", to create or replace the files
         """
+        if mode != "w":
+            raise NotImplementedError
         self.comm = comm
         self.filename = pathlib.Path(filename)
-        self.mode = mode
+        self.h5_filename = self.filename.with_suffix(".h5")
+        self.step_count = 0
 
-        self.adios = adios2_bindings.ADIOS(self.comm)
-        self.io_name = f"XDMFParticlesFile_{hash(self)}"
-        self.io = self.adios.DeclareIO(self.io_name)
-        self.io.SetEngine("HDF5")
+        self._xdmf = ET.Element("Xdmf")
+        self._xdmf.attrib["Version"] = "3.0"
+        domain = ET.SubElement(self._xdmf, "Domain")
+        self._temporal_grid = ET.SubElement(domain, "Grid")
+        self._temporal_grid.attrib["Name"] = "Particles"
+        self._temporal_grid.attrib["GridType"] = "Collection"
+        self._temporal_grid.attrib["CollectionType"] = "Temporal"
 
-        self.xml_doc = None
-        if mode == adios2_bindings.Mode.Write:
-            xdmf = ET.Element("Xdmf")
-            xdmf.attrib["Version"] = "3.0"
-            xdmf.attrib["xmlns:xi"] = "http://www.w3.org/2001/XInclude"
-            domain = ET.SubElement(xdmf, "Domain")
-            temporal_grid = ET.SubElement(domain, "Grid")
-            temporal_grid.attrib["Name"] = "CellTime"
-            temporal_grid.attrib["GridType"] = "Collection"
-            temporal_grid.attrib["CollectionType"] = "Temporal"
-            self.xml_doc = xdmf
-            self.domain = domain
-            self.temporal_grid = temporal_grid
-            self.step_count = 0
-
-            self.outfile = self.io.Open(
-                str(self.filename.with_suffix(".h5")),
-                adios2_bindings.Mode.Write)
-        elif mode in (adios2_bindings.Mode.Append, adios2_bindings.Mode.Read):
-            raise NotImplementedError
-
-        self._closed = False
+        self._h5 = leopart.cpp.open_hdf5_file(
+            comm, str(self.h5_filename), mode)
 
     def close(self):
         """
-        Close the file. This is collective over the communicator and should
-        be called on all processes at the same point in the program, rather
-        than relying on garbage collection, whose order may differ between
-        processes and lead to a deadlock.
+        Close the file. Collective.
         """
-        if getattr(self, "_closed", True):
-            return
-        if hasattr(self, "outfile"):
-            self.outfile.Close()
-        assert self.adios.RemoveIO(self.io_name)
-        self._closed = True
+        if self._h5 is not None:
+            leopart.cpp.close_hdf5_file(self._h5)
+            self._h5 = None
 
     def __enter__(self):
         return self
@@ -86,107 +78,72 @@ class XDMFParticlesFile:
     def __exit__(self, exc_type, exc_value, traceback):
         self.close()
 
-    def __del__(self):
-        self.close()
-
     def _write_xml(self):
-        ET.indent(self.xml_doc, space="\t", level=0)
-        if self.comm.rank == 0:
-            with self.filename.open("w") as outfile:
-                outfile.write(
-                    '<?xml version="1.0"?>\n'
-                    '<!DOCTYPE Xdmf SYSTEM "Xdmf.dtd" []>\n')
-                outfile.write(ET.tostring(self.xml_doc, encoding="unicode"))
-
-    def _append_xml_node(
-            self, nglobal: int, gdim_pts: int, t: float, t_str: str,
-            data_map: dict[str, npt.NDArray]):
-        domain = self.temporal_grid
-        grid = ET.SubElement(domain, "Grid")
-        time = ET.SubElement(grid, "Time")
-        time.attrib["Value"] = f"{t:.12e}"
-        grid.attrib["GridType"] = "Uniform"
-        grid.attrib["Name"] = "Point Cloud"
-        topology = ET.SubElement(grid, "Topology")
-        topology.attrib["NumberOfElements"] = str(nglobal)
-        topology.attrib["TopologyType"] = "PolyVertex"
-        topology.attrib["NodesPerElement"] = "1"
-        geometry = ET.SubElement(grid, "Geometry")
-        geometry.attrib["GeometryType"] = "XY" if gdim_pts == 2 else "XYZ"
-        it0 = ET.SubElement(geometry, "DataItem")
-        it0.attrib["Dimensions"] = f"{nglobal} {gdim_pts}"
-        it0.attrib["Format"] = "HDF"
-        it0.text = self.filename.stem + f".h5:/Step0/Points_{t_str}"
-
-        for data_name, data in data_map.items():
-            attrib = ET.SubElement(grid, "Attribute")
-            attrib.attrib["Name"] = data_name
-            attribute_type = "Scalar" if data.shape[1] == 1 else "Vector"
-            attrib.attrib["AttributeType"] = attribute_type
-            attrib.attrib["Center"] = "Node"
-            it1 = ET.SubElement(attrib, "DataItem")
-            it1.attrib["Dimensions"] = f"{nglobal} {data.shape[1]}"
-            it1.attrib["Format"] = "HDF"
-            it1.text = self.filename.stem + f".h5:/Step0/{data_name}_{t_str}"
+        ET.indent(self._xdmf, space="\t", level=0)
+        with self.filename.open("w") as outfile:
+            outfile.write(
+                '<?xml version="1.0"?>\n'
+                '<!DOCTYPE Xdmf SYSTEM "Xdmf.dtd" []>\n')
+            outfile.write(ET.tostring(self._xdmf, encoding="unicode"))
 
     def write_particles(
             self,
             particles: leopart.cpp.Particles_float32
             | leopart.cpp.Particles_float64,
             t: float,
-            field_names: typing.Sequence[str] | None = None):
+            field_names: typing.Sequence[str] = ()):
         """
-        Write the particle data to file along with the provided fields' data.
+        Write the particles' positions and global IDs, and the named
+        fields, as the next step. Collective.
+
+        An int8 field is written as int32.
 
         Args:
-            particles: Particles to write to file
-            t: Time step
-            field_names: Names of particles' field data to write
+            particles: Particles to write
+            t: Time of the step
+            field_names: Names of the fields to write
         """
-        if field_names is None:
-            field_names = []
-        data_map = {field_name: particles.field(field_name).data()
-                    for field_name in field_names}
-        self.write_points(particles.x().data(), data_map, t)
+        group = f"/Step{self.step_count}"
+        num_global = leopart.cpp.write_particles_hdf5(
+            self._h5, group, particles, list(field_names))
+        self.step_count += 1
 
-    def write_points(
-            self, points: npt.NDArray,
-            data_map: dict[str, npt.NDArray],
-            t: float):
-        """
-        Write a point cloud with associated data to file.
+        if self.comm.rank != 0:
+            return
 
-        Args:
-            points: Point cloud
-            data_map: Map from name to data for each point in the point cloud
-            t: Time step
-        """
-        nlocal = points.shape[0]
-        im_data = dolfinx.common.IndexMap(self.comm, nlocal)
-        nglobal = int(im_data.size_global)
-        local_range = [int(v) for v in im_data.local_range]
+        h5_group = f"{self.h5_filename.name}:{group}"
+        grid = ET.SubElement(self._temporal_grid, "Grid")
+        grid.attrib["Name"] = "Particles"
+        grid.attrib["GridType"] = "Uniform"
+        time = ET.SubElement(grid, "Time")
+        time.attrib["Value"] = f"{t:.16e}"
+        topology = ET.SubElement(grid, "Topology")
+        topology.attrib["TopologyType"] = "PolyVertex"
+        topology.attrib["NumberOfElements"] = str(num_global)
+        topology.attrib["NodesPerElement"] = "1"
 
-        # Update xml data
-        t_str = f"{t:.12e}".replace(".", "_").replace("-", "_")
-        self._append_xml_node(nglobal, points.shape[1], t, t_str,
-                              data_map)
+        x = particles.x()
+        geometry = ET.SubElement(grid, "Geometry")
+        geometry.attrib["GeometryType"] = "XY" if x.value_size == 2 else "XYZ"
+        _data_item(geometry, num_global, x.value_size, x.data().dtype,
+                   f"{h5_group}/x")
 
-        # ADIOS2 write binary data
-        outfile = self.outfile
-        io = self.io
+        def add_attribute(name, value_size, dtype, path):
+            attribute = ET.SubElement(grid, "Attribute")
+            attribute.attrib["Name"] = name
+            attribute.attrib["AttributeType"] = (
+                "Scalar" if value_size == 1 else "Vector")
+            attribute.attrib["Center"] = "Node"
+            _data_item(attribute, num_global, value_size, dtype, path)
 
-        pointvar = io.DefineVariable(
-            f"Points_{t_str}", points, shape=[nglobal, points.shape[1]],
-            start=[local_range[0], 0], count=[nlocal, points.shape[1]])
-        outfile.Put(pointvar, points)
-
-        for data_name, data in data_map.items():
-            assert data.shape[0] == nlocal
-            valuevar = io.DefineVariable(
-                f"{data_name}_{t_str}", data, shape=[nglobal, data.shape[1]],
-                start=[local_range[0], 0], count=[nlocal, data.shape[1]])
-            outfile.Put(valuevar, data)
-
-        outfile.PerformPuts()
+        add_attribute("global_ids", 1, np.dtype(np.int64),
+                      f"{h5_group}/global_ids")
+        for name in field_names:
+            field = particles.field(name)
+            dtype = field.data().dtype
+            if dtype == np.int8:
+                dtype = np.dtype(np.int32)
+            add_attribute(name, field.value_size, dtype,
+                          f"{h5_group}/fields/{name}")
 
         self._write_xml()

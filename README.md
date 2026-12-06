@@ -27,8 +27,6 @@ doxygen
 - [nanobind](https://github.com/wjakob/nanobind) and
   [scikit-build-core](https://github.com/scikit-build/scikit-build-core)
   (build only)
-- [ADIOS2](https://github.com/ornladios/ADIOS2) (optional, for
-  `leopart.io`)
 
 ## Installation
 
