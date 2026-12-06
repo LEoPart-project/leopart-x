@@ -268,7 +268,12 @@ mesh_fill(
   {
     const std::vector<std::vector<std::int64_t>>& original
       = mesh.topology()->original_cell_index;
-    if (original.empty() or original.front().empty())
+    // A process may hold no cells, and so no indices: the indices are
+    // missing only if there are fewer than cells
+    const auto cell_map = mesh.topology()->index_map(tdim);
+    if (original.empty()
+        or original.front().size()
+             < std::size_t(cell_map->size_local() + cell_map->num_ghosts()))
       throw std::runtime_error(
         "The mesh topology does not hold its cells' original indices: "
         "fill it with CellKey::global_index");
