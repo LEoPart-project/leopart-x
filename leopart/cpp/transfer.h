@@ -442,8 +442,13 @@ void interpolate_at_particles(
         if constexpr (combine)
         {
           // A datum that is not kept is not read
-          for (std::size_t i = 0; i < field_value_size; ++i)
-            u_p[i] = keep ? field_scale * u_p[i] : T(0);
+          if (keep)
+          {
+            for (std::size_t i = 0; i < field_value_size; ++i)
+              u_p[i] *= field_scale;
+          }
+          else
+            std::fill_n(u_p, field_value_size, T(0));
           for (std::size_t k = 0; k < bs; ++k)
           {
             for (std::size_t j = 0; j < basis_value_size; ++j)

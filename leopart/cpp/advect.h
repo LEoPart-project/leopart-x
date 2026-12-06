@@ -143,11 +143,14 @@ public:
   /// does not read the register left by the step before.
   /// @param B Weight of the register in the position at each stage
   /// @param c Time of each stage, as a fraction of the step
-  /// @throws std::runtime_error if the three differ in size
+  /// @throws std::runtime_error if the three differ in size, or are
+  /// empty
   LowStorageTableau(const std::size_t order, const std::vector<T> A,
                     const std::vector<T> B, const std::vector<T> c)
       : order(order), A(zero_first(A)), B(B), c(c)
   {
+    if (A.empty())
+      throw std::runtime_error("A, B and c are empty: no stages");
     if (A.size() != B.size() or A.size() != c.size())
     {
       throw std::runtime_error(
@@ -170,13 +173,30 @@ public:
 
   /// Add the register to the particles' fields, with the value type
   /// and size of their positions. A field that already has the
-  /// register's name is taken as the register, so it must have that
-  /// size, and a step overwrites it.
+  /// register's name is taken as the register, and a step overwrites
+  /// it.
+  /// @throws std::runtime_error if a field with the register's name
+  /// does not have the value size of the positions
+  /// @throws std::invalid_argument if it does not have their value type
   template <std::floating_point U>
   void check_and_create_fields(Particles<U>& particles) const
   {
+    const std::size_t value_size = particles.x().value_size();
     if (!particles.field_exists(field_name_dx()))
-      particles.add_field(field_name_dx(), {particles.x().value_size()});
+    {
+      particles.add_field(field_name_dx(), {value_size});
+      return;
+    }
+
+    const std::size_t dx_size
+      = particles.template field<U>(field_name_dx()).value_size();
+    if (dx_size != value_size)
+    {
+      throw std::runtime_error(
+        "Particle field \"" + field_name_dx() + "\" has value size "
+        + std::to_string(dx_size) + ", not that of the positions, "
+        + std::to_string(value_size) + ".");
+    }
   }
 
   const std::size_t order;
@@ -558,6 +578,12 @@ void rk(
 /// the velocity into the register, moves the particles and relocates
 /// them. The step itself allocates nothing for the particles; what the
 /// relocation allocates is its own.
+///
+/// The relocation must not stop particles at facets (the stop_facets
+/// of Particles::relocate()): the register does not see a stop, so the
+/// stages after it would move the particle from where it stopped by
+/// increments computed for the path it did not take. To stop
+/// particles, use a Tableau.
 ///
 /// @tparam T Value type of the positions, of the velocity and of the
 /// mesh geometry

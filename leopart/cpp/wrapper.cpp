@@ -630,7 +630,7 @@ void declare_particles(nb::module_& m)
 
   // Advection functions. The step taking a relocation callback is the
   // same for each kind of tableau.
-  const auto declare_rk_callback = [&m]<typename Tableau>()
+  const auto declare_rk_callback = [&m]<typename Tableau>(const char* doc)
   {
     m.def("rk",
           [](Particles<T>& ptcls,
@@ -650,11 +650,20 @@ void declare_particles(nb::module_& m)
           },
           nb::arg("particles"), nb::arg("tableau"),
           nb::arg("velocity_callback"), nb::arg("relocation_callback"),
-          nb::arg("t"), nb::arg("dt"));
+          nb::arg("t"), nb::arg("dt"), doc);
   };
-  declare_rk_callback.template operator()<leopart::advect::Tableau<double>>();
+  declare_rk_callback.template operator()<leopart::advect::Tableau<double>>(
+    "Advance the particles one step by a ButcherTableau's method, "
+    "calling relocation_callback(particles) each time their positions "
+    "change.");
   declare_rk_callback
-    .template operator()<leopart::advect::LowStorageTableau<double>>();
+    .template operator()<leopart::advect::LowStorageTableau<double>>(
+      "Advance the particles one step by a low-storage method, calling "
+      "relocation_callback(particles) each time their positions change. "
+      "The callback must not stop particles at facets (relocate's "
+      "stop_facets): a stop at a stage would be carried into the end of "
+      "the step, which would not end where the method puts it. To stop "
+      "particles, use a ButcherTableau.");
   m.def("rk",
         [](const dolfinx::mesh::Mesh<T>& mesh,
            const dolfinx::geometry::BoundingBoxTree<T>& tree,
@@ -975,7 +984,8 @@ NB_MODULE(cpp, m)
            "low-storage (2N) form: each stage s sets dx = A[s] dx + dt u "
            "and x = x + B[s] dx, with u the velocity at time t + c[s] dt, "
            "so the particles carry the one field dx whatever the number "
-           "of stages. A[0] is stored as zero.")
+           "of stages. A[0] is stored as zero. Raises RuntimeError if A, B "
+           "and c differ in size or are empty.")
       .def_prop_ro("A",
           [](const LowStorageTableau& self)
           {

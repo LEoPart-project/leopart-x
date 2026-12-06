@@ -168,6 +168,23 @@ def test_low_storage_tableau_rejects_sizes_that_differ():
             2, np.array([0.0, -1.0]), np.array([1.0, 0.5]), np.array([0.0]))
 
 
+def test_low_storage_tableau_rejects_no_stages():
+    empty = np.array([], dtype=np.float64)
+    with pytest.raises(RuntimeError, match="no stages"):
+        pyleopart.LowStorageTableau(1, empty, empty, empty)
+
+
+def test_low_storage_tableau_rejects_a_register_of_another_size():
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
+    xp, p2c = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
+    xp = np.c_[xp, np.zeros_like(xp[:, 0])]
+    ptcls = pyleopart.Particles(mesh.comm, xp, p2c)
+    tableau = pyleopart.tableaus.low_storage.order2.heun()
+    ptcls.add_field(tableau.field_name_dx(), [2])
+    with pytest.raises(RuntimeError, match="value size 2"):
+        tableau.check_and_create_fields(ptcls)
+
+
 def test_low_storage_tableau_takes_float64_arrays_alone():
     A, B, c = np.array([0.0, -1.0]), np.array([1.0, 0.5]), np.array([0.0, 1.0])
     tableau = pyleopart.LowStorageTableau(2, A, B, c)
