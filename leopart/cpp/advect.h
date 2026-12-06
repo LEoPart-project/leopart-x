@@ -120,17 +120,21 @@ public:
 };
 
 /// Coefficients of an explicit Runge-Kutta method in the low-storage
-/// (2N) form of Williamson (1980), which whatever its number of stages
-/// keeps one register besides the positions: with dx the register, each
+/// (2N) form of Williamson (1980). The particles carry one field, the
+/// register dx, whatever the number of stages, where a Tableau's method
+/// carries the start position and the velocity of every stage. Each
 /// stage s is
 ///
 ///   dx = A_s dx + h u(t_n + c_s h, x)
 ///   x = x + B_s dx
 ///
-/// so the particles carry one field, where a Tableau's method carries
-/// the start position and the velocity of every stage, and every
-/// relocation sorts and communicates that one. The step has as many
-/// interpolations and relocations as stages.
+/// followed by a relocation.
+///
+/// A step cannot stop particles at facets (the stop_facets of
+/// Particles::relocate()): the register does not see a stop, so the
+/// stages after it would move the particle from where it stopped by
+/// increments computed for the path it did not take. To stop particles,
+/// use a Tableau.
 ///
 /// @tparam T The scalar type of the coefficients
 template <std::floating_point T>
@@ -453,14 +457,13 @@ void rk(
             ptcls.field(xn_field).data().begin());
 
   // Set x = x_n + sum_i w_i k_i over the stages whose weight is not
-  // zero, a particle at a time, so that no array is allocated
-  std::vector<std::span<const T>> k_data;
-  std::vector<T> weights;
-  const auto set_positions = [&](std::span<const S> w, std::size_t num_k)
+  // zero, a particle at a time, so that no array of the particles' size
+  // is allocated
+  const auto set_positions = [&](std::span<const S> w)
   {
-    k_data.clear();
-    weights.clear();
-    for (std::size_t i = 0; i < num_k; ++i)
+    std::vector<std::span<const T>> k_data;
+    std::vector<T> weights;
+    for (std::size_t i = 0; i < w.size(); ++i)
     {
       if (w[i] != 0)
       {
@@ -487,7 +490,7 @@ void rk(
     {
       for (std::size_t i = 0; i < s; ++i)
         w[i] = a(s, i) * dt;
-      set_positions(w, s);
+      set_positions(std::span(w).first(s));
       relocation_callback(ptcls);
     }
 
@@ -499,7 +502,7 @@ void rk(
   // Compute \vec{x} = \vec{x}_0 + \Delta t \sum^s_{i=1} b_i k_i
   for (std::size_t i = 0; i < num_steps; ++i)
     w[i] = b[i] * dt;
-  set_positions(w, num_steps);
+  set_positions(w);
   relocation_callback(ptcls);
 };
 
@@ -574,17 +577,9 @@ void rk(
 };
 
 /// Explicit Runge-Kutta step of the particles' positions by a method
-/// in low-storage form (see LowStorageTableau). Each stage interpolates
-/// the velocity into the register, moves the particles and relocates
-/// them. The step itself allocates no array of the particles' size:
-/// the interpolation allocates the work arrays of a batch of cells at
-/// each stage, and what the relocation allocates is its own.
-///
-/// The relocation must not stop particles at facets (the stop_facets
-/// of Particles::relocate()): the register does not see a stop, so the
-/// stages after it would move the particle from where it stopped by
-/// increments computed for the path it did not take. To stop
-/// particles, use a Tableau.
+/// in low-storage form. Each stage interpolates the velocity into the
+/// register, moves the particles and relocates them. The relocation
+/// must not stop particles at facets (see LowStorageTableau).
 ///
 /// @tparam T Value type of the positions, of the velocity and of the
 /// mesh geometry
@@ -611,8 +606,7 @@ void rk(
   const std::int32_t dx_field = ptcls.field_handle(tableau.field_name_dx());
   for (std::size_t s = 0; s < tableau.num_stages(); ++s)
   {
-    // dx = A_s dx + h u(t_n + c_s h, x), where A_0 = 0 and so the
-    // first stage does not read the register
+    // dx = A_s dx + h u(t_n + c_s h, x)
     std::shared_ptr<dolfinx::fem::Function<T>> uh_t
       = velocity_callback(t + tableau.c[s] * dt);
     leopart::transfer::accumulate_to_particles<T, T>(
@@ -631,13 +625,8 @@ void rk(
 
 /// As the rk() of a LowStorageTableau, relocating the particles in
 /// \p mesh with Particles::relocate(), which searches \p tree and
-/// \p global_tree for particles whose walk fails
-///
-/// Particles are not stopped at facets, as the rk() of a Tableau can
-/// stop them: a stage's stop would be carried into the end of the step,
-/// since the register does not see it, and the step would not end at
-/// the stopped position of the method. To stop particles, use a
-/// Tableau.
+/// \p global_tree for particles whose walk fails. Particles are not
+/// stopped at facets (see LowStorageTableau).
 ///
 /// @pre walk::CellWalker<T>::supported(mesh), as for
 /// Particles::relocate(). On a mesh with gdim above tdim, use the rk()

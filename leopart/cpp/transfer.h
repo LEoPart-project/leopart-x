@@ -237,10 +237,10 @@ namespace impl
 /// The loop of transfer_to_particles() and accumulate_to_particles():
 /// with \p combine, each particle's datum becomes \p field_scale times
 /// itself plus \p f_scale times the function's value, and without, the
-/// function's value. \p combine is a template parameter so that neither
-/// loop tests it at each particle; the combining loop does test at each
-/// particle whether \p field_scale is zero, in which case the datum is
-/// not read.
+/// function's value. With \p field_scale zero the datum is not read.
+/// \p combine is a template parameter because storing by way of the
+/// combining loop, with scales zero and one, is measurably slower than
+/// assigning.
 template <bool combine, std::floating_point T, std::floating_point U>
 void interpolate_at_particles(
   const Particles<U>& particles, Field<T>& field,

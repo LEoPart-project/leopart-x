@@ -87,6 +87,18 @@ auto as_nbarray(V&& x, std::initializer_list<std::size_t> shape)
   return as_nbarray(std::forward<V>(x), shape.size(), shape.begin());
 }
 
+/// Getter of a read-only property viewing the std::vector<double>
+/// member \p v of a C. Bind it with nb::rv_policy::reference_internal.
+template <typename C>
+auto vector_view(const std::vector<double> C::* v)
+{
+  return [v](const C& self)
+  {
+    return nb::ndarray<const double, nb::numpy>((self.*v).data(),
+                                                {(self.*v).size()});
+  };
+}
+
 /// Return generated points as a 2D numpy array and the associated cells
 /// as a 1D numpy array
 template <std::floating_point T>
@@ -158,6 +170,31 @@ std::string value_type_names(std::string_view prefix = "")
     list += names[i];
   }
   return list;
+}
+
+/// Declare the rk taking a relocation callback, which is the same for
+/// each kind of tableau
+template <std::floating_point T, typename Tableau>
+void declare_rk_callback(nb::module_& m, const char* doc)
+{
+  m.def("rk",
+        [](Particles<T>& ptcls, const Tableau& tableau,
+           std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
+             velocity_callback,
+           nb::callable relocate_callback,
+           const double t, const double dt)
+        {
+          // Pass the particles to Python by reference rather than by copy
+          auto relocate = [&relocate_callback](Particles<T>& p)
+          {
+            relocate_callback(nb::cast(&p, nb::rv_policy::reference));
+          };
+          leopart::advect::rk<T, double>(
+            ptcls, tableau, velocity_callback, relocate, t, dt);
+        },
+        nb::arg("particles"), nb::arg("tableau"),
+        nb::arg("velocity_callback"), nb::arg("relocation_callback"),
+        nb::arg("t"), nb::arg("dt"), doc);
 }
 
 /// Bind Particles<T> as the Python class Particles_<NumPy name of T>,
@@ -628,42 +665,16 @@ void declare_particles(nb::module_& m)
         nb::arg("f"), nb::arg("particles"), nb::arg("field"),
         nb::arg("lb"), nb::arg("ub"));
 
-  // Advection functions. The step taking a relocation callback is the
-  // same for each kind of tableau.
-  const auto declare_rk_callback = [&m]<typename Tableau>(const char* doc)
-  {
-    m.def("rk",
-          [](Particles<T>& ptcls,
-             const Tableau& tableau,
-             std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
-               velocity_callback,
-             nb::callable relocate_callback,
-             const double t, const double dt)
-          {
-            // Pass the particles to Python by reference rather than by copy
-            auto relocate = [&relocate_callback](Particles<T>& p)
-            {
-              relocate_callback(nb::cast(&p, nb::rv_policy::reference));
-            };
-            leopart::advect::rk<T, double>(
-              ptcls, tableau, velocity_callback, relocate, t, dt);
-          },
-          nb::arg("particles"), nb::arg("tableau"),
-          nb::arg("velocity_callback"), nb::arg("relocation_callback"),
-          nb::arg("t"), nb::arg("dt"), doc);
-  };
-  declare_rk_callback.template operator()<leopart::advect::Tableau<double>>(
-    "Advance the particles one step by a ButcherTableau's method, "
-    "calling relocation_callback(particles) each time their positions "
-    "change.");
-  declare_rk_callback
-    .template operator()<leopart::advect::LowStorageTableau<double>>(
-      "Advance the particles one step by a low-storage method, calling "
-      "relocation_callback(particles) each time their positions change. "
-      "The callback must not stop particles at facets (relocate's "
-      "stop_facets): a stop at a stage would be carried into the end of "
-      "the step, which would not end where the method puts it. To stop "
-      "particles, use a ButcherTableau.");
+  // Advection functions
+  declare_rk_callback<T, leopart::advect::Tableau<double>>(
+    m, "Advance the particles one step by a ButcherTableau's method, "
+       "calling relocation_callback(particles) each time their positions "
+       "change.");
+  declare_rk_callback<T, leopart::advect::LowStorageTableau<double>>(
+    m, "Advance the particles one step by a low-storage method, calling "
+       "relocation_callback(particles) each time their positions change. "
+       "The callback must not stop particles at facets (relocate's "
+       "stop_facets): to stop particles, use a ButcherTableau.");
   m.def("rk",
         [](const dolfinx::mesh::Mesh<T>& mesh,
            const dolfinx::geometry::BoundingBoxTree<T>& tree,
@@ -733,9 +744,7 @@ void declare_particles(nb::module_& m)
         "Advance the particles one step by a low-storage method, "
         "relocating them in mesh with relocate(mesh, tree, global_tree), "
         "with periodic=periodic if given. Particles are not stopped at "
-        "facets: a stop at a stage would be carried into the end of the "
-        "step, which would not end where the method puts it. To stop "
-        "particles, use a ButcherTableau. "
+        "facets: to stop particles, use a ButcherTableau. "
         "On a mesh with gdim above tdim, which relocate does not "
         "support, use rk with a relocation_callback calling "
         "relocate_bbox.");
@@ -942,20 +951,10 @@ NB_MODULE(cpp, m)
               self.a.data(), {self.order, self.order});
           },
           nb::rv_policy::reference_internal)
-      .def_prop_ro("b",
-          [](const Tableau& self)
-          {
-            return nb::ndarray<const double, nb::numpy>(
-              self.b.data(), {self.b.size()});
-          },
-          nb::rv_policy::reference_internal)
-      .def_prop_ro("c",
-          [](const Tableau& self)
-          {
-            return nb::ndarray<const double, nb::numpy>(
-              self.c.data(), {self.c.size()});
-          },
-          nb::rv_policy::reference_internal)
+      .def_prop_ro("b", vector_view(&Tableau::b),
+                   nb::rv_policy::reference_internal)
+      .def_prop_ro("c", vector_view(&Tableau::c),
+                   nb::rv_policy::reference_internal)
       .def_ro("order", &Tableau::order)
       .def("field_name_xn", &Tableau::field_name_xn)
       .def("field_name_substep", &Tableau::field_name_substep,
@@ -986,27 +985,12 @@ NB_MODULE(cpp, m)
            "so the particles carry the one field dx whatever the number "
            "of stages. A[0] is stored as zero. Raises RuntimeError if A, B "
            "and c differ in size or are empty.")
-      .def_prop_ro("A",
-          [](const LowStorageTableau& self)
-          {
-            return nb::ndarray<const double, nb::numpy>(
-              self.A.data(), {self.A.size()});
-          },
-          nb::rv_policy::reference_internal)
-      .def_prop_ro("B",
-          [](const LowStorageTableau& self)
-          {
-            return nb::ndarray<const double, nb::numpy>(
-              self.B.data(), {self.B.size()});
-          },
-          nb::rv_policy::reference_internal)
-      .def_prop_ro("c",
-          [](const LowStorageTableau& self)
-          {
-            return nb::ndarray<const double, nb::numpy>(
-              self.c.data(), {self.c.size()});
-          },
-          nb::rv_policy::reference_internal)
+      .def_prop_ro("A", vector_view(&LowStorageTableau::A),
+                   nb::rv_policy::reference_internal)
+      .def_prop_ro("B", vector_view(&LowStorageTableau::B),
+                   nb::rv_policy::reference_internal)
+      .def_prop_ro("c", vector_view(&LowStorageTableau::c),
+                   nb::rv_policy::reference_internal)
       .def_ro("order", &LowStorageTableau::order)
       .def_prop_ro("num_stages", &LowStorageTableau::num_stages)
       .def("field_name_dx", &LowStorageTableau::field_name_dx)
