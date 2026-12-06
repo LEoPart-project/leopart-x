@@ -596,6 +596,18 @@ void declare_particles(nb::module_& m)
           leopart::transfer::transfer_to_particles<T, T>(pax, field, f);
         },
         nb::arg("particles"), nb::arg("field"), nb::arg("f"));
+  m.def("accumulate_to_particles",
+        [](const Particles<T>& pax, Field<T>& field, const T field_scale,
+           const T f_scale, std::shared_ptr<dolfinx::fem::Function<T>> f)
+        {
+          leopart::transfer::accumulate_to_particles<T, T>(
+            pax, field, field_scale, f_scale, f);
+        },
+        nb::arg("particles"), nb::arg("field"), nb::arg("field_scale"),
+        nb::arg("f_scale"), nb::arg("f"),
+        "As transfer_to_particles, setting field to field_scale * field "
+        "+ f_scale * f at the particles in one pass. With field_scale "
+        "zero the field is not read.");
   m.def("transfer_to_function",
         [](std::shared_ptr<dolfinx::fem::Function<T>> f,
            const Particles<T>& pax,
@@ -616,8 +628,9 @@ void declare_particles(nb::module_& m)
         nb::arg("f"), nb::arg("particles"), nb::arg("field"),
         nb::arg("lb"), nb::arg("ub"));
 
-  // Advection functions, for each kind of tableau
-  const auto declare_rk = [&m]<typename Tableau>()
+  // Advection functions. The step taking a relocation callback is the
+  // same for each kind of tableau.
+  const auto declare_rk_callback = [&m]<typename Tableau>()
   {
     m.def("rk",
           [](Particles<T>& ptcls,
@@ -638,48 +651,85 @@ void declare_particles(nb::module_& m)
           nb::arg("particles"), nb::arg("tableau"),
           nb::arg("velocity_callback"), nb::arg("relocation_callback"),
           nb::arg("t"), nb::arg("dt"));
-    m.def("rk",
-          [](const dolfinx::mesh::Mesh<T>& mesh,
-             const dolfinx::geometry::BoundingBoxTree<T>& tree,
-             const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-             Particles<T>& ptcls,
-             const Tableau& tableau,
-             std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
-               velocity_callback,
-             const double t, const double dt,
-             const PeriodicFacetPairing<T>* periodic,
-             std::optional<array_view<std::int32_t>> stop_facets)
-          {
-            if (periodic)
-            {
-              leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
-                                             tableau, velocity_callback, t, dt,
-                                             *periodic, as_span(stop_facets));
-            }
-            else
-            {
-              leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
-                                             tableau, velocity_callback, t, dt,
-                                             as_span(stop_facets));
-            }
-          },
-          nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
-          nb::arg("particles"), nb::arg("tableau"),
-          nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
-          nb::kw_only(), nb::arg("periodic").none() = nb::none(),
-          nb::arg("stop_facets").noconvert().none() = nb::none(),
-          "Advance the particles one step, relocating them in mesh with "
-          "relocate(mesh, tree, global_tree), with periodic=periodic if "
-          "given, which also translates the step's stored start position "
-          "if the tableau has one, and with stop_facets=stop_facets if given, which stops "
-          "particles leaving the mesh through those facets, at a stage or "
-          "at the end of the step, instead of deleting them. "
-          "On a mesh with gdim above tdim, which relocate does not "
-          "support, use rk with a relocation_callback calling "
-          "relocate_bbox.");
   };
-  declare_rk.template operator()<leopart::advect::Tableau<double>>();
-  declare_rk.template operator()<leopart::advect::LowStorageTableau<double>>();
+  declare_rk_callback.template operator()<leopart::advect::Tableau<double>>();
+  declare_rk_callback
+    .template operator()<leopart::advect::LowStorageTableau<double>>();
+  m.def("rk",
+        [](const dolfinx::mesh::Mesh<T>& mesh,
+           const dolfinx::geometry::BoundingBoxTree<T>& tree,
+           const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+           Particles<T>& ptcls,
+           const leopart::advect::Tableau<double>& tableau,
+           std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
+             velocity_callback,
+           const double t, const double dt,
+           const PeriodicFacetPairing<T>* periodic,
+           std::optional<array_view<std::int32_t>> stop_facets)
+        {
+          if (periodic)
+          {
+            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
+                                           tableau, velocity_callback, t, dt,
+                                           *periodic, as_span(stop_facets));
+          }
+          else
+          {
+            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
+                                           tableau, velocity_callback, t, dt,
+                                           as_span(stop_facets));
+          }
+        },
+        nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
+        nb::arg("particles"), nb::arg("tableau"),
+        nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
+        nb::kw_only(), nb::arg("periodic").none() = nb::none(),
+        nb::arg("stop_facets").noconvert().none() = nb::none(),
+        "Advance the particles one step, relocating them in mesh with "
+        "relocate(mesh, tree, global_tree), with periodic=periodic if "
+        "given, which also translates the step's stored start position, "
+        "and with stop_facets=stop_facets if given, which stops "
+        "particles leaving the mesh through those facets, at a stage or "
+        "at the end of the step, instead of deleting them. "
+        "On a mesh with gdim above tdim, which relocate does not "
+        "support, use rk with a relocation_callback calling "
+        "relocate_bbox.");
+  m.def("rk",
+        [](const dolfinx::mesh::Mesh<T>& mesh,
+           const dolfinx::geometry::BoundingBoxTree<T>& tree,
+           const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+           Particles<T>& ptcls,
+           const leopart::advect::LowStorageTableau<double>& tableau,
+           std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
+             velocity_callback,
+           const double t, const double dt,
+           const PeriodicFacetPairing<T>* periodic)
+        {
+          if (periodic)
+          {
+            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
+                                           tableau, velocity_callback, t, dt,
+                                           *periodic);
+          }
+          else
+          {
+            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
+                                           tableau, velocity_callback, t, dt);
+          }
+        },
+        nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
+        nb::arg("particles"), nb::arg("tableau"),
+        nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
+        nb::kw_only(), nb::arg("periodic").none() = nb::none(),
+        "Advance the particles one step by a low-storage method, "
+        "relocating them in mesh with relocate(mesh, tree, global_tree), "
+        "with periodic=periodic if given. Particles are not stopped at "
+        "facets: a stop at a stage would be carried into the end of the "
+        "step, which would not end where the method puts it. To stop "
+        "particles, use a ButcherTableau. "
+        "On a mesh with gdim above tdim, which relocate does not "
+        "support, use rk with a relocation_callback calling "
+        "relocate_bbox.");
 
   const std::string pairing_name = "PeriodicFacetPairing_" + type_name;
   nb::class_<PeriodicFacetPairing<T>>(
@@ -909,14 +959,23 @@ NB_MODULE(cpp, m)
   // Low-storage Runge-Kutta tableau
   using LowStorageTableau = leopart::advect::LowStorageTableau<double>;
   nb::class_<LowStorageTableau>(m, "LowStorageTableau")
-      .def(nb::init<std::size_t, std::vector<double>, std::vector<double>,
-                    std::vector<double>>(),
-           nb::arg("order"), nb::arg("A"), nb::arg("B"), nb::arg("c"),
+      .def("__init__",
+           [](LowStorageTableau* self, const std::size_t order,
+              array_view<double> A, array_view<double> B,
+              array_view<double> c)
+           {
+             const auto to_vector = [](array_view<double> a)
+             { return std::vector<double>(a.data(), a.data() + a.size()); };
+             new (self) LowStorageTableau(order, to_vector(A), to_vector(B),
+                                          to_vector(c));
+           },
+           nb::arg("order"), nb::arg("A").noconvert(),
+           nb::arg("B").noconvert(), nb::arg("c").noconvert(),
            "A Runge-Kutta method of the given order of accuracy in "
            "low-storage (2N) form: each stage s sets dx = A[s] dx + dt u "
            "and x = x + B[s] dx, with u the velocity at time t + c[s] dt, "
            "so the particles carry the one field dx whatever the number "
-           "of stages. A[0] is taken as zero.")
+           "of stages. A[0] is stored as zero.")
       .def_prop_ro("A",
           [](const LowStorageTableau& self)
           {

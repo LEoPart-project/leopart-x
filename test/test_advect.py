@@ -164,7 +164,45 @@ def test_low_storage_tableau_check_and_create_fields(gdim, tableau, dtype):
 
 def test_low_storage_tableau_rejects_sizes_that_differ():
     with pytest.raises(RuntimeError, match="differ in size"):
-        pyleopart.LowStorageTableau(2, [0.0, -1.0], [1.0, 0.5], [0.0])
+        pyleopart.LowStorageTableau(
+            2, np.array([0.0, -1.0]), np.array([1.0, 0.5]), np.array([0.0]))
+
+
+def test_low_storage_tableau_takes_float64_arrays_alone():
+    A, B, c = np.array([0.0, -1.0]), np.array([1.0, 0.5]), np.array([0.0, 1.0])
+    tableau = pyleopart.LowStorageTableau(2, A, B, c)
+    assert np.array_equal(tableau.A, A)
+    assert np.array_equal(tableau.B, B)
+    assert np.array_equal(tableau.c, c)
+    with pytest.raises(TypeError):
+        pyleopart.LowStorageTableau(2, list(A), list(B), list(c))
+    with pytest.raises(TypeError):
+        pyleopart.LowStorageTableau(2, A.astype(np.float32), B, c)
+
+
+def test_low_storage_tableau_stores_a_zero_first_scale():
+    # The first stage does not read the register, and the tableau shows
+    # the method that is integrated
+    tableau = pyleopart.LowStorageTableau(
+        2, np.array([0.5, -1.0]), np.array([1.0, 0.5]), np.array([0.0, 1.0]))
+    assert np.array_equal(tableau.A, [0.0, -1.0])
+
+
+def test_low_storage_rk_does_not_take_stop_facets():
+    # A stop at a stage would be carried into the end of the step, so
+    # only a ButcherTableau's step stops particles
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (2,)))
+    u = dolfinx.fem.Function(V)
+    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    xp, p2c = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
+    ptcls = pyleopart.Particles(mesh.comm, xp, p2c)
+    tableau = pyleopart.tableaus.low_storage.order2.heun()
+    tableau.check_and_create_fields(ptcls)
+    with pytest.raises(TypeError):
+        pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls, tableau,
+                     lambda t: u._cpp_object, 0.0, 0.01,
+                     stop_facets=np.array([0], dtype=np.int32))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

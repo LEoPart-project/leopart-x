@@ -28,6 +28,7 @@ VARIANTS = {
     "relocate": [[*motion, *method]
                  for motion in (["--motion", "small"], ["--motion", "reflect"])
                  for method in (["--method", "walk"], ["--method", "bbox"])],
+    "rk": [[], ["--low-storage"]],
 }
 
 

@@ -216,6 +216,51 @@ def test_transfer_to_particles_matches_eval(element, cell_type, dtype):
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
+                                       dolfinx.mesh.CellType.hexahedron])
+@pytest.mark.parametrize("element", ELEMENTS)
+def test_accumulate_to_particles_combines_field_and_function(
+        element, cell_type, dtype):
+    # a v + b u(x_p) against the two formed apart, with a field of one
+    # component more than the function has, which is scaled by a alone
+    mesh = deformed_mesh(cell_type, dtype, 4)
+    gdim = mesh.geometry.dim
+    family, degree, kwargs = ELEMENTS[element]
+    shape = {"vector": (gdim,), "tensor": (gdim, gdim)}.get(
+        kwargs.get("shape"))
+    Q = dolfinx.fem.functionspace(mesh, basix.ufl.element(
+        family, mesh.basix_cell(), degree, dtype=dtype,
+        **{**kwargs, "shape": shape}))
+
+    u = dolfinx.fem.Function(Q, dtype=dtype)
+    rng = np.random.default_rng(1 + mesh.comm.rank)
+    u.x.array[:] = rng.uniform(-1.0, 1.0, u.x.array.shape)
+    u.x.scatter_forward()
+
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 7, seed=1)
+    p = pyleopart.Particles(mesh.comm, x, c)
+    value_size = int(np.prod(Q.value_shape, dtype=int))
+    p.add_field("u", [value_size + 1])
+    p.add_field("v", [value_size + 1])
+    pyleopart.transfer_to_particles(p, p.field("u"), u._cpp_object)
+    u_p = p.field("u").data().copy()
+    v0 = rng.uniform(-1.0, 1.0, u_p.shape).astype(dtype)
+    atol = 100 * np.finfo(dtype).eps * max(1.0, np.abs(u_p).max())
+
+    a, b = 0.75, -2.5
+    p.field("v").data()[:] = v0
+    pyleopart.accumulate_to_particles(p, p.field("v"), a, b, u._cpp_object)
+    assert np.allclose(p.field("v").data(), a * v0 + b * u_p,
+                       rtol=0.0, atol=atol)
+    assert np.array_equal(p.field("v").data()[:, -1], dtype(a) * v0[:, -1])
+
+    # A field scaled by zero is not read
+    p.field("v").data()[:] = np.nan
+    pyleopart.accumulate_to_particles(p, p.field("v"), 0.0, b, u._cpp_object)
+    assert np.allclose(p.field("v").data(), b * u_p, rtol=0.0, atol=atol)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
                                        dolfinx.mesh.CellType.tetrahedron,
                                        dolfinx.mesh.CellType.quadrilateral,
                                        dolfinx.mesh.CellType.hexahedron])

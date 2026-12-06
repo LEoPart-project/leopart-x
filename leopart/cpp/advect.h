@@ -139,14 +139,14 @@ class LowStorageTableau
 public:
   /// @param order The method's order of accuracy
   /// @param A Scale of the register at each stage. The first, zero in
-  /// every such method, is taken as zero: a step does not read the
-  /// register left by the step before.
+  /// every such method, is stored as zero whatever is given: a step
+  /// does not read the register left by the step before.
   /// @param B Weight of the register in the position at each stage
   /// @param c Time of each stage, as a fraction of the step
   /// @throws std::runtime_error if the three differ in size
   LowStorageTableau(const std::size_t order, const std::vector<T> A,
                     const std::vector<T> B, const std::vector<T> c)
-      : order(order), A(A), B(B), c(c)
+      : order(order), A(zero_first(A)), B(B), c(c)
   {
     if (A.size() != B.size() or A.size() != c.size())
     {
@@ -166,10 +166,12 @@ public:
   std::size_t num_stages() const { return A.size(); }
 
   /// Name of the field holding the register
-  constexpr std::string field_name_dx() const { return "dx"; }
+  constexpr std::string field_name_dx() const { return "rk_dx"; }
 
-  /// Add the register to the particles' fields, unless they have it,
-  /// with the value type and size of their positions
+  /// Add the register to the particles' fields, with the value type
+  /// and size of their positions. A field that already has the
+  /// register's name is taken as the register, so it must have that
+  /// size, and a step overwrites it.
   template <std::floating_point U>
   void check_and_create_fields(Particles<U>& particles) const
   {
@@ -181,6 +183,14 @@ public:
   const std::vector<T> A;
   const std::vector<T> B;
   const std::vector<T> c;
+
+private:
+  static std::vector<T> zero_first(std::vector<T> A)
+  {
+    if (!A.empty())
+      A[0] = 0;
+    return A;
+  }
 };
 
 namespace tableaus
@@ -546,7 +556,8 @@ void rk(
 /// Explicit Runge-Kutta step of the particles' positions by a method
 /// in low-storage form (see LowStorageTableau). Each stage interpolates
 /// the velocity into the register, moves the particles and relocates
-/// them, and nothing is allocated for the particles.
+/// them. The step itself allocates nothing for the particles; what the
+/// relocation allocates is its own.
 ///
 /// @tparam T Value type of the positions, of the velocity and of the
 /// mesh geometry
@@ -573,12 +584,13 @@ void rk(
   const std::int32_t dx_field = ptcls.field_handle(tableau.field_name_dx());
   for (std::size_t s = 0; s < tableau.num_stages(); ++s)
   {
-    // dx = A_s dx + h u(t_n + c_s h, x)
+    // dx = A_s dx + h u(t_n + c_s h, x), where A_0 = 0 and so the
+    // first stage does not read the register
     std::shared_ptr<dolfinx::fem::Function<T>> uh_t
       = velocity_callback(t + tableau.c[s] * dt);
     leopart::transfer::accumulate_to_particles<T, T>(
-      ptcls, ptcls.field(dx_field),
-      s == 0 ? T(0) : static_cast<T>(tableau.A[s]), static_cast<T>(dt), uh_t);
+      ptcls, ptcls.field(dx_field), static_cast<T>(tableau.A[s]),
+      static_cast<T>(dt), uh_t);
 
     // x = x + B_s dx
     std::span<const T> dx = ptcls.field(dx_field).data();
@@ -594,14 +606,15 @@ void rk(
 /// \p mesh with Particles::relocate(), which searches \p tree and
 /// \p global_tree for particles whose walk fails
 ///
-/// With \p stop_facets, a particle leaving the mesh through one of
-/// them stops in the facet's cell (see Particles::relocate()), and the
-/// stages after it move it on from where it stopped.
+/// Particles are not stopped at facets, as the rk() of a Tableau can
+/// stop them: a stage's stop would be carried into the end of the step,
+/// since the register does not see it, and the step would not end at
+/// the stopped position of the method. To stop particles, use a
+/// Tableau.
 ///
 /// @pre walk::CellWalker<T>::supported(mesh), as for
 /// Particles::relocate(). On a mesh with gdim above tdim, use the rk()
 /// taking a relocation callback, with Particles::relocate_bbox().
-/// @param stop_facets As for Particles::relocate()
 template <std::floating_point T, std::floating_point S>
 void rk(
   const dolfinx::mesh::Mesh<T>& mesh,
@@ -610,16 +623,11 @@ void rk(
   leopart::Particles<T>& ptcls,
   const LowStorageTableau<S>& tableau,
   std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
-  const S t, const S dt,
-  std::span<const std::int32_t> stop_facets = {})
+  const S t, const S dt)
 {
   std::function<void(leopart::Particles<T>&)> relocation_callback
-    = [&mesh, &tree, &global_tree, stop_facets](leopart::Particles<T>& p)
-  {
-    std::vector<std::int32_t> pidxs(p.num_particles());
-    std::iota(pidxs.begin(), pidxs.end(), 0);
-    p.relocate(mesh, tree, global_tree, pidxs, stop_facets);
-  };
+    = [&mesh, &tree, &global_tree](leopart::Particles<T>& p)
+  { p.relocate(mesh, tree, global_tree); };
   rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
 };
 
@@ -630,7 +638,6 @@ void rk(
 ///
 /// @pre walk::CellWalker<T>::supported(mesh), as for
 /// Particles::relocate()
-/// @param stop_facets As for the rk() without periodic facets
 template <std::floating_point T, std::floating_point S>
 void rk(
   const dolfinx::mesh::Mesh<T>& mesh,
@@ -640,17 +647,11 @@ void rk(
   const LowStorageTableau<S>& tableau,
   std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
   const S t, const S dt,
-  const leopart::walk::PeriodicFacetPairing<T>& periodic,
-  std::span<const std::int32_t> stop_facets = {})
+  const leopart::walk::PeriodicFacetPairing<T>& periodic)
 {
   std::function<void(leopart::Particles<T>&)> relocation_callback
-    = [&mesh, &tree, &global_tree, &periodic,
-       stop_facets](leopart::Particles<T>& p)
-  {
-    std::vector<std::int32_t> pidxs(p.num_particles());
-    std::iota(pidxs.begin(), pidxs.end(), 0);
-    p.relocate(mesh, tree, global_tree, periodic, {}, pidxs, stop_facets);
-  };
+    = [&mesh, &tree, &global_tree, &periodic](leopart::Particles<T>& p)
+  { p.relocate(mesh, tree, global_tree, periodic, {}); };
   rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
 };
 

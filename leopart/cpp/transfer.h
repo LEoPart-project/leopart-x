@@ -237,13 +237,13 @@ namespace impl
 /// The loop of transfer_to_particles() and accumulate_to_particles():
 /// with \p combine, each particle's datum becomes \p field_scale times
 /// itself plus \p f_scale times the function's value, and without, the
-/// function's value.
-template <std::floating_point T, std::floating_point U>
+/// function's value. \p combine is a template parameter so that neither
+/// loop tests it at each particle.
+template <bool combine, std::floating_point T, std::floating_point U>
 void interpolate_at_particles(
   const Particles<U>& particles, Field<T>& field,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
-  const bool combine, const T field_scale, const T f_scale, const double tol,
-  const int maxit)
+  const T field_scale, const T f_scale, const double tol, const int maxit)
 {
   const std::string timer_name = "leopart::transfer::transfer_to_particles";
   dolfinx::common::Timer timer(timer_name);
@@ -339,7 +339,7 @@ void interpolate_at_particles(
   std::span<const std::int32_t> offsets = particles.cell_offsets();
   const std::int32_t ncells = particles.num_cells();
   const std::span<T> u = field.data();
-  const bool keep = field_scale != 0;
+  [[maybe_unused]] const bool keep = field_scale != 0;
   CellPullBack<U> pull(*mesh, particles.x(), tol, maxit);
 
   // Work arrays of a batch: its particles' reference coordinates, shape
@@ -439,7 +439,7 @@ void interpolate_at_particles(
         }
 
         T* u_p = u.data() + (q0 + p) * field_value_size;
-        if (combine)
+        if constexpr (combine)
         {
           // A datum that is not kept is not read
           for (std::size_t i = 0; i < field_value_size; ++i)
@@ -456,17 +456,21 @@ void interpolate_at_particles(
                 u_p[i1] += v;
             }
           }
-          continue;
         }
-        for (std::size_t k = 0; k < bs; ++k)
+        else
         {
-          for (std::size_t j = 0; j < basis_value_size; ++j)
+          for (std::size_t k = 0; k < bs; ++k)
           {
-            u_p[j * bs + components[k][0]] = values[k * basis_value_size + j];
-            u_p[j * bs + components[k][1]] = values[k * basis_value_size + j];
+            for (std::size_t j = 0; j < basis_value_size; ++j)
+            {
+              u_p[j * bs + components[k][0]]
+                  = values[k * basis_value_size + j];
+              u_p[j * bs + components[k][1]]
+                  = values[k * basis_value_size + j];
+            }
           }
+          std::fill(u_p + value_size, u_p + field_value_size, T(0));
         }
-        std::fill(u_p + value_size, u_p + field_value_size, T(0));
       }
     }
     timer_evaluate.stop();
@@ -524,8 +528,8 @@ void transfer_to_particles(
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
 {
-  impl::interpolate_at_particles<T, U>(particles, field, f, false, T(0), T(1),
-                                       tol, maxit);
+  impl::interpolate_at_particles<false, T, U>(particles, field, f, T(0), T(1),
+                                              tol, maxit);
 }
 
 /// As transfer_to_particles(), combining the function's value with the
@@ -556,8 +560,8 @@ void accumulate_to_particles(
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
 {
-  impl::interpolate_at_particles<T, U>(particles, field, f, true, field_scale,
-                                       f_scale, tol, maxit);
+  impl::interpolate_at_particles<true, T, U>(particles, field, f, field_scale,
+                                             f_scale, tol, maxit);
 }
 
 /// Transfer the provided particle field data to the finite element
