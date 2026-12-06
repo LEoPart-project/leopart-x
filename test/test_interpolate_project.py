@@ -415,8 +415,12 @@ def test_transfer_to_function_far_from_the_origin(dtype, cell_type):
     mesh = mesh_far_from_the_origin(cell_type, dtype)
     Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
 
+    # Every cell has its own random layout of particles, and the worst
+    # conditioned of the cells' problems sets the error: eight particles
+    # per DoF keep it from the layouts that two allow (up to 20000 eps
+    # on hexahedra in float64, over 30 seeds)
     x, c = pyleopart.mesh_fill(
-        mesh._cpp_object, 2 * Q.dofmap.dof_layout.num_dofs, seed=1)
+        mesh._cpp_object, 8 * Q.dofmap.dof_layout.num_dofs, seed=1)
     p = pyleopart.Particles(mesh.comm, x, c)
     p.add_field("v", [1])
     p.field("v").data()[:, 0] = linear_far_from_the_origin(
@@ -426,10 +430,10 @@ def test_transfer_to_function_far_from_the_origin(dtype, cell_type):
     pyleopart.transfer_to_function(u._cpp_object, p, p.field("v"))
 
     expected, owned = dg1_dofs_far_from_the_origin(Q)
-    # The errors are up to 250 eps, as they are at the origin, from the
-    # conditioning of each cell's problem. Pulled back on absolute
-    # coordinates they were up to 4500 eps, and in float32 on hexahedra
-    # the pull-back did not converge.
+    # The errors are up to 520 eps over 30 seeds, as they are at the
+    # origin, from the conditioning of each cell's problem. Pulled back
+    # on absolute coordinates, in float32 on hexahedra the pull-back
+    # did not converge.
     assert np.allclose(u.x.array[owned], expected[owned],
                        rtol=0.0, atol=1000 * np.finfo(dtype).eps)
 
