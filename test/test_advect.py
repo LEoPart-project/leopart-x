@@ -61,11 +61,12 @@ def test_advect_exact_space(tableau, dtype):
     assert np.all(np.isclose(t_max, t_max[0]))
     t_max = t_max[0]
 
-    # In float32 the rounding accumulated over 80 steps is about 1e-6,
-    # which the fourth order schemes' error reaches, so they take fewer,
-    # longer steps
+    # In float32 the accumulated rounding is about 1e-6, which the
+    # fourth order schemes' error reaches at 80 steps, and that of the
+    # low-storage one, whose error is some 2.5 times smaller, at 40. So
+    # they take fewer, longer steps.
     if dtype == np.float32 and tableau.order == 4:
-        n_steps_vals = np.array([20, 30, 40], dtype=int)
+        n_steps_vals = np.array([12, 18, 24], dtype=int)
     else:
         n_steps_vals = np.array([40, 60, 80], dtype=int)
     l2_errors = np.zeros((xp.shape[0], n_steps_vals.shape[0]), dtype=np.double)
