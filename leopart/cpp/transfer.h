@@ -716,12 +716,66 @@ std::vector<std::int32_t> find_deficient_cells(
   return deficient_cells;
 }
 
+/// Throw unless the basis of an element at a particle is its basis on
+/// the reference cell, which is all that TabulatedBatch gives: a
+/// scalar-valued basis, possibly blocked (e.g. a vector Lagrange
+/// space), mapped from the reference cell by the identity, as for
+/// Lagrange elements.
+///
+/// @param element The element
+/// @param what What needs it, to start the error messages with
+template <std::floating_point U>
+void check_scalar_basis(const dolfinx::fem::FiniteElement<U>& element,
+                        const std::string& what)
+{
+  if (element.is_mixed())
+  {
+    throw std::runtime_error(
+        what + " is not supported for mixed spaces. Use each subspace "
+        "instead.");
+  }
+
+  if (element.reference_value_size() != 1)
+  {
+    throw std::runtime_error(
+        what + " requires a scalar-valued basis, optionally blocked (e.g. "
+        "a vector DG space). Spaces with a vector-valued basis, such as "
+        "Raviart-Thomas or Nedelec, are not supported.");
+  }
+
+  if (element.map_type() != basix::maps::type::identity)
+  {
+    throw std::runtime_error(
+        what + " requires a basis mapped from the reference cell by the "
+        "identity.");
+  }
+}
+
+/// Throw unless a particle field has one component for each block of
+/// an element
+///
+/// @param element The element
+/// @param field The particle field
+template <std::floating_point T, std::floating_point U>
+void check_field_value_size(const dolfinx::fem::FiniteElement<U>& element,
+                            const Field<T>& field)
+{
+  const int block_size = element.block_size();
+  if (field.value_size() != static_cast<std::size_t>(block_size))
+  {
+    throw std::runtime_error(
+        "Particle field \"" + field.name + "\" has value size "
+        + std::to_string(field.value_size())
+        + ", which does not match the function space's value size "
+        + std::to_string(block_size) + ".");
+  }
+}
+
 /// Throw unless cell-local l_2 projection of the particle field onto the
 /// space is well defined. The projection solves one small problem per
 /// cell, so it needs:
-///  - a scalar-valued basis, possibly blocked (e.g. a vector DG space),
-///    whose values on a cell are those on the reference cell (an
-///    identity map), as for Lagrange elements;
+///  - a scalar-valued basis mapped by the identity (see
+///    check_scalar_basis);
 ///  - DoFs that belong to a single cell. DoFs shared between cells, as
 ///    in a continuous space, would take the value from whichever cell
 ///    was solved last;
@@ -736,29 +790,7 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
   std::shared_ptr<const dolfinx::fem::FiniteElement<U>> element
       = V.element();
   assert(element);
-  const int block_size = element->block_size();
-
-  if (element->is_mixed())
-  {
-    throw std::runtime_error(
-        "Projection onto mixed spaces is not supported. Project onto each "
-        "subspace instead.");
-  }
-
-  if (element->reference_value_size() != 1)
-  {
-    throw std::runtime_error(
-        "Projection requires a scalar-valued basis, optionally blocked "
-        "(e.g. a vector DG space). Spaces with a vector-valued basis, such "
-        "as Raviart-Thomas or Nedelec, are not supported.");
-  }
-
-  if (element->map_type() != basix::maps::type::identity)
-  {
-    throw std::runtime_error(
-        "Projection requires a basis mapped from the reference cell by the "
-        "identity.");
-  }
+  check_scalar_basis(*element, "Projection");
 
   // DoFs on a vertex, edge or facet of the cell are shared with
   // neighbouring cells
@@ -785,14 +817,7 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
     }
   }
 
-  if (field.value_size() != static_cast<std::size_t>(block_size))
-  {
-    throw std::runtime_error(
-        "Particle field \"" + field.name + "\" has value size "
-        + std::to_string(field.value_size())
-        + ", which does not match the function space's value size "
-        + std::to_string(block_size) + ".");
-  }
+  check_field_value_size(*element, field);
 }
 
 /// Assemble the least squares problem of one cell: the matrix
