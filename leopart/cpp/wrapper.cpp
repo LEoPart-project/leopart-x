@@ -6,6 +6,7 @@
 #include "Field.h"
 #include "Particles.h"
 #include "advect.h"
+#include "assemble.h"
 #include "balance.h"
 #include "generation.h"
 #include "io.h"
@@ -710,6 +711,50 @@ void declare_particles(nb::module_& m)
         },
         nb::arg("f"), nb::arg("particles"), nb::arg("field"),
         nb::arg("lb"), nb::arg("ub"));
+
+  // Particle forms
+  m.def("mass_form",
+        [](std::shared_ptr<const dolfinx::fem::FunctionSpace<T>> V,
+           const Particles<T>& pax)
+        { return leopart::assemble::mass_form<T, T>(V, pax); },
+        nb::arg("V"), nb::arg("particles"), nb::keep_alive<0, 2>(),
+        "The bilinear form of the particles' mass matrix on V, M_ij = "
+        "sum_p phi_i(x_p) phi_j(x_p), as a DOLFINx C++ form of one cell "
+        "integral over the owned cells. On a blocked space each block "
+        "has this matrix. V may be continuous; its basis must be "
+        "scalar-valued, possibly blocked, and mapped by the identity. "
+        "Assemble it with the coefficients of cell_coefficients, and "
+        "not with those that DOLFINx packs for a form. It holds views "
+        "of the particles' positions and cells as they are now: create "
+        "it again once particles have been relocated, added or deleted.");
+  m.def("load_form",
+        [](std::shared_ptr<const dolfinx::fem::FunctionSpace<T>> V,
+           const Particles<T>& pax, const Field<T>& field)
+        { return leopart::assemble::load_form<T, T>(V, pax, field); },
+        nb::arg("V"), nb::arg("particles"), nb::arg("field"),
+        nb::keep_alive<0, 2>(), nb::keep_alive<0, 3>(),
+        "The linear form of the load vector of a field of the particles "
+        "on V, b_i = sum_p phi_i(x_p) u_p, as a DOLFINx C++ form. On a "
+        "blocked space, block k is the load of the field's kth "
+        "component, and the field's value size is the block size. The "
+        "space and the form's use are as for mass_form; it also holds a "
+        "view of the field's data.");
+  m.def("cell_coefficients",
+        [](const dolfinx::fem::FunctionSpace<T>& V)
+        {
+          std::shared_ptr<const dolfinx::mesh::Topology> topology
+            = V.mesh()->topology();
+          std::vector<T> cells = leopart::assemble::cell_coefficients<T>(
+            topology->index_map(topology->dim())->size_local());
+          const std::size_t n = cells.size();
+          return as_nbarray(std::move(cells), {n, 1});
+        },
+        nb::arg("V"),
+        "The coefficients that a particle form on V is assembled with: "
+        "the index of each owned cell of V's mesh, in the form's scalar "
+        "type, shape (number of cells, 1). Raises RuntimeError if the "
+        "scalar type does not hold every index exactly (float32 past "
+        "2^24 cells).");
 
   // Advection functions
   declare_rk_callback<T, leopart::advect::Tableau<double>>(
