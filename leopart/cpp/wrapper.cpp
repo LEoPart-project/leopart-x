@@ -756,6 +756,74 @@ void declare_particles(nb::module_& m)
         "type, shape (number of cells, 1). Raises RuntimeError if the "
         "scalar type does not hold every index exactly (float32 past "
         "2^24 cells).");
+  m.def("cell_coefficients",
+        [](const dolfinx::mesh::Mesh<T>& mesh)
+        {
+          std::shared_ptr<const dolfinx::mesh::Topology> topology
+            = mesh.topology();
+          std::vector<T> cells = leopart::assemble::cell_coefficients<T>(
+            topology->index_map(topology->dim())->size_local());
+          const std::size_t n = cells.size();
+          return as_nbarray(std::move(cells), {n, 1});
+        },
+        nb::arg("mesh"),
+        "As cell_coefficients of a function space, for a particle form "
+        "on the mesh.");
+  m.def("particle_form",
+        [](const std::vector<
+             std::shared_ptr<const dolfinx::fem::FunctionSpace<T>>>& spaces,
+           std::shared_ptr<const dolfinx::mesh::Mesh<T>> mesh,
+           const Particles<T>& pax, std::uintptr_t integrand,
+           nb::list coefficients)
+        {
+          // Views of the arrays, which a conversion would not give
+          std::vector<std::pair<std::span<const T>, std::size_t>> data;
+          for (nb::handle array : coefficients)
+          {
+            const auto values = nb::cast<array_view<T, 2>>(array, false);
+            data.emplace_back(as_span(values), values.shape(1));
+          }
+          return leopart::assemble::particle_form<T, T>(
+            spaces, mesh, pax,
+            reinterpret_cast<leopart::assemble::integrand_fn<T, T>>(
+              integrand),
+            data);
+        },
+        nb::arg("spaces"), nb::arg("mesh"), nb::arg("particles"),
+        nb::arg("integrand"), nb::arg("coefficients"),
+        nb::keep_alive<0, 3>(), nb::keep_alive<0, 5>(),
+        "The form of the sum over the particles of an integrand given at "
+        "a point, as a DOLFINx C++ form: bilinear with two spaces (test, "
+        "trial), linear with one and a functional with none. integrand "
+        "is the address of a kernel with the signature of UFCx's "
+        "tabulate_tensor that computes the integrand on the reference "
+        "cell with every argument and coefficient constant on it, and "
+        "coefficients lists, in the kernel's order, each coefficient's "
+        "values at the particles, shape (number of particles, value "
+        "size), of the form's dtype. The spaces are as for mass_form, "
+        "the test and trial spaces with the same scalar basis. Assemble "
+        "it with the coefficients of cell_coefficients and the constants "
+        "that the kernel reads. It holds views of the particles and of "
+        "the arrays as they are now. See leopart.forms.form, which "
+        "generates the kernel from a UFL form.");
+  m.def("evaluate_at_particles",
+        [](const Particles<T>& pax,
+           std::shared_ptr<const dolfinx::fem::Function<T>> f)
+        {
+          const std::size_t num_particles = pax.num_particles();
+          std::span<const std::size_t> shape
+            = f->function_space()->element()->value_shape();
+          Field<T> values("", std::vector(shape.begin(), shape.end()),
+                          num_particles);
+          leopart::transfer::transfer_to_particles<T, T>(pax, values, f);
+          const std::size_t value_size = values.value_size();
+          std::span<const T> data = values.data();
+          return as_nbarray(std::vector<T>(data.begin(), data.end()),
+                            {num_particles, value_size});
+        },
+        nb::arg("particles"), nb::arg("f"),
+        "The function at the particles, as transfer_to_particles gives "
+        "it, in a new array of shape (number of particles, value size).");
 
   // Static condensation of the PDE-constrained projection
   using StaticCondensation = leopart::projection::StaticCondensation<T, T>;
