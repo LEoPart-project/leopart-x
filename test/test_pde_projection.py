@@ -378,3 +378,164 @@ def test_singular_cell_raises():
         p.delete_particles(np.arange(offsets[0], offsets[1], dtype=np.int32))
         with pytest.raises(RuntimeError, match="singular in cell 0"):
             assemble_matrix_csr(forms, entity_map, p, spaces[2])
+
+
+class Advection:
+    """Particles carrying a field sampled from a function, advected by
+    the swirl on [-1, 1]^2, and the field's PDE-constrained projection,
+    statically condensed and solved by MUMPS, from one time step to the
+    next. It starts from the local projection of the particles."""
+
+    def __init__(self, cell_type, n, k, dt, sample, np_per_dof=3, beta=1e-6):
+        from petsc4py import PETSc
+
+        import dolfinx.fem.petsc
+        self.mesh = mesh = create_mesh(cell_type, n)
+        W, T, Wbar, entity_map = create_spaces(mesh, k, 0)
+        self.a = swirl(mesh)
+        self.dt = dt
+        self.tableau = pyleopart.tableaus.order3.ssp()
+        self.trees = pyleopart.create_relocation_trees(mesh._cpp_object)
+
+        self.p = p = create_particles(
+            W, np_per_dof * W.dofmap.dof_layout.num_dofs)
+        self.tableau.check_and_create_fields(p)
+        p.field("psi").data()[:, 0] = sample(p.x().data().T)
+
+        self.psi0 = dolfinx.fem.Function(W)
+        self.psi, self.lam, self.psibar = (
+            dolfinx.fem.Function(V) for V in (W, T, Wbar))
+        self.project_locally(self.psi)
+        forms = leopart.projection.pde_projection_forms(
+            W, T, Wbar, self.psi0, self.a, dt, 0.5, beta)
+        self.sc = leopart.projection.PDEStaticCondensation(
+            compiled(forms, entity_map), p, p.field("psi"))
+        pattern = self.sc.create_sparsity_pattern()
+        pattern.finalize()
+        self.A = dolfinx.cpp.la.petsc.create_matrix(mesh.comm, pattern)
+        self.b = dolfinx.fem.petsc.create_vector(Wbar)
+        self.ksp = PETSc.KSP().create(mesh.comm)
+        self.ksp.setOperators(self.A)
+        self.ksp.setType("preonly")
+        self.ksp.getPC().setType("lu")
+        self.ksp.getPC().setFactorSolverType("mumps")
+
+    def project_locally(self, f):
+        pyleopart.transfer_to_function(f._cpp_object, self.p,
+                                       self.p.field("psi"))
+        f.x.scatter_forward()
+
+    def step(self):
+        """Move the particles over a time step, and project"""
+        from petsc4py import PETSc
+        pyleopart.rk(self.mesh._cpp_object, *self.trees, self.p, self.tableau,
+                     lambda t: self.a._cpp_object, 0.0, self.dt)
+        self.psi0.x.array[:] = self.psi.x.array
+        self.A.zeroEntries()
+        with self.b.localForm() as b_local:
+            b_local.set(0)
+        self.sc.assemble(self.A, self.b)
+        self.A.assemble()
+        self.b.ghostUpdate(addv=PETSc.InsertMode.ADD,
+                           mode=PETSc.ScatterMode.REVERSE)
+        self.ksp.solve(self.b, self.psibar.x.petsc_vec)
+        assert self.ksp.getConvergedReason() > 0
+        self.psibar.x.scatter_forward()
+        self.sc.backsubstitute(self.psibar, self.psi, self.lam)
+        self.psi.x.scatter_forward()
+
+    def reverse(self):
+        self.a.x.array[:] *= -1
+
+    def destroy(self):
+        for obj in (self.ksp, self.b, self.A):
+            obj.destroy()
+
+
+def bump(x, module=np):
+    return 1 + module.sin(module.pi * x[0]) * module.sin(module.pi * x[1])
+
+
+@pytest.mark.parametrize("k", [1, 2])
+@pytest.mark.parametrize("cell_type", [CellType.triangle,
+                                       CellType.quadrilateral])
+def test_conserves_mass_while_advecting(cell_type, k):
+    import_monolithic()
+    adv = Advection(cell_type, 6, k, 0.05, bump, np_per_dof=6)
+    mass0 = integral(adv.psi)
+    assert mass0 == pytest.approx(4.0, rel=0.05)
+    local = dolfinx.fem.Function(adv.psi.function_space)
+    drift, local_drift = 0.0, 0.0
+    for _ in range(12):
+        adv.step()
+        drift = max(drift, abs(integral(adv.psi) - mass0))
+        adv.project_locally(local)
+        local_drift = max(local_drift, abs(integral(local) - mass0))
+    adv.destroy()
+
+    # To rounding, where the local projection of the same particles
+    # does not conserve
+    assert drift < 1e-12 * mass0
+    assert local_drift > 1e-6 * mass0
+
+
+@pytest.mark.parametrize("k", [1, 2])
+@pytest.mark.parametrize("cell_type", cell_types)
+def test_matches_local_projection_when_constraint_is_inactive(cell_type, k):
+    # Without advection, and from the local projection of the same
+    # data, the constraint holds for the local projection, which
+    # minimises the distance to the particles. The penalty moves the
+    # constrained projection from it by a multiple of beta.
+    import_monolithic()
+    mesh = create_mesh(cell_type, 2)
+    W, T, Wbar, entity_map = create_spaces(mesh, k, 0)
+    p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
+    field = p.field("psi").data()
+    field[:] = np.random.default_rng(11 + mesh.comm.rank).random(field.shape)
+    psi0 = dolfinx.fem.Function(W)
+    pyleopart.transfer_to_function(psi0._cpp_object, p, p.field("psi"))
+
+    a = dolfinx.fem.Constant(mesh, np.zeros(mesh.geometry.dim))
+    comm = mesh.comm
+    n = num_owned(W)
+    for beta in (1e-6, 1e-8):
+        forms = leopart.projection.pde_projection_forms(
+            W, T, Wbar, psi0, a, 0.1, 0.5, beta)
+        psi, lam, _ = solve_condensed(forms, entity_map, p, (W, T, Wbar))
+        assert comm.allreduce(
+            np.abs(psi.x.array[:n] - psi0.x.array[:n]).max(initial=0),
+            op=MPI.MAX) < 100 * beta
+        assert comm.allreduce(np.abs(lam.x.array).max(initial=0),
+                              op=MPI.MAX) < 10 * beta
+
+
+@pytest.mark.parametrize(("k", "sizes", "dt_power"),
+                         [(1, (8, 16), 1.0), (2, (4, 8), 1.5)])
+def test_convergence(k, sizes, dt_power):
+    # The swirl turns the field and is reversed half way, which returns
+    # it to where it started. The error of the projection is then of
+    # order k + 1 in the cell size, with the time step small enough for
+    # the error of the particles' positions to stay below it.
+    import_monolithic()
+    t_max = 2.0
+    errors = []
+    for n in sizes:
+        num_steps = 2 * int(np.ceil(0.5 * t_max / (0.4 * (2 / n) ** dt_power)))
+        adv = Advection(CellType.triangle, n, k, t_max / num_steps, bump,
+                        np_per_dof=6)
+        mass0 = integral(adv.psi)
+        for step in range(num_steps):
+            if step == num_steps // 2:
+                adv.reverse()
+            adv.step()
+        assert integral(adv.psi) == pytest.approx(mass0, rel=1e-12)
+
+        x = ufl.SpatialCoordinate(adv.mesh)
+        error = dolfinx.fem.form(
+            (adv.psi - bump(x, ufl)) ** 2
+            * ufl.dx(metadata={"quadrature_degree": 2 * k + 4}))
+        errors.append(np.sqrt(adv.mesh.comm.allreduce(
+            dolfinx.fem.assemble_scalar(error), op=MPI.SUM)))
+        adv.destroy()
+    rate = np.log(errors[0] / errors[1]) / np.log(sizes[1] / sizes[0])
+    assert rate > k + 0.8
