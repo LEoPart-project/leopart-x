@@ -47,6 +47,7 @@ import typing
 import numpy as np
 
 import dolfinx
+import leopart.cpp
 import ufl
 
 
@@ -170,3 +171,162 @@ def pde_projection_forms(W, T, Wbar, psi0, a, dt, theta, beta):
     R = (psi0 * tau / dt * dx
          + (1 - theta) * ufl.dot(a, ufl.grad(tau)) * psi0 * dx)
     return PDEProjectionForms(N, G, L, H, B, None, R, None)
+
+
+class PDEStaticCondensation:
+    """The PDE-constrained projection of a scalar particle field (see
+    `leopart.projection`), statically condensed.
+
+    The projection and the Lagrange multiplier couple the DoFs of one
+    cell only. They are eliminated cell by cell, in one pass over the
+    particles, which leaves a system for the flux variable alone,
+
+        (B - C^T K^-1 C) psibar = S - C^T K^-1 f,
+
+    with K = [[M_p + N, G], [G^T, 0]], C = [[L], [H]] and
+    f = [chi_p + Q, R]. `assemble` adds this system to a matrix and a
+    vector of the caller, who solves it, and `backsubstitute` recovers
+    the projection and the multiplier from the solution:
+
+        sc = PDEStaticCondensation(forms, particles, field)
+        pattern = sc.create_sparsity_pattern()
+        pattern.finalize()
+        A = dolfinx.la.matrix_csr(pattern)
+        sc.assemble(A, b)
+        (solve A psibar = b)
+        sc.backsubstitute(psibar, psi, lam)
+
+    Args:
+        forms: The compiled forms N, G, L, H, B, Q, R and S, in this
+            order (`PDEProjectionForms`); Q and S may be None. N and G
+            must not couple the DoFs of different cells.
+        particles: The particles, in the mesh of the forms.
+        field: The scalar field of `particles` to project, of the
+            forms' dtype.
+
+    Raises:
+        RuntimeError: If the basis of the projection's space is not
+            scalar-valued and mapped by the identity, or the space is
+            blocked.
+    """
+
+    def __init__(self, forms, particles, field):
+        self._forms = PDEProjectionForms(*forms)
+        self._particles = particles
+        self._field = field
+        f = self._forms
+        self._dtype = np.dtype(f.N.dtype)
+        self._N, self._G, self._L, self._H = (
+            dolfinx.fem.create_matrix(a) for a in (f.N, f.G, f.L, f.H))
+        W, T = f.G.function_spaces
+        self._Wbar = f.B.function_spaces[0]
+        self._Q = None if f.Q is None else self._vector(W)
+        self._R = self._vector(T)
+        self._cpp = getattr(
+            leopart.cpp, f"StaticCondensation_{self._dtype.name}")(
+                W, T, self._L._cpp_object, self._H._cpp_object)
+        self._work = None
+
+    def _vector(self, V):
+        index_map = V.dofmap.index_map
+        return np.zeros(index_map.size_local + index_map.num_ghosts,
+                        dtype=self._dtype)
+
+    def create_sparsity_pattern(self):
+        """The sparsity pattern of the system of the flux variable,
+        which couples the DoFs on the facets of each cell. The matrix
+        given to `assemble` has this pattern.
+
+        Returns:
+            The `dolfinx.cpp.la.SparsityPattern`, not finalised.
+        """
+        index_map = self._Wbar.dofmap.index_map
+        pattern = dolfinx.cpp.la.SparsityPattern(
+            self._Wbar.mesh.comm, [index_map, index_map], [1, 1])
+        self._cpp.insert_sparsity(pattern)
+        return pattern
+
+    def assemble(self, A, b):
+        """Add the system of the flux variable to a matrix and a vector.
+
+        The forms are assembled as they are now, and the particles and
+        the field are read as they are now.
+
+        As for DOLFINx's assembly of a form, the matrix and the vector
+        are neither zeroed nor finalised, and the values added to ghost
+        DoFs are left for the caller to send to their owners.
+
+        Args:
+            A: The matrix, a `dolfinx.la.MatrixCSR` or a
+                `petsc4py.PETSc.Mat`, created from the sparsity pattern
+                of `create_sparsity_pattern`.
+            b: The vector: a NumPy array of the owned and ghost DoFs of
+                the flux variable, or a `petsc4py.PETSc.Vec`.
+
+        Returns:
+            `A` and `b`.
+
+        Raises:
+            RuntimeError: If the pull-back of a particle to its cell
+                does not converge, or a cell's system is singular, as
+                it may be with too few particles in the cell.
+        """
+        f = self._forms
+        for matrix, a in ((self._N, f.N), (self._G, f.G), (self._L, f.L),
+                          (self._H, f.H)):
+            matrix.set_value(0.0)
+            dolfinx.fem.assemble_matrix(matrix, a)
+        self._R[:] = 0
+        dolfinx.fem.assemble_vector(self._R, f.R)
+        if f.Q is not None:
+            self._Q[:] = 0
+            dolfinx.fem.assemble_vector(self._Q, f.Q)
+
+        if isinstance(b, np.ndarray):
+            self._assemble(A, b)
+        else:
+            with b.localForm() as b_local:
+                self._assemble(A, b_local.array_w)
+        return A, b
+
+    def _assemble(self, A, b):
+        f = self._forms
+        if f.S is not None:
+            dolfinx.fem.assemble_vector(b, f.S)
+        blocks = (self._N._cpp_object, self._G._cpp_object,
+                  self._L._cpp_object, self._H._cpp_object, self._Q, self._R)
+        if isinstance(A, dolfinx.la.MatrixCSR):
+            dolfinx.fem.assemble_matrix(A, f.B)
+            self._cpp.assemble(A._cpp_object, b, self._particles,
+                               self._field, *blocks)
+            return
+
+        # A PETSc matrix takes the cells' contributions from a matrix
+        # of the same sparsity pattern
+        from petsc4py import PETSc
+
+        from dolfinx.fem import petsc
+        petsc.assemble_matrix(A, f.B)
+        if self._work is None:
+            pattern = self.create_sparsity_pattern()
+            pattern.finalize()
+            self._work = dolfinx.la.matrix_csr(pattern, dtype=self._dtype)
+        self._work.set_value(0.0)
+        self._cpp.assemble(self._work._cpp_object, b, self._particles,
+                           self._field, *blocks)
+        A.setValuesLocalCSR(self._work.indptr.astype(PETSc.IntType),
+                            self._work.indices, self._work.data,
+                            addv=PETSc.InsertMode.ADD)
+
+    def backsubstitute(self, psibar, psi, lam):
+        """Set the projection and the Lagrange multiplier from the flux
+        variable that solves the system of the last `assemble`.
+
+        Args:
+            psibar: The flux variable, a `dolfinx.fem.Function` with its
+                ghosts up to date.
+            psi: The projection, a `dolfinx.fem.Function`. Its DoFs of
+                the owned cells are set.
+            lam: The Lagrange multiplier, likewise.
+        """
+        self._cpp.backsubstitute(psibar.x.array, psi.x.array, lam.x.array)
