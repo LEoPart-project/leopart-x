@@ -331,6 +331,33 @@ def test_particles_are_read_at_each_assembly():
     assert vector_sum == pytest.approx(2 * num_remaining)
 
 
+def test_form_reads_positions_at_each_assembly():
+    # One form assembled twice, the particles moved within their cells
+    # in between. They are few enough to be in one batch.
+    mesh = create_mesh(CellType.triangle, np.float64, 2)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
+    p = create_particles(V)
+    form = dolfinx.fem.Form(pyleopart.mass_form(V._cpp_object, p))
+    coeffs = {(dolfinx.fem.IntegralType.cell, 0):
+              pyleopart.cell_coefficients(V._cpp_object)}
+
+    def assemble_form():
+        A = dolfinx.fem.create_matrix(mass_form(V, np.float64))
+        dolfinx.fem.assemble_matrix(A, form, coeffs=coeffs)
+        return A.data.copy()
+
+    first = assemble_form()
+    x, _ = pyleopart.mesh_fill(mesh._cpp_object,
+                               2 * V.dofmap.dof_layout.num_dofs, seed=2)
+    p.x().data()[:, :2] = x
+    moved = assemble_form()
+    if x.shape[0] > 0:
+        assert not np.allclose(moved, first)
+    A_fresh = dolfinx.fem.create_matrix(mass_form(V, np.float64))
+    leopart.assemble.assemble_matrix(A_fresh, V, p)
+    assert np.array_equal(moved, A_fresh.data)
+
+
 @pytest.mark.parametrize("family", ["RT", "N1curl"])
 def test_rejects_vector_valued_basis(family):
     mesh = create_mesh(CellType.triangle, np.float64, 2)

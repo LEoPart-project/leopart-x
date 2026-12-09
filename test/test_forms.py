@@ -470,6 +470,8 @@ def test_rejected_forms():
     with pytest.raises(ValueError, match="particle_measure"):
         leopart.forms.form(
             u * v * dp + u * v * leopart.forms.particle_measure(mesh, other))
+    with pytest.raises(ValueError, match="particle_measure"):
+        leopart.forms.form(u * v * ufl.Measure("dc", domain=mesh))
     with pytest.raises(ValueError, match="no derivatives"):
         leopart.forms.form(ufl.inner(ufl.grad(u), ufl.grad(v)) * dp)
     with pytest.raises(ValueError, match="geometric"):

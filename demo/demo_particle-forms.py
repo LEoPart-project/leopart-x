@@ -55,7 +55,7 @@ pprint(f"num particles: {xp.shape[0]}")
 # approximates the integral over it.
 ptcls.add_field("phi", [1])
 ptcls.add_field("mass", [1])
-ptcls.field("phi").data()[:, 0] = phi_f(xp.T)
+ptcls.field("phi").data()[:, 0] = phi_f(ptcls.x().data().T)
 ptcls.field("mass").data()[:] = (1.0 - np.pi * 0.15**2) / num_particles
 
 # The measure of a sum over the particles, and the fields as

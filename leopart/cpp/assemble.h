@@ -87,7 +87,10 @@ namespace impl
 /// The kernel is called for one cell at a time, and seek() loads the
 /// batch that starts at the cell when the cell is outside the batch
 /// that is loaded. The assembler visits the cells in increasing order,
-/// possibly skipping some, so each batch is loaded once.
+/// possibly skipping some, so each batch is loaded once in an assembly.
+/// A cell that is not after the last is the start of another assembly,
+/// which loads its batches again, the positions being read as they are
+/// then.
 template <std::floating_point U>
 struct KernelState
 {
@@ -108,14 +111,12 @@ struct KernelState
   }
 
   /// Load the batch that starts at a cell, unless the loaded batch
-  /// holds the cell
+  /// holds the cell and was loaded in this assembly
   void seek(std::int32_t c)
   {
-    if (c < c0 or c >= c1)
-    {
+    if (c <= last or c >= c1)
       c1 = batch.load(c, cells_end);
-      c0 = c;
-    }
+    last = c;
   }
 
   /// The basis at the particles of the loaded batch
@@ -124,8 +125,11 @@ struct KernelState
   /// The end of the owned cells, which no batch passes
   std::int32_t cells_end;
 
-  /// The cells [c0, c1) of the loaded batch
-  std::int32_t c0 = 0, c1 = 0;
+  /// The end of the cells of the loaded batch
+  std::int32_t c1 = 0;
+
+  /// The cell that seek() was last called for
+  std::int32_t last = -1;
 
   /// One cell's tensor, accumulated in double precision
   std::vector<double> work;

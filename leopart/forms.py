@@ -172,7 +172,10 @@ def form(form, form_compiler_options=None, jit_options=None):
     without derivatives of any of them, and without geometric
     quantities, such as the coordinate or the cell's volume. The form
     may be a functional, linear or bilinear, and the derivative of a
-    form (`ufl.derivative`) is a form too.
+    form (`ufl.derivative`) with respect to a `dolfinx.fem.Function` is
+    a form too. A derivative with respect to a `ParticleCoefficient` is
+    not: its argument has a value for each particle, and not a function
+    space.
 
     The scalar type is that of the mesh's geometry, which is the type
     of the particles' positions, and of the fields, the functions and
@@ -198,7 +201,7 @@ def form(form, form_compiler_options=None, jit_options=None):
     form = ufl.algorithms.expand_derivatives(form)
     integrals = form.integrals()
     particles = integrals[0].subdomain_data() if integrals else None
-    if not integrals or any(
+    if particles is None or any(
             integral.integral_type() != "custom"
             or integral.subdomain_id() != "everywhere"
             or integral.subdomain_data() is not particles
