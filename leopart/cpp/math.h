@@ -88,17 +88,15 @@ inline bool cholesky_solve(mdspan_t<double, 2> A, mdspan_t<double, 2> B)
 /// overwritten with the solutions
 /// @return false if a pivot is zero to the rounding of the
 /// factorisation, so that A is numerically singular. A and B are then
-/// partly overwritten.
+/// partly overwritten. Each pivot is compared with its own column, so
+/// that blocks of A of different scales, as those of a saddle point
+/// problem, are not taken for a singular matrix.
 inline bool lu_solve(mdspan_t<double, 2> A, mdspan_t<double, 2> B)
 {
   const std::size_t n = A.extent(0);
   const std::size_t m = B.extent(1);
 
-  double scale = 0.0;
-  for (std::size_t i = 0; i < n; ++i)
-    for (std::size_t j = 0; j < n; ++j)
-      scale = std::max(scale, std::abs(A(i, j)));
-  const double tol = n * std::numeric_limits<double>::epsilon() * scale;
+  const double rtol = n * std::numeric_limits<double>::epsilon();
 
   for (std::size_t j = 0; j < n; ++j)
   {
@@ -107,7 +105,16 @@ inline bool lu_solve(mdspan_t<double, 2> A, mdspan_t<double, 2> B)
     for (std::size_t i = j + 1; i < n; ++i)
       if (std::abs(A(i, j)) > std::abs(A(pivot, j)))
         pivot = i;
-    if (!(std::abs(A(pivot, j)) > tol))
+
+    // The pivot of a dependent column is zero only up to the rounding
+    // of the elimination, which is of this size relative to the
+    // column: its entries above the diagonal are those of U, and with
+    // multipliers no greater than one they are of the scale of the
+    // column of A
+    double scale = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+      scale = std::max(scale, std::abs(A(i, j)));
+    if (!(std::abs(A(pivot, j)) > rtol * scale))
       return false;
     if (pivot != j)
     {
