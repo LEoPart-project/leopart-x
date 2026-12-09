@@ -66,6 +66,7 @@ _INTERPOLATE = "leopart::transfer::transfer_to_particles"
 _PROJECT = "leopart::transfer::transfer_to_function"
 _MASS_FORM = "leopart::assemble::mass_form"
 _LOAD_FORM = "leopart::assemble::load_form"
+_PARTICLE_FORM = "leopart::assemble::particle_form"
 LEOPART_TIMERS = [
     "leopart::advect::rk",
     "leopart::Particles::relocate",
@@ -95,6 +96,8 @@ LEOPART_TIMERS = [
     f"{_MASS_FORM} tabulate",
     f"{_LOAD_FORM} pull back",
     f"{_LOAD_FORM} tabulate",
+    f"{_PARTICLE_FORM} pull back",
+    f"{_PARTICLE_FORM} tabulate",
 ]
 
 

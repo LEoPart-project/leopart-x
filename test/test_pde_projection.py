@@ -380,6 +380,28 @@ def test_singular_cell_raises():
             assemble_matrix_csr(forms, entity_map, p, spaces[2])
 
 
+def test_small_cells_are_not_singular():
+    # The constraint's block scales with a cell's volume over the time
+    # step and the particles' with their number, so the multiplier's
+    # pivot is small beside the largest entry of a cell's system
+    import_monolithic()
+    mesh = create_mesh(CellType.tetrahedron, 2)
+    mesh.geometry.x[:] *= 1e-4
+    W, T, Wbar, entity_map = create_spaces(mesh, 1, 0)
+    psi0 = dolfinx.fem.Function(W)
+    psi0.interpolate(lambda x: 1 + 1e4 * x[0])
+    p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
+    p.field("psi").data()[:, 0] = 1 + 1e4 * p.x().data()[:, 0]
+    a = dolfinx.fem.Constant(mesh, np.zeros(3))
+    forms = leopart.projection.pde_projection_forms(
+        W, T, Wbar, psi0, a, 1e-3, 0.5, 1e-6)
+
+    # At rest, the function the particles sample is its own projection
+    psi, _, _ = solve_condensed(forms, entity_map, p, (W, T, Wbar))
+    n = num_owned(W)
+    assert np.abs(psi.x.array[:n] - psi0.x.array[:n]).max(initial=0) < 1e-6
+
+
 class Advection:
     """Particles carrying a field sampled from a function, advected by
     the swirl on [-1, 1]^2, and the field's PDE-constrained projection,
