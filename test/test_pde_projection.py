@@ -397,8 +397,7 @@ def test_small_cells_are_not_singular():
         W, T, Wbar, psi0, a, 1e-3, 0.5, 1e-6)
 
     # At rest, the function the particles sample is its own projection
-    psi, lam, psibar = solve_condensed(forms, entity_map, p,
-                                       (W, T, Wbar))
+    psi, _, _ = solve_condensed(forms, entity_map, p, (W, T, Wbar))
     n = num_owned(W)
     assert np.abs(psi.x.array[:n] - psi0.x.array[:n]).max(initial=0) < 1e-6
 
