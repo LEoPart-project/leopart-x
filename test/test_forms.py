@@ -649,6 +649,45 @@ def test_rejected_forms():
         leopart.forms.form(
             leopart.forms.ParticleCoefficient(mesh, other, "s") * v * dp)
 
+    # Forms without integrals: of a zero integrand, and the derivative
+    # with respect to a function that the form does not depend on
+    s_p = leopart.forms.ParticleCoefficient(mesh, p, "s")
+    with pytest.raises(ValueError, match="empty"):
+        leopart.forms.form(0 * v * dp)
+    with pytest.raises(ValueError, match="empty"):
+        leopart.forms.form(
+            ufl.derivative(s_p * dp, dolfinx.fem.Function(V), v))
+
+
+def test_function_of_mixed_space():
+    mesh = create_mesh(CellType.triangle, np.float64, 3)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
+    cell = mesh.basix_cell()
+    W = dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element([
+        basix.ufl.element("Lagrange", cell, 2, shape=(2,)),
+        basix.ufl.element("Lagrange", cell, 1)]))
+    p = create_particles(mesh, 4, {})
+    dp = leopart.forms.particle_measure(mesh, p)
+    v = ufl.TestFunction(V)
+    w = dolfinx.fem.Function(W)
+    w.sub(0).interpolate(lambda x: np.stack([x[1], 2 + x[0]]))
+    w.sub(1).interpolate(lambda x: 1 + x[0] - 3 * x[1])
+    w.x.scatter_forward()
+
+    # The function and its parts from ufl.split are rejected
+    w0, w1 = ufl.split(w)
+    for expression in (w1, w0[1], w[2]):
+        with pytest.raises(TypeError, match=r"w\.sub\(i\)"):
+            leopart.forms.form(expression * v * dp)
+
+    # Its subfunctions are coefficients
+    x = p.x().data()
+    for expression, values in ((w.sub(1), 1 + x[:, 0] - 3 * x[:, 1]),
+                               (w.sub(0)[1], 2 + x[:, 0])):
+        M = leopart.forms.form(expression * dp)
+        assert np.isclose(leopart.forms.assemble_scalar(M), values.sum(),
+                          rtol=1e-12)
+
 
 @pytest.mark.parametrize("family", ["RT", "N1curl"])
 def test_rejects_vector_valued_basis(family):
