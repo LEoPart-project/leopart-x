@@ -292,8 +292,12 @@ def assemble_matrix(A, a, bcs=None, diag=1.0):
     `dolfinx.fem.petsc.assemble_matrix` into a given matrix: the matrix
     is neither zeroed nor finalised, so that other forms can be
     assembled into it too. Rows and columns of DoFs with a boundary
-    condition are left out, and `diag` is added to their diagonal: pass
-    zero if another form's assembly sets it.
+    condition are left out, and `diag` is put on their diagonal. In a
+    `MatrixCSR` it is added, so pass zero if another form's assembly
+    sets it. In a PETSc `Mat` it is set, so the value of the last
+    assembly stands, and the matrix is to be flushed
+    (`A.assemble(PETSc.Mat.AssemblyType.FLUSH)`) before another form is
+    assembled into it.
 
     Args:
         A: The matrix, a `dolfinx.la.MatrixCSR` or a
