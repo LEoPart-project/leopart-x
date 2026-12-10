@@ -457,6 +457,106 @@ def test_boundary_conditions_and_petsc():
         obj.destroy()
 
 
+@pytest.mark.parametrize("alpha", [1.0, -0.5])
+@pytest.mark.parametrize("with_x0", [False, True])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("degree", [1, 2])
+def test_lifting(degree, dtype, with_x0, alpha):
+    mesh = create_mesh(CellType.quadrilateral, dtype, 4, deform=True)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", degree))
+    p = create_particles(mesh, 8, {"m": (1,)})
+    dp = leopart.forms.particle_measure(mesh, p)
+    m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    a = leopart.forms.form(m_p * u * v * dp)
+
+    tdim = mesh.topology.dim
+    mesh.topology.create_connectivity(tdim - 1, tdim)
+    facets = dolfinx.mesh.exterior_facet_indices(mesh.topology)
+    dofs = dolfinx.fem.locate_dofs_topological(V, tdim - 1, facets)
+    g = smooth_function(V, 0)
+    bc = dolfinx.fem.dirichletbc(g, dofs)
+    x0 = smooth_function(V, 1) if with_x0 else None
+
+    b = dolfinx.fem.create_vector(V, dtype)
+    b.array[:] = 0
+    array = b.array
+    assert leopart.forms.apply_lifting(
+        array, a, [bc], None if x0 is None else x0.x.array, alpha) is array
+    b.scatter_reverse(dolfinx.la.InsertMode.add)
+
+    # By hand: the matrix without boundary conditions on alpha (g - x0)
+    # at the DoFs with a boundary condition and zero at the others
+    z = dolfinx.fem.Function(V, dtype=dtype)
+    z.x.array[dofs] = alpha * g.x.array[dofs]
+    if with_x0:
+        z.x.array[dofs] -= alpha * x0.x.array[dofs]
+    A = assemble_matrix(a)
+    x = dolfinx.la.vector(A.index_map(1), dtype=dtype)
+    n = num_owned(V)
+    x.array[:n] = z.x.array[:n]
+    x.scatter_forward()
+    expected = -(A.to_scipy() @ x.array)[:n]
+    assert mesh.comm.allreduce(np.abs(expected).max(), op=MPI.MAX) > 0.01
+    assert np.allclose(b.array[:n], expected, rtol=rtol(dtype),
+                       atol=rtol(dtype))
+
+
+def test_lifting_petsc_and_mass_matrix():
+    pytest.importorskip("petsc4py")
+    from petsc4py import PETSc
+
+    import dolfinx.fem.petsc
+    if PETSc.ScalarType != np.float64:
+        pytest.skip("PETSc scalar type is not float64")
+
+    mesh = create_mesh(CellType.triangle, np.float64, 4)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2))
+    p = create_particles(mesh, 8, {})
+    dp = leopart.forms.particle_measure(mesh, p)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    a = leopart.forms.form(u * v * dp)
+
+    tdim = mesh.topology.dim
+    mesh.topology.create_connectivity(tdim - 1, tdim)
+    facets = dolfinx.mesh.exterior_facet_indices(mesh.topology)
+    dofs = dolfinx.fem.locate_dofs_topological(V, tdim - 1, facets)
+    bc = dolfinx.fem.dirichletbc(smooth_function(V, 0), dofs)
+    x0 = smooth_function(V, 1)
+    n = num_owned(V)
+
+    def lift(apply):
+        b = dolfinx.fem.create_vector(V, np.float64)
+        b.array[:] = 0
+        array = b.array
+        assert apply(array, x0.x.array) is array
+        b.scatter_reverse(dolfinx.la.InsertMode.add)
+        return b.array[:n]
+
+    def lift_petsc(apply):
+        b = dolfinx.fem.petsc.create_vector(V)
+        with b.localForm() as b_local:
+            b_local.set(0)
+        assert apply(b, x0.x.petsc_vec) is b
+        b.ghostUpdate(addv=PETSc.InsertMode.ADD,
+                      mode=PETSc.ScatterMode.REVERSE)
+        values = b.array_r.copy()
+        b.destroy()
+        return values
+
+    def forms_lifting(b, x0):
+        return leopart.forms.apply_lifting(b, a, [bc], x0, 0.5)
+
+    def mass_lifting(b, x0):
+        return leopart.assemble.apply_lifting(b, V, p, [bc], x0, 0.5)
+
+    reference = lift(forms_lifting)
+    assert mesh.comm.allreduce(np.abs(reference).max(), op=MPI.MAX) > 0.01
+    for values in (lift_petsc(forms_lifting), lift(mass_lifting),
+                   lift_petsc(mass_lifting)):
+        assert np.allclose(values, reference, rtol=1e-12, atol=1e-13)
+
+
 def test_rejected_forms():
     mesh = create_mesh(CellType.triangle, np.float64, 2)
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))

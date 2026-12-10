@@ -120,3 +120,48 @@ def assemble_vector(b, V, particles, field):
         return b
     from dolfinx.fem import petsc
     return petsc.assemble_vector(b, L, coeffs=coeffs)
+
+
+def apply_lifting(b, V, particles, bcs, x0=None, alpha=1.0):
+    """Subtract from a vector what the columns of the particles' mass
+    matrix that `assemble_matrix` leaves out would have contributed,
+    for the values of their boundary conditions.
+
+    As `dolfinx.fem.apply_lifting` and `dolfinx.fem.petsc.apply_lifting`
+    for one form: with M the mass matrix without boundary conditions and
+    g the values of the boundary conditions,
+
+        b <- b - alpha M (g - x0)
+
+    over the columns of DoFs with a boundary condition. The values
+    added to ghost DoFs are left for the caller to send to their owners,
+    and the boundary values are not set in `b`.
+
+    The particles are read as they are now.
+
+    Args:
+        b: The vector: a NumPy array of the owned and ghost DoFs, such
+            as the `array` of a `dolfinx.la.Vector`, or a
+            `petsc4py.PETSc.Vec`.
+        V: The function space of the test and trial functions.
+        particles: The particles, in a mesh of the geometry dtype of
+            `V`'s.
+        bcs: Boundary conditions on `V`.
+        x0: A vector of `V`, of the kind of `b`, with its ghost values
+            up to date. Zero if `None`.
+        alpha: The scaling of the lifting.
+
+    Returns:
+        `b`.
+
+    Raises:
+        RuntimeError: As `assemble_matrix`.
+    """
+    a = dolfinx.fem.Form(leopart.cpp.mass_form(V._cpp_object, particles))
+    coeffs = [_cell_coefficients(V)]
+    x0 = [] if x0 is None else [x0]
+    if isinstance(b, np.ndarray):
+        dolfinx.fem.apply_lifting(b, [a], [bcs], x0, alpha, coeffs=coeffs)
+        return b
+    from dolfinx.fem import petsc
+    return petsc.apply_lifting(b, [a], [bcs], x0, alpha, coeffs=coeffs)
