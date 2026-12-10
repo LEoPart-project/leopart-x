@@ -557,6 +557,75 @@ def test_lifting_petsc_and_mass_matrix():
         assert np.allclose(values, reference, rtol=1e-12, atol=1e-13)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("element", [("Lagrange", 1), ("Lagrange", 2, (2,)),
+                                     ("DG", 1)])
+def test_create_matrix(element, dtype):
+    mesh = create_mesh(CellType.triangle, dtype, 4)
+    V = dolfinx.fem.functionspace(mesh, element)
+    p = create_particles(mesh, 8, {"m": (1,)})
+    dp = leopart.forms.particle_measure(mesh, p)
+    m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
+    f = smooth_function(V, 0)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    a = leopart.forms.form(
+        m_p * (1 + ufl.inner(f, f)) * ufl.inner(u, v) * dp)
+
+    # The sparsity pattern is that of a mass form on the space
+    A = leopart.forms.create_matrix(a)
+    A_ref = create_matrix(V, V)
+    assert A.data.dtype == dtype
+    assert A.block_size == A_ref.block_size
+    assert np.array_equal(A.indptr, A_ref.indptr)
+    assert np.array_equal(A.indices, A_ref.indices)
+    assert not A.data.any()
+
+    leopart.forms.assemble_matrix(A, a)
+    A.scatter_reverse()
+    leopart.forms.assemble_matrix(A_ref, a)
+    A_ref.scatter_reverse()
+    assert np.abs(A.data).max() > 0.01
+    assert np.array_equal(A.data, A_ref.data)
+
+
+def test_create_matrix_petsc():
+    pytest.importorskip("petsc4py")
+    from petsc4py import PETSc
+
+    import dolfinx.fem.petsc
+    if PETSc.ScalarType != np.float64:
+        pytest.skip("PETSc scalar type is not float64")
+
+    mesh = create_mesh(CellType.quadrilateral, np.float64, 4, deform=True)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2))
+    p = create_particles(mesh, 8, {"m": (1,)})
+    dp = leopart.forms.particle_measure(mesh, p)
+    m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    a = leopart.forms.form(m_p * u * v * dp)
+    a_dx = dolfinx.fem.form(u * v * ufl.dx)
+
+    # A form over cells on the same space is assembled into it too
+    A = leopart.forms.create_matrix_petsc(a)
+    A_ref = dolfinx.fem.petsc.create_matrix(a_dx)
+    x = smooth_function(V, 0).x.petsc_vec
+    y, y_ref = A.createVecLeft(), A_ref.createVecLeft()
+    for B, z in ((A, y), (A_ref, y_ref)):
+        leopart.forms.assemble_matrix(B, a)
+        dolfinx.fem.petsc.assemble_matrix(B, a_dx)
+        B.assemble()
+        B.mult(x, z)
+    assert A.getInfo(PETSc.Mat.InfoType.GLOBAL_SUM)["nz_allocated"] \
+        == A_ref.getInfo(PETSc.Mat.InfoType.GLOBAL_SUM)["nz_allocated"]
+    assert y_ref.norm() > 0.01
+    assert np.allclose(y.array_r, y_ref.array_r, rtol=1e-12, atol=1e-13)
+
+    A_baij = leopart.forms.create_matrix_petsc(a, "baij")
+    assert A_baij.getType() in ("seqbaij", "mpibaij")
+    for obj in (A, A_ref, A_baij, y, y_ref):
+        obj.destroy()
+
+
 def test_rejected_forms():
     mesh = create_mesh(CellType.triangle, np.float64, 2)
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
