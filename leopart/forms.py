@@ -129,7 +129,8 @@ class Form:
             | leopart.cpp.Particles_float64,
             integrand: int, module: typing.Any,
             coefficients: Sequence[ParticleCoefficient | dolfinx.fem.Function
-                                   | ufl.SpatialCoordinate],
+                                   | ufl.SpatialCoordinate
+                                   | tuple[dolfinx.fem.Function, ...]],
             constants: Sequence[dolfinx.fem.Constant]) -> None:
         self._function_spaces = function_spaces
         self._mesh = mesh
@@ -164,13 +165,20 @@ class Form:
         now: a DOLFINx form, its constants and its coefficients. The
         DOLFINx form holds views of the arrays returned last."""
         gdim = self._mesh.geometry.dim
+
+        def evaluate(f: dolfinx.fem.Function) -> npt.NDArray:
+            return leopart.cpp.evaluate_at_particles(
+                self._particles, f._cpp_object)
+
+        # A tuple holds the parts of a function of a mixed space
         arrays = [
             self._particles.field(c.name).data()
             if isinstance(c, ParticleCoefficient)
             else self._particles.x().data()[:, :gdim]
             if isinstance(c, ufl.SpatialCoordinate)
-            else leopart.cpp.evaluate_at_particles(
-                self._particles, c._cpp_object)
+            else np.hstack([evaluate(f) for f in c])
+            if isinstance(c, tuple)
+            else evaluate(c)
             for c in self._coefficients]
         cpp_form = leopart.cpp.particle_form(
             [V._cpp_object for V in self._function_spaces], self._mesh,
@@ -193,6 +201,30 @@ def _constant_on_cell(
         symmetry=symmetry or None, dtype=domain.ufl_coordinate_element().dtype))
 
 
+def _constant_parts(
+        domain: ufl.Mesh, element: basix.ufl._ElementBase,
+        symmetry: bool) -> basix.ufl._ElementBase:
+    """The element of functions constant on a cell that has the parts
+    of a mixed element, each with the value shape of the part it is in
+    place of, and with its symmetry if `symmetry`"""
+    if element.is_mixed:
+        return basix.ufl.mixed_element([
+            _constant_parts(domain, e, symmetry)
+            for e in element.sub_elements])
+    return _constant_on_cell(
+        domain, element.reference_value_shape,
+        symmetry and getattr(element, "_has_symmetry", None)).ufl_element()
+
+
+def _parts(f: dolfinx.fem.Function) -> tuple[dolfinx.fem.Function, ...]:
+    """The functions that a function of a mixed space is made of, none
+    of which is of a mixed space"""
+    if not f.ufl_element().is_mixed:
+        return (f,)
+    return tuple(part for i in range(f.function_space.num_sub_spaces)
+                 for part in _parts(f.sub(i)))
+
+
 def form(
         form: ufl.Form,
         form_compiler_options: dict[str, typing.Any] | None = None,
@@ -204,14 +236,14 @@ def form(
 
     - test and trial functions, of spaces whose basis is scalar-valued,
       possibly blocked, and mapped from the reference cell by the
-      identity, as for Lagrange elements. The test and the trial space
-      have the same scalar basis: they may differ in their blocks;
+      identity, as for Lagrange elements, of mixed spaces of such
+      spaces, and of the subspaces of a mixed space, such as
+      `W.sub(0)`. The test and the trial space need not be the same;
     - `ParticleCoefficient`s of the particles;
     - `dolfinx.fem.Function`s on the mesh, of any space that
-      `leopart.cpp.transfer_to_particles` takes, which are evaluated at
-      the particles at each assembly. A function `w` of a mixed space
-      is not one, and nor are its parts from `ufl.split(w)`, which are
-      expressions in `w`: `w.sub(i)` is;
+      `leopart.cpp.transfer_to_particles` takes or a mixed space of
+      such spaces, which are evaluated at the particles at each
+      assembly;
     - `ufl.SpatialCoordinate(mesh)`, which is the position of the
       particle, as it is at each assembly;
     - `dolfinx.fem.Constant`s,
@@ -244,7 +276,7 @@ def form(
             derivative, a geometric quantity other than the
             coordinate, or the coordinate of another mesh.
         TypeError: If the form has a coefficient or a constant of
-            another kind, or a function of a mixed space.
+            another kind.
     """
     form = ufl.algorithms.expand_derivatives(form)
     integrals = form.integrals()
@@ -285,10 +317,13 @@ def form(
     replacement = {}
     arguments = form.arguments()
     for argument in arguments:
+        # The components of a mixed space are the blocks of its parts
         element = argument.ufl_function_space().ufl_element()
         replacement[argument] = ufl.Argument(
-            _constant_on_cell(affine, argument.ufl_shape,
-                              getattr(element, "_has_symmetry", None)),
+            ufl.FunctionSpace(affine, _constant_parts(affine, element, True))
+            if element.is_mixed
+            else _constant_on_cell(affine, argument.ufl_shape,
+                                   getattr(element, "_has_symmetry", None)),
             argument.number(), argument.part())
     sources = {}
     for coefficient in form.coefficients():
@@ -300,14 +335,17 @@ def form(
                    "ParticleCoefficient of its particles or a "
                    f"dolfinx.fem.Function, not {coefficient!r}.")
             raise TypeError(msg)
-        if coefficient.ufl_element().is_mixed:
-            msg = ("A function of a mixed space is not a coefficient of a "
-                   "particle form. In place of a part of it, such as "
-                   "ufl.split(w)[i], take the function w.sub(i).")
-            raise TypeError(msg)
-        replacement[coefficient] = ufl.Coefficient(
-            _constant_on_cell(affine, coefficient.ufl_shape))
-        sources[replacement[coefficient]] = coefficient
+        # A function of a mixed space is evaluated part by part, and
+        # its values are those of its parts, one part after another
+        element = coefficient.ufl_element()
+        if element.is_mixed:
+            replacement[coefficient] = ufl.Coefficient(ufl.FunctionSpace(
+                affine, _constant_parts(affine, element, False)))
+            sources[replacement[coefficient]] = _parts(coefficient)
+        else:
+            replacement[coefficient] = ufl.Coefficient(
+                _constant_on_cell(affine, coefficient.ufl_shape))
+            sources[replacement[coefficient]] = coefficient
     for x in nodes:
         if isinstance(x, ufl.SpatialCoordinate):
             if ufl.domain.extract_unique_domain(x) != domain:

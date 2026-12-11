@@ -114,14 +114,26 @@ def test_unknown_field():
         leopart.forms.ParticleCoefficient(mesh, p, "missing")
 
 
+def parts(f):
+    """The functions that a function of a mixed space is made of, none
+    of them of a mixed space: the function itself on any other space"""
+    V = f.function_space
+    if not V.ufl_element().is_mixed:
+        return [f]
+    return [g for i in range(V.num_sub_spaces) for g in parts(f.sub(i))]
+
+
 def eval_at_particles(f, p):
     """The function at the particles' positions, evaluated by DOLFINx
-    point by point, in double precision"""
+    point by point, in double precision. Of a mixed space, the values
+    of its parts, one part after another."""
     x = p.x().data()
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
-    values = f.eval(x3, p.particle_to_cell()).astype(np.float64)
-    return values.reshape(x.shape[0], -1)
+    cells = p.particle_to_cell()
+    return np.hstack([
+        g.eval(x3, cells).astype(np.float64).reshape(x.shape[0], -1)
+        for g in parts(f)])
 
 
 def smooth_function(V, shift):
@@ -130,13 +142,38 @@ def smooth_function(V, shift):
         return np.sin(3 * x[0] + k + shift) * np.cos(2 * x[1] - k) + x[0]
 
     f = dolfinx.fem.Function(V, dtype=V.mesh.geometry.x.dtype)
-    if V.value_size == 1:
-        f.interpolate(lambda x: scalar(x, 0))
-    else:
-        f.interpolate(
-            lambda x: np.stack([scalar(x, k) for k in range(V.value_size)]))
+    k0 = 0
+    for g in parts(f):
+        size = g.function_space.value_size
+        if size == 1:
+            g.interpolate(lambda x, k0=k0: scalar(x, k0))
+        else:
+            g.interpolate(lambda x, k0=k0, size=size: np.stack(
+                [scalar(x, k0 + k) for k in range(size)]))
+        k0 += size
     f.x.scatter_forward()
     return f
+
+
+def create_mixed_space(mesh, kind):
+    """A mixed space: of a vector and a scalar space of different
+    bases, of spaces that share a basis with one between them that does
+    not, or of a mixed space and a space"""
+    cell, dtype = mesh.basix_cell(), mesh.geometry.x.dtype
+    gdim = mesh.geometry.dim
+
+    def element(family, degree, shape=None):
+        return basix.ufl.element(family, cell, degree, shape=shape,
+                                 dtype=dtype)
+
+    taylor_hood = [element("Lagrange", 2, (gdim,)), element("Lagrange", 1)]
+    elements = {
+        "taylor-hood": taylor_hood,
+        "shared basis": [element("Lagrange", 1), element("DG", 1, (2,)),
+                         element("Lagrange", 1, (2,))],
+        "nested": [basix.ufl.mixed_element(taylor_hood),
+                   element("DG", 1, (2,))]}[kind]
+    return dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element(elements))
 
 
 def num_owned(V):
@@ -751,34 +788,169 @@ def test_rejected_forms():
             ufl.derivative(s_p * dp, dolfinx.fem.Function(V), v))
 
 
-def test_function_of_mixed_space():
-    mesh = create_mesh(CellType.triangle, np.float64, 3)
-    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
+@pytest.mark.parametrize("kind", ["taylor-hood", "nested"])
+def test_function_of_mixed_space(kind):
+    # The function, its parts from ufl.split and its subfunctions
+    mesh = create_mesh(CellType.triangle, np.float64, 3, deform=True)
+    comm = mesh.comm
+    W = create_mixed_space(mesh, kind)
+    p = create_particles(mesh, 4, {"m": (1,)})
+    dp = leopart.forms.particle_measure(mesh, p)
+    m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
+    w = smooth_function(W, 0)
+    m, w_p = p.field("m").data()[:, 0], eval_at_particles(w, p)
+
+    split = ufl.split(w)
+    u, q = split[:2] if kind == "taylor-hood" else ufl.split(split[0])
+    for expression, values in (
+            (w[2], w_p[:, 2]), (q, w_p[:, 2]), (u[1], w_p[:, 1]),
+            (m_p * ufl.dot(u, u) * q,
+             m * np.sum(w_p[:, :2]**2, axis=1) * w_p[:, 2]),
+            (ufl.dot(w, w), np.sum(w_p**2, axis=1)),
+            (w.sub(0)[1] * w[2], w_p[:, 1] * w_p[:, 2])):
+        M = leopart.forms.form(expression * dp)
+        assert assemble_scalar(M) == pytest.approx(
+            particle_sum(comm, values), rel=1e-12)
+
+
+@pytest.mark.parametrize(("kind", "cell_type", "dtype"), [
+    ("taylor-hood", CellType.triangle, np.float64),
+    ("taylor-hood", CellType.hexahedron, np.float32),
+    ("shared basis", CellType.quadrilateral, np.float64),
+    ("nested", CellType.tetrahedron, np.float64)])
+def test_mixed_space(kind, cell_type, dtype):
+    # Every component coupled with every other by a tensor field
+    mesh = create_mesh(cell_type, dtype, 2, deform=True)
+    comm = mesh.comm
+    W = create_mixed_space(mesh, kind)
+    size = W.value_size
+    p = create_particles(mesh, 10, {"m": (1,), "v": (size,),
+                                    "t": (size, size)})
+    dp = leopart.forms.particle_measure(mesh, p)
+    m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
+    v_p = leopart.forms.ParticleCoefficient(mesh, p, "v")
+    t_p = leopart.forms.ParticleCoefficient(mesh, p, "t")
+    u, v = ufl.TrialFunction(W), ufl.TestFunction(W)
+    a = leopart.forms.form(m_p * ufl.inner(ufl.dot(t_p, u), v) * dp)
+    L = leopart.forms.form(ufl.inner(v_p, v) * dp)
+    A = leopart.forms.assemble_matrix(leopart.forms.create_matrix(a), a)
+    A.scatter_reverse()
+    b = assemble_vector(L)
+
+    w0, w1 = smooth_function(W, 0), smooth_function(W, 1)
+    w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
+    m = p.field("m").data()[:, 0].astype(np.float64)
+    t = p.field("t").data().astype(np.float64).reshape(-1, size, size)
+    assert action(A, w0, w1) == pytest.approx(particle_sum(
+        comm, m * np.einsum("pi,pij,pj->p", w0_p, t, w1_p)), rel=rtol(dtype))
+    assert dot(b, w0) == pytest.approx(particle_sum(
+        comm, p.field("v").data() * w0_p), rel=rtol(dtype))
+
+
+def test_subspaces_of_mixed_space():
+    # Arguments of the subspaces, into the matrix and the vector of the
+    # mixed space
+    mesh = create_mesh(CellType.quadrilateral, np.float64, 3, deform=True)
+    comm = mesh.comm
+    W = create_mixed_space(mesh, "taylor-hood")
+    p = create_particles(mesh, 10, {"v": (2,)})
+    dp = leopart.forms.particle_measure(mesh, p)
+    v_p = leopart.forms.ParticleCoefficient(mesh, p, "v")
+    u, v = ufl.TrialFunction(W.sub(0)), ufl.TestFunction(W.sub(0))
+    q = ufl.TrialFunction(W.sub(1))
+
+    w0, w1 = smooth_function(W, 0), smooth_function(W, 1)
+    w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
+    v_data = p.field("v").data()
+    full = ufl.inner(ufl.TrialFunction(W), ufl.TestFunction(W)) * ufl.dx
+    for form, values in (
+            (ufl.inner(u, v) * dp, np.sum(w0_p[:, :2] * w1_p[:, :2], axis=1)),
+            (q * ufl.dot(v_p, v) * dp,
+             w1_p[:, 2] * np.sum(v_data * w0_p[:, :2], axis=1))):
+        A = dolfinx.fem.create_matrix(dolfinx.fem.form(full))
+        leopart.forms.assemble_matrix(A, leopart.forms.form(form))
+        A.scatter_reverse()
+        assert action(A, w0, w1) == pytest.approx(
+            particle_sum(comm, values), rel=1e-12)
+
+    b = dolfinx.fem.create_vector(W, np.float64)
+    b.array[:] = 0
+    leopart.forms.assemble_vector(
+        b.array, leopart.forms.form(ufl.dot(v_p, v) * dp))
+    b.scatter_reverse(dolfinx.la.InsertMode.add)
+    assert dot(b, w0) == pytest.approx(
+        particle_sum(comm, v_data * w0_p[:, :2]), rel=1e-12)
+
+
+def test_derivatives_with_respect_to_function_of_mixed_space():
+    mesh = create_mesh(CellType.triangle, np.float64, 3, deform=True)
+    comm = mesh.comm
+    W = create_mixed_space(mesh, "taylor-hood")
+    p = create_particles(mesh, 10, {"m": (1,)})
+    dp = leopart.forms.particle_measure(mesh, p)
+    m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
+    w = smooth_function(W, 0)
+    u, q = ufl.split(w)
+    functional = m_p * (ufl.dot(u, u) * q + q**3) * dp
+    residual = ufl.derivative(functional, w, ufl.TestFunction(W))
+    jacobian = ufl.derivative(residual, w, ufl.TrialFunction(W))
+
+    w0, w1 = smooth_function(W, 1), smooth_function(W, 2)
+    w_p, w0_p, w1_p = (eval_at_particles(f, p) for f in (w, w0, w1))
+    m = p.field("m").data()[:, 0]
+
+    def u_dot(f, g):
+        return np.sum(f[:, :2] * g[:, :2], axis=1)
+
+    q_p, q0, q1 = w_p[:, 2], w0_p[:, 2], w1_p[:, 2]
+    assert dot(assemble_vector(leopart.forms.form(residual)), w0) \
+        == pytest.approx(particle_sum(comm, m * (
+            2 * u_dot(w_p, w0_p) * q_p
+            + (u_dot(w_p, w_p) + 3 * q_p**2) * q0)), rel=1e-11)
+    J = leopart.forms.form(jacobian)
+    A = leopart.forms.assemble_matrix(leopart.forms.create_matrix(J), J)
+    A.scatter_reverse()
+    assert action(A, w0, w1) == pytest.approx(particle_sum(comm, m * (
+        2 * u_dot(w0_p, w1_p) * q_p + 2 * u_dot(w_p, w0_p) * q1
+        + 2 * u_dot(w_p, w1_p) * q0 + 6 * q_p * q0 * q1)), rel=1e-11)
+
+
+def test_mixed_space_with_symmetric_tensor_space():
+    mesh = create_mesh(CellType.triangle, np.float64, 3, deform=True)
+    comm = mesh.comm
     cell = mesh.basix_cell()
     W = dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element([
-        basix.ufl.element("Lagrange", cell, 2, shape=(2,)),
-        basix.ufl.element("Lagrange", cell, 1)]))
-    p = create_particles(mesh, 4, {})
+        basix.ufl.element("Lagrange", cell, 2),
+        basix.ufl.element("Lagrange", cell, 1, shape=(2, 2), symmetry=True)]))
+    p = create_particles(mesh, 8, {"t": (2, 2)})
     dp = leopart.forms.particle_measure(mesh, p)
-    v = ufl.TestFunction(V)
-    w = dolfinx.fem.Function(W)
-    w.sub(0).interpolate(lambda x: np.stack([x[1], 2 + x[0]]))
-    w.sub(1).interpolate(lambda x: 1 + x[0] - 3 * x[1])
-    w.x.scatter_forward()
+    t_p = leopart.forms.ParticleCoefficient(mesh, p, "t")
+    (r, s), (q, z) = ufl.TrialFunctions(W), ufl.TestFunctions(W)
+    a = leopart.forms.form(
+        (r * q + ufl.inner(s, z) + r * ufl.inner(t_p, z)) * dp)
+    A = leopart.forms.assemble_matrix(leopart.forms.create_matrix(a), a)
+    A.scatter_reverse()
 
-    # The function and its parts from ufl.split are rejected
-    w0, w1 = ufl.split(w)
-    for expression in (w1, w0[1], w[2]):
-        with pytest.raises(TypeError, match=r"w\.sub\(i\)"):
-            leopart.forms.form(expression * v * dp)
+    def tensor(x, shift):
+        return np.stack([x[0] + shift, x[0] * x[1], x[0] * x[1],
+                         1 - x[1] + shift])
+    w0, w1 = dolfinx.fem.Function(W), dolfinx.fem.Function(W)
+    for w, shift in ((w0, 0), (w1, 1)):
+        w.sub(0).interpolate(lambda x, shift=shift: x[0]**2 - x[1] + shift)
+        w.sub(1).interpolate(lambda x, shift=shift: tensor(x, shift))
+        w.x.scatter_forward()
+    w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
+    t = p.field("t").data()
+    values = (w0_p[:, 0] * w1_p[:, 0]
+              + np.sum(w0_p[:, 1:] * w1_p[:, 1:], axis=1)
+              + w1_p[:, 0] * np.sum(t * w0_p[:, 1:], axis=1))
+    assert action(A, w0, w1) == pytest.approx(
+        particle_sum(comm, values), rel=1e-12)
 
-    # Its subfunctions are coefficients
-    x = p.x().data()
-    for expression, values in ((w.sub(1), 1 + x[:, 0] - 3 * x[:, 1]),
-                               (w.sub(0)[1], 2 + x[:, 0])):
-        M = leopart.forms.form(expression * dp)
-        assert np.isclose(leopart.forms.assemble_scalar(M), values.sum(),
-                          rtol=1e-12)
+    # As a coefficient, with every component of the tensor
+    M = leopart.forms.form(ufl.inner(ufl.split(w0)[1], t_p) * dp)
+    assert assemble_scalar(M) == pytest.approx(
+        particle_sum(comm, t * w0_p[:, 1:]), rel=1e-12)
 
 
 @pytest.mark.parametrize("family", ["RT", "N1curl"])
@@ -793,15 +965,30 @@ def test_rejects_vector_valued_basis(family):
         leopart.forms.assemble_matrix(create_matrix(V, V), a)
 
 
-def test_rejects_spaces_of_different_scalar_bases():
-    mesh = create_mesh(CellType.triangle, np.float64, 2)
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", [CellType.triangle,
+                                       CellType.hexahedron])
+def test_test_and_trial_spaces_of_different_bases(cell_type, dtype):
+    mesh = create_mesh(cell_type, dtype, 3, deform=True)
+    comm = mesh.comm
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2))
-    Q = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
-    p = create_particles(mesh, 3, {})
+    Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
+    p = create_particles(mesh, 12, {"m": (1,)})
     dp = leopart.forms.particle_measure(mesh, p)
-    a = leopart.forms.form(ufl.TrialFunction(Q) * ufl.TestFunction(V) * dp)
-    with pytest.raises(RuntimeError, match="same scalar basis"):
-        leopart.forms.assemble_matrix(create_matrix(V, Q), a)
+    m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
+    w, r = smooth_function(V, 0), smooth_function(Q, 1)
+    exact = particle_sum(comm, p.field("m").data()[:, 0].astype(np.float64)
+                         * eval_at_particles(w, p)[:, 0]
+                         * eval_at_particles(r, p)[:, 0])
+
+    # (test, trial) in (V, Q) and in (Q, V)
+    for test, trial in ((w, r), (r, w)):
+        a = leopart.forms.form(
+            m_p * ufl.TrialFunction(trial.function_space)
+            * ufl.TestFunction(test.function_space) * dp)
+        A = leopart.forms.assemble_matrix(leopart.forms.create_matrix(a), a)
+        A.scatter_reverse()
+        assert action(A, test, trial) == pytest.approx(exact, rel=rtol(dtype))
 
 
 @pytest.mark.parametrize("num_particles", [0, 1])
