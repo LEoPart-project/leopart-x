@@ -11,8 +11,9 @@ expression against `dp` is the sum of the expression over the particles,
     f * dp = sum_p f(x_p),
 
 for particles at x_p. Test and trial functions and functions of the mesh
-are evaluated at the particles, and a `ParticleCoefficient` is a field
-of the particles, which has a value at each particle and nowhere else.
+are evaluated at the particles, a `ParticleCoefficient` is a field of
+the particles, which has a value at each particle and nowhere else, and
+`ufl.SpatialCoordinate(mesh)` is the particle's position x_p.
 So the mass matrix of the particles on a space, weighted by a particle
 field, and the load vector of another field are
 
@@ -31,12 +32,13 @@ other form on its spaces is at hand to create one from.
 
 How a form is compiled: at a particle, the integrand is an expression
 in the values there of the test and trial functions and of the
-coefficients. FFCx generates that expression as a kernel, from the
-integrand with each of them replaced by a constant on the cell, and for
-each particle the kernel's small tensor, over the components of the
-test and trial functions, is multiplied by the basis functions at the
-particle. The basis functions are not differentiated, so a form has no
-derivatives of its arguments or coefficients.
+coefficients, of which the position is one. FFCx generates that
+expression as a kernel, from the integrand with each of them replaced
+by a constant on the cell, and for each particle the kernel's small
+tensor, over the components of the test and trial functions, is
+multiplied by the basis functions at the particle. The basis functions
+are not differentiated, so a form has no derivatives of its arguments
+or coefficients.
 """
 
 from __future__ import annotations
@@ -126,7 +128,8 @@ class Form:
             particles: leopart.cpp.Particles_float32
             | leopart.cpp.Particles_float64,
             integrand: int, module: typing.Any,
-            coefficients: Sequence[ParticleCoefficient | dolfinx.fem.Function],
+            coefficients: Sequence[ParticleCoefficient | dolfinx.fem.Function
+                                   | ufl.SpatialCoordinate],
             constants: Sequence[dolfinx.fem.Constant]) -> None:
         self._function_spaces = function_spaces
         self._mesh = mesh
@@ -160,9 +163,12 @@ class Form:
         """What DOLFINx assembles the form from, as the particles are
         now: a DOLFINx form, its constants and its coefficients. The
         DOLFINx form holds views of the arrays returned last."""
+        gdim = self._mesh.geometry.dim
         arrays = [
             self._particles.field(c.name).data()
             if isinstance(c, ParticleCoefficient)
+            else self._particles.x().data()[:, :gdim]
+            if isinstance(c, ufl.SpatialCoordinate)
             else leopart.cpp.evaluate_at_particles(
                 self._particles, c._cpp_object)
             for c in self._coefficients]
@@ -206,10 +212,12 @@ def form(
       the particles at each assembly. A function `w` of a mixed space
       is not one, and nor are its parts from `ufl.split(w)`, which are
       expressions in `w`: `w.sub(i)` is;
+    - `ufl.SpatialCoordinate(mesh)`, which is the position of the
+      particle, as it is at each assembly;
     - `dolfinx.fem.Constant`s,
 
-    without derivatives of any of them, and without geometric
-    quantities, such as the coordinate or the cell's volume. The form
+    without derivatives of any of them, and without other geometric
+    quantities, such as the cell's volume or a facet's normal. The form
     may be a functional, linear or bilinear, and the derivative of a
     form (`ufl.derivative`) with respect to a `dolfinx.fem.Function` is
     a form too. A derivative with respect to a `ParticleCoefficient` is
@@ -233,7 +241,8 @@ def form(
     Raises:
         ValueError: If the form is empty, or has an integral that is
             not over particles, integrals over different particles, a
-            derivative or a geometric quantity.
+            derivative or a geometric quantity other than the
+            coordinate.
         TypeError: If the form has a coefficient or a constant of
             another kind, or a function of a mixed space.
     """
@@ -253,17 +262,20 @@ def form(
                "particle_measure of the same particles.")
         raise ValueError(msg)
     integrand = sum(integral.integrand() for integral in integrals)
+    nodes = list(unique_pre_traversal(integrand))
     unsupported = [
-        node for node in unique_pre_traversal(integrand)
+        node for node in nodes
         if isinstance(node, (ufl.classes.Derivative,
-                             ufl.classes.GeometricQuantity))]
+                             ufl.classes.GeometricQuantity))
+        and not isinstance(node, ufl.SpatialCoordinate)]
     if unsupported:
         msg = ("A particle form has no derivatives and no geometric "
-               f"quantities: {unsupported[0]}")
+               f"quantities other than the coordinate: {unsupported[0]}")
         raise ValueError(msg)
 
-    # The integrand with every argument, coefficient and constant
-    # replaced by a constant on a cell with affine geometry
+    # The integrand with every argument, coefficient and constant, and
+    # the coordinate, replaced by a constant on a cell with affine
+    # geometry
     domain = form.ufl_domain()
     mesh = domain.ufl_cargo()
     dtype = mesh.geometry.x.dtype
@@ -296,6 +308,11 @@ def form(
         replacement[coefficient] = ufl.Coefficient(
             _constant_on_cell(affine, coefficient.ufl_shape))
         sources[replacement[coefficient]] = coefficient
+    for x in nodes:
+        if isinstance(x, ufl.SpatialCoordinate):
+            replacement[x] = ufl.Coefficient(
+                _constant_on_cell(affine, x.ufl_shape))
+            sources[replacement[x]] = x
     constants = form.constants()
     for constant in constants:
         if not isinstance(constant, dolfinx.fem.Constant):

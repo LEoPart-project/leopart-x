@@ -268,6 +268,60 @@ def test_weights_tensors_functions_and_constants(cell_type, dtype):
                          * np.sum(t_w1 * w0_p, axis=1)), rel=rtol(dtype))
 
 
+@pytest.mark.parametrize("deform", [False, True])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", cell_types)
+def test_spatial_coordinate(cell_type, dtype, deform):
+    # The coordinate is the particle's position, against sums written
+    # with the positions
+    mesh = create_mesh(cell_type, dtype, 3, deform)
+    comm = mesh.comm
+    gdim = mesh.geometry.dim
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2, (gdim,)))
+    p = create_particles(mesh, 12, {"m": (1,)})
+    dp = leopart.forms.particle_measure(mesh, p)
+    m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
+    x = ufl.SpatialCoordinate(mesh)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    a = leopart.forms.form((1 + ufl.dot(x, x)) * ufl.inner(u, v) * dp)
+    L = leopart.forms.form(m_p * ufl.sin(x[0]) * ufl.dot(x, v) * dp)
+    M = leopart.forms.form(m_p * x[gdim - 1] * dp)
+
+    def sums():
+        xp = p.x().data()[:, :gdim].astype(np.float64)
+        m = p.field("m").data()[:, 0].astype(np.float64)
+        w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
+        return (
+            particle_sum(comm, (1 + np.sum(xp**2, axis=1))
+                         * np.sum(w0_p * w1_p, axis=1)),
+            particle_sum(comm, m * np.sin(xp[:, 0])
+                         * np.sum(xp * w0_p, axis=1)),
+            particle_sum(comm, m * xp[:, -1]))
+
+    w0, w1 = smooth_function(V, 0), smooth_function(V, 1)
+    exact = sums()
+    assert action(assemble_matrix(a), w0, w1) == pytest.approx(
+        exact[0], rel=rtol(dtype))
+    assert dot(assemble_vector(L), w0) == pytest.approx(
+        exact[1], rel=rtol(dtype))
+    assert assemble_scalar(M) == pytest.approx(exact[2], rel=rtol(dtype))
+
+    # The positions are read at each assembly: move each particle
+    # towards the midpoint of its cell, which it stays in
+    tdim = mesh.topology.dim
+    num_cells = mesh.topology.index_map(tdim).size_local
+    midpoints = dolfinx.mesh.compute_midpoints(
+        mesh, tdim, np.arange(num_cells, dtype=np.int32))
+    xp = p.x().data()[:, :gdim]
+    xp += 0.5 * (midpoints[p.particle_to_cell(), :gdim] - xp)
+    moved = sums()
+    assert action(assemble_matrix(a), w0, w1) == pytest.approx(
+        moved[0], rel=rtol(dtype))
+    assert dot(assemble_vector(L), w0) == pytest.approx(
+        moved[1], rel=rtol(dtype))
+    assert assemble_scalar(M) == pytest.approx(moved[2], rel=rtol(dtype))
+
+
 @pytest.mark.parametrize("cell_type", [CellType.triangle,
                                        CellType.hexahedron])
 def test_test_and_trial_spaces_of_different_blocks(cell_type):
@@ -644,7 +698,9 @@ def test_rejected_forms():
     with pytest.raises(ValueError, match="no derivatives"):
         leopart.forms.form(ufl.inner(ufl.grad(u), ufl.grad(v)) * dp)
     with pytest.raises(ValueError, match="geometric"):
-        leopart.forms.form(ufl.SpatialCoordinate(mesh)[0] * v * dp)
+        leopart.forms.form(ufl.CellVolume(mesh) * v * dp)
+    with pytest.raises(ValueError, match="geometric"):
+        leopart.forms.form(ufl.CellDiameter(mesh) * v * dp)
     with pytest.raises(TypeError, match="ParticleCoefficient"):
         leopart.forms.form(
             leopart.forms.ParticleCoefficient(mesh, other, "s") * v * dp)
