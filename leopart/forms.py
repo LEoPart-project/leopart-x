@@ -170,7 +170,9 @@ def form(form, form_compiler_options=None, jit_options=None):
     - `ParticleCoefficient`s of the particles;
     - `dolfinx.fem.Function`s on the mesh, of any space that
       `leopart.cpp.transfer_to_particles` takes, which are evaluated at
-      the particles at each assembly;
+      the particles at each assembly. A function `w` of a mixed space
+      is not one, and nor are its parts from `ufl.split(w)`, which are
+      expressions in `w`: `w.sub(i)` is;
     - `dolfinx.fem.Constant`s,
 
     without derivatives of any of them, and without geometric
@@ -196,15 +198,19 @@ def form(form, form_compiler_options=None, jit_options=None):
         The compiled form.
 
     Raises:
-        ValueError: If the form has an integral that is not over
-            particles, integrals over different particles, a
+        ValueError: If the form is empty, or has an integral that is
+            not over particles, integrals over different particles, a
             derivative or a geometric quantity.
         TypeError: If the form has a coefficient or a constant of
-            another kind.
+            another kind, or a function of a mixed space.
     """
     form = ufl.algorithms.expand_derivatives(form)
     integrals = form.integrals()
-    particles = integrals[0].subdomain_data() if integrals else None
+    if not integrals:
+        msg = ("The form is empty: it has no integrals, or the integrands "
+               "of all of them are zero.")
+        raise ValueError(msg)
+    particles = integrals[0].subdomain_data()
     if particles is None or any(
             integral.integral_type() != "custom"
             or integral.subdomain_id() != "everywhere"
@@ -248,6 +254,11 @@ def form(form, form_compiler_options=None, jit_options=None):
             msg = ("A coefficient of a particle form is a "
                    "ParticleCoefficient of its particles or a "
                    f"dolfinx.fem.Function, not {coefficient!r}.")
+            raise TypeError(msg)
+        if coefficient.ufl_element().is_mixed:
+            msg = ("A function of a mixed space is not a coefficient of a "
+                   "particle form. In place of a part of it, such as "
+                   "ufl.split(w)[i], take the function w.sub(i).")
             raise TypeError(msg)
         replacement[coefficient] = ufl.Coefficient(
             _constant_on_cell(affine, coefficient.ufl_shape))
