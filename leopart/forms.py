@@ -25,7 +25,9 @@ field, and the load vector of another field are
 and `assemble_scalar` assemble it into the matrices and vectors that
 DOLFINx assembles into, where other forms can be assembled too.
 `apply_lifting` changes a right-hand side for the boundary conditions
-that a matrix was assembled with.
+that a matrix was assembled with, and `create_matrix` and
+`create_matrix_petsc` create a matrix for a bilinear form, for when no
+other form on its spaces is at hand to create one from.
 
 How a form is compiled: at a particle, the integrand is an expression
 in the values there of the test and trial functions and of the
@@ -284,6 +286,54 @@ def form(form, form_compiler_options=None, jit_options=None):
         coefficients, constants)
 
 
+def create_matrix(a, block_mode=None):
+    """A matrix that a bilinear form of sums over particles can be
+    assembled into.
+
+    As `dolfinx.fem.create_matrix`: the matrix couples the DoFs of each
+    cell, as the matrix of a mass form on the form's spaces does, so
+    forms of integrals over cells on the same spaces can be assembled
+    into it too.
+
+    Args:
+        a: The bilinear form, from `form`.
+        block_mode: The block mode of the matrix. See
+            `dolfinx.fem.create_matrix`.
+
+    Returns:
+        A `dolfinx.la.MatrixCSR` of the form's scalar type, with zero
+        entries.
+
+    Raises:
+        RuntimeError: As `assemble_matrix`.
+    """
+    cpp_form, _constants, _coeffs, _arrays = a._assembly()
+    return dolfinx.fem.create_matrix(cpp_form, block_mode)
+
+
+def create_matrix_petsc(a, kind=None):
+    """A PETSc matrix that a bilinear form of sums over particles can
+    be assembled into.
+
+    As `dolfinx.fem.petsc.create_matrix` for one form, with the
+    sparsity pattern of `create_matrix`.
+
+    Args:
+        a: The bilinear form, from `form`.
+        kind: The PETSc matrix type. See
+            `dolfinx.fem.petsc.create_matrix`.
+
+    Returns:
+        A `petsc4py.PETSc.Mat`, which the caller destroys.
+
+    Raises:
+        RuntimeError: As `assemble_matrix`.
+    """
+    from dolfinx.fem import petsc
+    cpp_form, _constants, _coeffs, _arrays = a._assembly()
+    return petsc.create_matrix(cpp_form, kind)
+
+
 def assemble_matrix(A, a, bcs=None, diag=1.0):
     """Add the matrix of a bilinear form of sums over particles to a
     matrix.
@@ -303,10 +353,11 @@ def assemble_matrix(A, a, bcs=None, diag=1.0):
         A: The matrix, a `dolfinx.la.MatrixCSR` or a
             `petsc4py.PETSc.Mat`, with a sparsity pattern that couples
             the DoFs of each cell, as the matrix of a mass form on the
-            form's spaces has.
+            form's spaces has, and as `create_matrix` and
+            `create_matrix_petsc` give.
         a: The bilinear form, from `form`.
         bcs: Boundary conditions.
-        diag: The value added to the diagonal of DoFs with a boundary
+        diag: The value put on the diagonal of DoFs with a boundary
             condition.
 
     Returns:

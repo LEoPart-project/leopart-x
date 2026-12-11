@@ -66,7 +66,7 @@ def assemble_matrix(A, V, particles, bcs=None, diag=1.0):
         particles: The particles, in a mesh of the geometry dtype of
             `V`'s.
         bcs: Boundary conditions.
-        diag: The value added to the diagonal of DoFs with a boundary
+        diag: The value put on the diagonal of DoFs with a boundary
             condition.
 
     Returns:
