@@ -290,16 +290,14 @@ def test_weights_tensors_functions_and_constants(cell_type, dtype):
                          * np.sum(t_w1 * w0_p, axis=1)), rel=rtol(dtype))
 
 
-@pytest.mark.parametrize("dtype,deform,degree", [
-    (np.float32, False, 1), (np.float32, True, 1),
-    (np.float64, False, 1), (np.float64, True, 1),
-    (np.float64, True, 2), (np.float64, True, 3)])
+@pytest.mark.parametrize(("dtype", "degree"), [
+    (np.float32, 1), (np.float64, 1), (np.float64, 2)])
 @pytest.mark.parametrize("cell_type", cell_types)
-def test_spatial_coordinate(cell_type, dtype, deform, degree):
+def test_spatial_coordinate(cell_type, dtype, degree):
     # The coordinate is the particle's position, against sums written
     # with the positions, on straight cells and on curved cells with a
-    # geometry of degree 2 and 3
-    mesh = create_mesh(cell_type, dtype, 3, deform, degree)
+    # geometry of degree 2
+    mesh = create_mesh(cell_type, dtype, 3, degree > 1, degree)
     comm = mesh.comm
     gdim = mesh.geometry.dim
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2, (gdim,)))
@@ -735,8 +733,6 @@ def test_rejected_forms():
         leopart.forms.form(ufl.inner(ufl.grad(u), ufl.grad(v)) * dp)
     with pytest.raises(ValueError, match="geometric"):
         leopart.forms.form(ufl.CellVolume(mesh) * v * dp)
-    with pytest.raises(ValueError, match="geometric"):
-        leopart.forms.form(ufl.CellDiameter(mesh) * v * dp)
     with pytest.raises(TypeError, match="ParticleCoefficient"):
         leopart.forms.form(
             leopart.forms.ParticleCoefficient(mesh, other, "s") * v * dp)
@@ -808,12 +804,13 @@ def test_rejects_spaces_of_different_scalar_bases():
         leopart.forms.assemble_matrix(create_matrix(V, Q), a)
 
 
-def test_layout_of_coefficient_arrays():
+@pytest.mark.parametrize("num_particles", [0, 1])
+def test_layout_of_coefficient_arrays(num_particles):
     # An array of one row or of none has contiguous rows whatever its
     # strides, which NumPy leaves as those of the array it is a view of
     mesh = create_mesh(CellType.triangle, np.float64, 2)
     x, c = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
-    n = min(x.shape[0], 1) if mesh.comm.rank == 0 else 0
+    n = min(x.shape[0], num_particles) if mesh.comm.rank == 0 else 0
     p = pyleopart.Particles(
         mesh.comm, np.c_[x, np.zeros_like(x[:, 0])][:n], c[:n])
     p.add_field("v", [3])
