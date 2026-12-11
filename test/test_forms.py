@@ -340,7 +340,10 @@ def test_spatial_coordinate(cell_type, dtype, deform, degree):
     assert assemble_scalar(M) == pytest.approx(exact[2], rel=rtol(dtype))
 
     # The positions are read at each assembly: move each particle
-    # towards the midpoint of its cell, which it stays in
+    # towards the midpoint of its cell, which it stays in where the
+    # cell is convex
+    if degree > 1:
+        return
     tdim = mesh.topology.dim
     num_cells = mesh.topology.index_map(tdim).size_local
     midpoints = dolfinx.mesh.compute_midpoints(
@@ -737,6 +740,10 @@ def test_rejected_forms():
     with pytest.raises(TypeError, match="ParticleCoefficient"):
         leopart.forms.form(
             leopart.forms.ParticleCoefficient(mesh, other, "s") * v * dp)
+    with pytest.raises(ValueError, match="form's mesh"):
+        leopart.forms.form(
+            ufl.SpatialCoordinate(
+                create_mesh(CellType.triangle, np.float64, 2))[0] * v * dp)
 
     # Forms without integrals: of a zero integrand, and the derivative
     # with respect to a function that the form does not depend on
@@ -799,6 +806,38 @@ def test_rejects_spaces_of_different_scalar_bases():
     a = leopart.forms.form(ufl.TrialFunction(Q) * ufl.TestFunction(V) * dp)
     with pytest.raises(RuntimeError, match="same scalar basis"):
         leopart.forms.assemble_matrix(create_matrix(V, Q), a)
+
+
+def test_layout_of_coefficient_arrays():
+    # An array of one row or of none has contiguous rows whatever its
+    # strides, which NumPy leaves as those of the array it is a view of
+    mesh = create_mesh(CellType.triangle, np.float64, 2)
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
+    n = min(x.shape[0], 1) if mesh.comm.rank == 0 else 0
+    p = pyleopart.Particles(
+        mesh.comm, np.c_[x, np.zeros_like(x[:, 0])][:n], c[:n])
+    p.add_field("v", [3])
+    dp = leopart.forms.particle_measure(mesh, p)
+    v_p = leopart.forms.ParticleCoefficient(mesh, p, "v")
+    M = leopart.forms.form(v_p[2] * dp)
+
+    def cpp_form(array):
+        return leopart.cpp.particle_form(
+            [], M._mesh, p, M._integrand, [array])
+
+    values = np.arange(3 * n, dtype=np.float64).reshape(3, n).T
+    assert values.shape == (n, 3)
+    form = dolfinx.fem.Form(cpp_form(values))
+    coeffs = {(dolfinx.fem.IntegralType.cell, 0):
+              leopart.cpp.cell_coefficients(M._mesh)}
+    assert mesh.comm.allreduce(dolfinx.fem.assemble_scalar(
+        form, np.zeros(0), coeffs)) == pytest.approx(
+            mesh.comm.allreduce(np.sum(values[:, 2])))
+
+    # Rows that are not contiguous
+    if n > 0:
+        with pytest.raises(TypeError, match="contiguous rows"):
+            cpp_form(np.zeros((n, 6))[:, ::2])
 
 
 def test_rejects_field_of_another_dtype():

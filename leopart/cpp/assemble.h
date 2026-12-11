@@ -203,14 +203,15 @@ struct Integrand
     for (auto [data, value_size, stride] : coefficients)
     {
       // The last particle's value ends the data
-      const std::size_t size
+      const std::size_t extent
           = num_particles > 0 ? (num_particles - 1) * stride + value_size : 0;
-      if (stride < value_size or data.size() != size)
+      if (stride < value_size or data.size() != extent)
       {
         throw std::runtime_error(
-            "A coefficient of a particle form has "
-            + std::to_string(data.size()) + " values, and not "
-            + std::to_string(value_size) + " for each of "
+            "The data of a coefficient of a particle form has an extent of "
+            + std::to_string(data.size()) + " and not of "
+            + std::to_string(extent) + ", which is "
+            + std::to_string(value_size) + " values for each of "
             + std::to_string(num_particles) + " particles, "
             + std::to_string(stride) + " apart.");
       }
@@ -470,7 +471,8 @@ load_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
 /// @param coefficients The values at the particles of each coefficient
 /// that the integrand reads, in its order, which must outlive the form.
 /// The particles' positions are the values of a coefficient too, for an
-/// integrand that depends on where the particle is.
+/// integrand that depends on where the particle is: a view of them
+/// where \p T is \p U, and a copy of them as \p T otherwise.
 /// @param timer_name As for mass_form()
 /// @throws std::runtime_error if there are more than two spaces, a
 /// space's basis does not qualify, the test and trial spaces differ in

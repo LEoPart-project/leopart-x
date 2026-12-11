@@ -241,8 +241,8 @@ def form(
     Raises:
         ValueError: If the form is empty, or has an integral that is
             not over particles, integrals over different particles, a
-            derivative or a geometric quantity other than the
-            coordinate.
+            derivative, a geometric quantity other than the
+            coordinate, or the coordinate of another mesh.
         TypeError: If the form has a coefficient or a constant of
             another kind, or a function of a mixed space.
     """
@@ -310,6 +310,10 @@ def form(
         sources[replacement[coefficient]] = coefficient
     for x in nodes:
         if isinstance(x, ufl.SpatialCoordinate):
+            if ufl.domain.extract_unique_domain(x) != domain:
+                msg = ("The coordinate in a particle form is that of the "
+                       "form's mesh.")
+                raise ValueError(msg)
             replacement[x] = ufl.Coefficient(
                 _constant_on_cell(affine, x.ufl_shape))
             sources[replacement[x]] = x

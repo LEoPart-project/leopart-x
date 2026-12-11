@@ -786,11 +786,15 @@ void declare_particles(nb::module_& m)
               = nb::cast<nb::ndarray<const T, nb::ndim<2>>>(array, false);
             const std::size_t rows = values.shape(0);
             const std::size_t value_size = values.shape(1);
-            const std::int64_t stride = values.stride(0);
-            if ((value_size > 1 and values.stride(1) != 1)
+            // NumPy's strides mean nothing along an axis of one entry
+            // or in an array of none
+            const std::int64_t stride
+              = rows > 1 ? values.stride(0)
+                         : static_cast<std::int64_t>(value_size);
+            if ((rows > 0 and value_size > 1 and values.stride(1) != 1)
                 or stride < static_cast<std::int64_t>(value_size))
             {
-              throw std::invalid_argument(
+              throw nb::type_error(
                 "A coefficient's values at the particles are an array "
                 "with contiguous rows, in the order of the particles.");
             }
