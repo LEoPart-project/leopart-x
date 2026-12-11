@@ -78,6 +78,25 @@ template <std::floating_point T, std::floating_point U>
 using integrand_fn = void (*)(T*, const T*, const T*, const U*, const int*,
                               const std::uint8_t*, void*);
 
+/// The values at the particles of a coefficient of a particle form
+template <std::floating_point T>
+struct ParticleValues
+{
+  /// The values: those of particle p are the value_size entries from
+  /// p * stride
+  std::span<const T> data;
+
+  /// The number of components of a value
+  std::size_t value_size;
+
+  /// The number of entries from one particle's value to the next's, no
+  /// less than value_size. It is value_size for an array of the values
+  /// alone, and greater for the leading columns of a wider array, as
+  /// the positions on a mesh in two dimensions are of
+  /// Particles::x().
+  std::size_t stride;
+};
+
 namespace impl
 {
 /// What the kernel of a particle form holds: the basis at the particles
@@ -167,31 +186,34 @@ struct Integrand
   /// @param mesh The mesh of the form
   /// @param pax The particles
   /// @param fn The integrand at a point
-  /// @param coefficients The particles' data of each coefficient that
-  /// \p fn reads, in its order, with its value size
+  /// @param coefficients The values at the particles of each
+  /// coefficient that \p fn reads, in its order
   /// @param size The size of the tensor that \p fn computes
-  /// @throws std::runtime_error if a coefficient does not have a datum
+  /// @throws std::runtime_error if a coefficient does not have a value
   /// for each particle
-  Integrand(
-      const dolfinx::mesh::Mesh<U>& mesh, const Particles<U>& pax,
-      integrand_fn<T, U> fn,
-      const std::vector<std::pair<std::span<const T>, std::size_t>>&
-          coefficients,
-      std::size_t size)
+  Integrand(const dolfinx::mesh::Mesh<U>& mesh, const Particles<U>& pax,
+            integrand_fn<T, U> fn,
+            const std::vector<ParticleValues<T>>& coefficients,
+            std::size_t size)
       : coefficients(coefficients), offsets(pax.cell_offsets()),
         num_indexed_cells(pax.num_cells()), G(size), _fn(fn)
   {
     const std::size_t num_particles = pax.num_particles();
     std::size_t w_size = 0;
-    for (auto [data, value_size] : coefficients)
+    for (auto [data, value_size, stride] : coefficients)
     {
-      if (data.size() != num_particles * value_size)
+      // The last particle's value ends the data
+      const std::size_t extent
+          = num_particles > 0 ? (num_particles - 1) * stride + value_size : 0;
+      if (stride < value_size or data.size() != extent)
       {
         throw std::runtime_error(
-            "A coefficient of a particle form has "
-            + std::to_string(data.size()) + " values, and not "
-            + std::to_string(value_size) + " for each of "
-            + std::to_string(num_particles) + " particles.");
+            "The data of a coefficient of a particle form has an extent of "
+            + std::to_string(data.size()) + " and not of "
+            + std::to_string(extent) + ", which is "
+            + std::to_string(value_size) + " values for each of "
+            + std::to_string(num_particles) + " particles, "
+            + std::to_string(stride) + " apart.");
       }
       w_size += value_size;
     }
@@ -219,14 +241,14 @@ struct Integrand
   void evaluate(std::size_t p, const T* c)
   {
     T* w = _w.data();
-    for (auto [data, value_size] : coefficients)
-      w = std::copy_n(data.data() + p * value_size, value_size, w);
+    for (auto [data, value_size, stride] : coefficients)
+      w = std::copy_n(data.data() + p * stride, value_size, w);
     std::ranges::fill(G, 0);
     _fn(G.data(), _w.data(), c, _x.data(), nullptr, nullptr, nullptr);
   }
 
-  /// The particles' data of the coefficients, with their value sizes
-  std::vector<std::pair<std::span<const T>, std::size_t>> coefficients;
+  /// The values at the particles of the coefficients
+  std::vector<ParticleValues<T>> coefficients;
 
   /// The particles of cell c are [offsets[c], offsets[c + 1])
   std::span<const std::int32_t> offsets;
@@ -446,14 +468,15 @@ load_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
 /// @param pax The particles, sorted by cell, which must outlive the
 /// form
 /// @param integrand The integrand at a point
-/// @param coefficients The particles' data of each coefficient that
-/// the integrand reads, in its order: the values, shape (number of
-/// particles, value size) row major, which must outlive the form, and
-/// the value size
+/// @param coefficients The values at the particles of each coefficient
+/// that the integrand reads, in its order, which must outlive the form.
+/// The particles' positions are the values of a coefficient too, for an
+/// integrand that depends on where the particle is: a view of them
+/// where \p T is \p U, and a copy of them as \p T otherwise.
 /// @param timer_name As for mass_form()
 /// @throws std::runtime_error if there are more than two spaces, a
 /// space's basis does not qualify, the test and trial spaces differ in
-/// their scalar basis, or a coefficient does not have a datum for each
+/// their scalar basis, or a coefficient does not have a value for each
 /// particle
 template <std::floating_point T, std::floating_point U = T>
 dolfinx::fem::Form<T, U> particle_form(
@@ -461,8 +484,7 @@ dolfinx::fem::Form<T, U> particle_form(
         spaces,
     std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh,
     const Particles<U>& pax, integrand_fn<T, U> integrand,
-    const std::vector<std::pair<std::span<const T>, std::size_t>>&
-        coefficients,
+    const std::vector<ParticleValues<T>>& coefficients,
     const std::string& timer_name = "leopart::assemble::particle_form")
 {
   if (spaces.size() > 2)

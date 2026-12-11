@@ -20,19 +20,41 @@ cell_types = [CellType.triangle, CellType.tetrahedron,
               CellType.quadrilateral, CellType.hexahedron]
 
 
-def create_mesh(cell_type, dtype, n, deform=False):
+def deform_nodes(x):
+    x[:, 0] += 0.08 * np.sin(2.5 * x[:, 1]) * (1 + x[:, 0])
+    x[:, 1] += 0.05 * x[:, 0] * x[:, 1]
+
+
+def create_mesh(cell_type, dtype, n, deform=False, degree=1):
     """A unit square or cube. Deformed, its quadrilaterals and hexahedra
-    are not affine."""
+    are not affine, and with a geometry of a degree above one its cells
+    are curved."""
     tdim = dolfinx.mesh.cell_dim(cell_type)
     mesh_fn = {2: dolfinx.mesh.create_unit_square,
                3: dolfinx.mesh.create_unit_cube}
-    mesh = mesh_fn[tdim](MPI.COMM_WORLD, *[n] * tdim, cell_type=cell_type,
-                         dtype=dtype)
-    if deform:
-        x = mesh.geometry.x
-        x[:, 0] += 0.08 * np.sin(2.5 * x[:, 1]) * (1 + x[:, 0])
-        x[:, 1] += 0.05 * x[:, 0] * x[:, 1]
-    return mesh
+    if degree == 1:
+        mesh = mesh_fn[tdim](MPI.COMM_WORLD, *[n] * tdim,
+                             cell_type=cell_type, dtype=dtype)
+        if deform:
+            deform_nodes(mesh.geometry.x)
+        return mesh
+
+    # The nodes of the geometry are the DoFs of a Lagrange space on a
+    # mesh of the first process, which gives every cell to be
+    # distributed
+    element = basix.ufl.element("Lagrange", cell_type.name, degree,
+                                shape=(tdim,), dtype=dtype)
+    cells = np.zeros((0, element.dim // tdim), dtype=np.int64)
+    x = np.zeros((0, tdim), dtype=dtype)
+    if MPI.COMM_WORLD.rank == 0:
+        straight = mesh_fn[tdim](MPI.COMM_SELF, *[n] * tdim,
+                                 cell_type=cell_type, dtype=dtype)
+        S = dolfinx.fem.functionspace(straight, ("Lagrange", degree))
+        cells = S.dofmap.list.astype(np.int64)
+        x = S.tabulate_dof_coordinates()[:, :tdim].copy()
+        if deform:
+            deform_nodes(x)
+    return dolfinx.mesh.create_mesh(MPI.COMM_WORLD, cells, element, x)
 
 
 def create_particles(mesh, np_per_cell, fields):
@@ -266,6 +288,72 @@ def test_weights_tensors_functions_and_constants(cell_type, dtype):
     assert action(assemble_matrix(a), w0, w1) == pytest.approx(
         2 * particle_sum(comm, 1.5 * m[:, 0] * np.exp(-rho_p)
                          * np.sum(t_w1 * w0_p, axis=1)), rel=rtol(dtype))
+
+
+@pytest.mark.parametrize(("dtype", "degree"), [
+    (np.float32, 1), (np.float64, 1), (np.float64, 2)])
+@pytest.mark.parametrize("cell_type", cell_types)
+def test_spatial_coordinate(cell_type, dtype, degree):
+    # The coordinate is the particle's position, against sums written
+    # with the positions, on straight cells and on curved cells with a
+    # geometry of degree 2
+    mesh = create_mesh(cell_type, dtype, 3, degree > 1, degree)
+    comm = mesh.comm
+    gdim = mesh.geometry.dim
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2, (gdim,)))
+    p = create_particles(mesh, 12, {"m": (1,)})
+    dp = leopart.forms.particle_measure(mesh, p)
+    m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
+    x = ufl.SpatialCoordinate(mesh)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    a = leopart.forms.form((1 + ufl.dot(x, x)) * ufl.inner(u, v) * dp)
+    L = leopart.forms.form(m_p * ufl.sin(x[0]) * ufl.dot(x, v) * dp)
+    M = leopart.forms.form(m_p * x[gdim - 1] * dp)
+
+    def matrix():
+        # A matrix from the particle form, so that no form of DOLFINx's
+        # is compiled for each geometry
+        A = leopart.forms.create_matrix(a)
+        leopart.forms.assemble_matrix(A, a)
+        A.scatter_reverse()
+        return A
+
+    def sums():
+        xp = p.x().data()[:, :gdim].astype(np.float64)
+        m = p.field("m").data()[:, 0].astype(np.float64)
+        w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
+        return (
+            particle_sum(comm, (1 + np.sum(xp**2, axis=1))
+                         * np.sum(w0_p * w1_p, axis=1)),
+            particle_sum(comm, m * np.sin(xp[:, 0])
+                         * np.sum(xp * w0_p, axis=1)),
+            particle_sum(comm, m * xp[:, -1]))
+
+    w0, w1 = smooth_function(V, 0), smooth_function(V, 1)
+    exact = sums()
+    assert action(matrix(), w0, w1) == pytest.approx(
+        exact[0], rel=rtol(dtype))
+    assert dot(assemble_vector(L), w0) == pytest.approx(
+        exact[1], rel=rtol(dtype))
+    assert assemble_scalar(M) == pytest.approx(exact[2], rel=rtol(dtype))
+
+    # The positions are read at each assembly: move each particle
+    # towards the midpoint of its cell, which it stays in where the
+    # cell is convex
+    if degree > 1:
+        return
+    tdim = mesh.topology.dim
+    num_cells = mesh.topology.index_map(tdim).size_local
+    midpoints = dolfinx.mesh.compute_midpoints(
+        mesh, tdim, np.arange(num_cells, dtype=np.int32))
+    xp = p.x().data()[:, :gdim]
+    xp += 0.5 * (midpoints[p.particle_to_cell(), :gdim] - xp)
+    moved = sums()
+    assert action(matrix(), w0, w1) == pytest.approx(
+        moved[0], rel=rtol(dtype))
+    assert dot(assemble_vector(L), w0) == pytest.approx(
+        moved[1], rel=rtol(dtype))
+    assert assemble_scalar(M) == pytest.approx(moved[2], rel=rtol(dtype))
 
 
 @pytest.mark.parametrize("cell_type", [CellType.triangle,
@@ -644,10 +732,14 @@ def test_rejected_forms():
     with pytest.raises(ValueError, match="no derivatives"):
         leopart.forms.form(ufl.inner(ufl.grad(u), ufl.grad(v)) * dp)
     with pytest.raises(ValueError, match="geometric"):
-        leopart.forms.form(ufl.SpatialCoordinate(mesh)[0] * v * dp)
+        leopart.forms.form(ufl.CellVolume(mesh) * v * dp)
     with pytest.raises(TypeError, match="ParticleCoefficient"):
         leopart.forms.form(
             leopart.forms.ParticleCoefficient(mesh, other, "s") * v * dp)
+    with pytest.raises(ValueError, match="form's mesh"):
+        leopart.forms.form(
+            ufl.SpatialCoordinate(
+                create_mesh(CellType.triangle, np.float64, 2))[0] * v * dp)
 
     # Forms without integrals: of a zero integrand, and the derivative
     # with respect to a function that the form does not depend on
@@ -710,6 +802,39 @@ def test_rejects_spaces_of_different_scalar_bases():
     a = leopart.forms.form(ufl.TrialFunction(Q) * ufl.TestFunction(V) * dp)
     with pytest.raises(RuntimeError, match="same scalar basis"):
         leopart.forms.assemble_matrix(create_matrix(V, Q), a)
+
+
+@pytest.mark.parametrize("num_particles", [0, 1])
+def test_layout_of_coefficient_arrays(num_particles):
+    # An array of one row or of none has contiguous rows whatever its
+    # strides, which NumPy leaves as those of the array it is a view of
+    mesh = create_mesh(CellType.triangle, np.float64, 2)
+    x, c = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
+    n = min(x.shape[0], num_particles) if mesh.comm.rank == 0 else 0
+    p = pyleopart.Particles(
+        mesh.comm, np.c_[x, np.zeros_like(x[:, 0])][:n], c[:n])
+    p.add_field("v", [3])
+    dp = leopart.forms.particle_measure(mesh, p)
+    v_p = leopart.forms.ParticleCoefficient(mesh, p, "v")
+    M = leopart.forms.form(v_p[2] * dp)
+
+    def cpp_form(array):
+        return leopart.cpp.particle_form(
+            [], M._mesh, p, M._integrand, [array])
+
+    values = np.arange(3 * n, dtype=np.float64).reshape(3, n).T
+    assert values.shape == (n, 3)
+    form = dolfinx.fem.Form(cpp_form(values))
+    coeffs = {(dolfinx.fem.IntegralType.cell, 0):
+              leopart.cpp.cell_coefficients(M._mesh)}
+    assert mesh.comm.allreduce(dolfinx.fem.assemble_scalar(
+        form, np.zeros(0), coeffs)) == pytest.approx(
+            mesh.comm.allreduce(np.sum(values[:, 2])))
+
+    # Rows that are not contiguous
+    if n > 0:
+        with pytest.raises(TypeError, match="contiguous rows"):
+            cpp_form(np.zeros((n, 6))[:, ::2])
 
 
 def test_rejects_field_of_another_dtype():

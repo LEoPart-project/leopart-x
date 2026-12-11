@@ -776,12 +776,33 @@ void declare_particles(nb::module_& m)
            const Particles<T>& pax, std::uintptr_t integrand,
            nb::list coefficients)
         {
-          // Views of the arrays, which a conversion would not give
-          std::vector<std::pair<std::span<const T>, std::size_t>> data;
+          // Views of the arrays, which a conversion would not give.
+          // The rows of an array may be the leading columns of a wider
+          // one's.
+          std::vector<leopart::assemble::ParticleValues<T>> data;
           for (nb::handle array : coefficients)
           {
-            const auto values = nb::cast<array_view<T, 2>>(array, false);
-            data.emplace_back(as_span(values), values.shape(1));
+            const auto values
+              = nb::cast<nb::ndarray<const T, nb::ndim<2>>>(array, false);
+            const std::size_t rows = values.shape(0);
+            const std::size_t value_size = values.shape(1);
+            // NumPy's strides mean nothing along an axis of one entry
+            // or in an array of none
+            const std::int64_t stride
+              = rows > 1 ? values.stride(0)
+                         : static_cast<std::int64_t>(value_size);
+            if ((rows > 0 and value_size > 1 and values.stride(1) != 1)
+                or stride < static_cast<std::int64_t>(value_size))
+            {
+              throw nb::type_error(
+                "A coefficient's values at the particles are an array "
+                "with contiguous rows, in the order of the particles.");
+            }
+            data.push_back(
+              {std::span<const T>(
+                 values.data(),
+                 rows > 0 ? (rows - 1) * stride + value_size : 0),
+               value_size, static_cast<std::size_t>(stride)});
           }
           return leopart::assemble::particle_form<T, T>(
             spaces, mesh, pax,
@@ -800,7 +821,9 @@ void declare_particles(nb::module_& m)
         "cell with every argument and coefficient constant on it, and "
         "coefficients lists, in the kernel's order, each coefficient's "
         "values at the particles, shape (number of particles, value "
-        "size), of the form's dtype. The spaces are as for mass_form, "
+        "size), of the form's dtype: an array of the values or the "
+        "leading columns of a wider one, as particles.x().data()[:, :2] "
+        "is of the positions. The spaces are as for mass_form, "
         "the test and trial spaces with the same scalar basis. Assemble "
         "it with the coefficients of cell_coefficients and the constants "
         "that the kernel reads. It holds views of the particles and of "
