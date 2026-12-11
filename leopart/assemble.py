@@ -24,18 +24,37 @@ so the matrices and vectors are those that DOLFINx assembles into, with
 the same conventions.
 """
 
+from __future__ import annotations
+
+import typing
+
 import numpy as np
 
 import dolfinx
 import leopart.cpp
 
+if typing.TYPE_CHECKING:
+    from collections.abc import Sequence
 
-def _cell_coefficients(V):
+    from petsc4py import PETSc
+
+    import numpy.typing as npt
+
+
+def _cell_coefficients(
+        V: dolfinx.fem.FunctionSpace,
+) -> dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray]:
     return {(dolfinx.fem.IntegralType.cell, 0):
             leopart.cpp.cell_coefficients(V._cpp_object)}
 
 
-def assemble_matrix(A, V, particles, bcs=None, diag=1.0):
+def assemble_matrix(
+        A: dolfinx.la.MatrixCSR | PETSc.Mat,
+        V: dolfinx.fem.FunctionSpace,
+        particles: leopart.cpp.Particles_float32
+        | leopart.cpp.Particles_float64,
+        bcs: Sequence[dolfinx.fem.DirichletBC] | None = None,
+        diag: float = 1.0) -> dolfinx.la.MatrixCSR | PETSc.Mat:
     """Add the particles' mass matrix on a function space to a matrix.
 
     The space may be continuous. Its basis must be scalar-valued,
@@ -58,10 +77,8 @@ def assemble_matrix(A, V, particles, bcs=None, diag=1.0):
     have been relocated, added or deleted.
 
     Args:
-        A: The matrix, a `dolfinx.la.MatrixCSR` or a
-            `petsc4py.PETSc.Mat`, with a sparsity pattern that couples
-            the DoFs of each cell, as the matrix of a mass form on `V`
-            has.
+        A: The matrix, with a sparsity pattern that couples the DoFs of
+            each cell, as the matrix of a mass form on `V` has.
         V: The function space of the test and trial functions.
         particles: The particles, in a mesh of the geometry dtype of
             `V`'s.
@@ -84,7 +101,14 @@ def assemble_matrix(A, V, particles, bcs=None, diag=1.0):
     return petsc.assemble_matrix(A, a, bcs, diag, coeffs=coeffs)
 
 
-def assemble_vector(b, V, particles, field):
+def assemble_vector(
+        b: npt.NDArray[np.floating] | PETSc.Vec,
+        V: dolfinx.fem.FunctionSpace,
+        particles: leopart.cpp.Particles_float32
+        | leopart.cpp.Particles_float64,
+        field: leopart.cpp.Field_float32
+        | leopart.cpp.Field_float64,
+) -> npt.NDArray[np.floating] | PETSc.Vec:
     """Add the load vector of a particle field on a function space to a
     vector.
 
@@ -99,9 +123,8 @@ def assemble_vector(b, V, particles, field):
     The particles and the field are read as they are now.
 
     Args:
-        b: The vector: a NumPy array of the owned and ghost DoFs, such
-            as the `array` of a `dolfinx.la.Vector`, or a
-            `petsc4py.PETSc.Vec`.
+        b: The vector. An array holds the owned and ghost DoFs, as the
+            `array` of a `dolfinx.la.Vector` does.
         V: The function space of the test function.
         particles: The particles, in a mesh of the geometry dtype of
             `V`'s.
@@ -126,7 +149,14 @@ def assemble_vector(b, V, particles, field):
     return petsc.assemble_vector(b, L, coeffs=coeffs)
 
 
-def apply_lifting(b, V, particles, bcs, x0=None, alpha=1.0):
+def apply_lifting(
+        b: npt.NDArray[np.floating] | PETSc.Vec,
+        V: dolfinx.fem.FunctionSpace,
+        particles: leopart.cpp.Particles_float32
+        | leopart.cpp.Particles_float64,
+        bcs: Sequence[dolfinx.fem.DirichletBC],
+        x0: npt.NDArray[np.floating] | PETSc.Vec | None = None,
+        alpha: float = 1.0) -> npt.NDArray[np.floating] | PETSc.Vec:
     """Subtract from a vector what the columns of the particles' mass
     matrix that `assemble_matrix` leaves out would have contributed,
     for the values of their boundary conditions.
@@ -144,9 +174,8 @@ def apply_lifting(b, V, particles, bcs, x0=None, alpha=1.0):
     The particles are read as they are now.
 
     Args:
-        b: The vector: a NumPy array of the owned and ghost DoFs, such
-            as the `array` of a `dolfinx.la.Vector`, or a
-            `petsc4py.PETSc.Vec`.
+        b: The vector. An array holds the owned and ghost DoFs, as the
+            `array` of a `dolfinx.la.Vector` does.
         V: The function space of the test and trial functions.
         particles: The particles, in a mesh of the geometry dtype of
             `V`'s.

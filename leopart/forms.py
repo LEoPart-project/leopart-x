@@ -39,6 +39,10 @@ particle. The basis functions are not differentiated, so a form has no
 derivatives of its arguments or coefficients.
 """
 
+from __future__ import annotations
+
+import typing
+
 import numpy as np
 
 import basix.ufl
@@ -48,8 +52,19 @@ import ufl
 import ufl.classes
 from ufl.corealg.traversal import unique_pre_traversal
 
+if typing.TYPE_CHECKING:
+    from collections.abc import Sequence
 
-def particle_measure(mesh, particles):
+    from petsc4py import PETSc
+
+    import numpy.typing as npt
+
+
+def particle_measure(
+        mesh: dolfinx.mesh.Mesh,
+        particles: leopart.cpp.Particles_float32
+        | leopart.cpp.Particles_float64,
+) -> ufl.Measure:
     """The measure of a sum over particles.
 
     Args:
@@ -57,7 +72,7 @@ def particle_measure(mesh, particles):
         particles: The particles.
 
     Returns:
-        A UFL measure of the `custom` integral type, with the particles
+        The measure, of the `custom` integral type, with the particles
         as its subdomain data.
     """
     return ufl.Measure("dc", domain=mesh, subdomain_data=particles)
@@ -74,7 +89,11 @@ class ParticleCoefficient(ufl.Coefficient):
     read as it is then.
     """
 
-    def __init__(self, mesh, particles, name):
+    def __init__(
+            self, mesh: dolfinx.mesh.Mesh,
+            particles: leopart.cpp.Particles_float32
+            | leopart.cpp.Particles_float64,
+            name: str) -> None:
         """
         Args:
             mesh: The mesh that the particles are in.
@@ -101,8 +120,14 @@ class Form:
     the functions and the constants of the form as they are then.
     """
 
-    def __init__(self, function_spaces, mesh, particles, integrand, module,
-                 coefficients, constants):
+    def __init__(
+            self, function_spaces: list[dolfinx.fem.FunctionSpace],
+            mesh: dolfinx.mesh.Mesh,
+            particles: leopart.cpp.Particles_float32
+            | leopart.cpp.Particles_float64,
+            integrand: int, module: typing.Any,
+            coefficients: Sequence[ParticleCoefficient | dolfinx.fem.Function],
+            constants: Sequence[dolfinx.fem.Constant]) -> None:
         self._function_spaces = function_spaces
         self._mesh = mesh
         self._particles = particles
@@ -112,23 +137,26 @@ class Form:
         self._constants = constants
 
     @property
-    def rank(self):
+    def rank(self) -> int:
         """The number of arguments: 2 for a bilinear form, 1 for a
         linear form and 0 for a functional"""
         return len(self._function_spaces)
 
     @property
-    def function_spaces(self):
+    def function_spaces(self) -> list[dolfinx.fem.FunctionSpace]:
         """The function spaces of the test and trial functions, in that
         order"""
         return self._function_spaces
 
     @property
-    def dtype(self):
+    def dtype(self) -> np.dtype:
         """The scalar type, which is that of the mesh's geometry"""
         return self._mesh.geometry.x.dtype
 
-    def _assembly(self):
+    def _assembly(self) -> tuple[
+            dolfinx.fem.Form, npt.NDArray,
+            dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray],
+            list[npt.NDArray]]:
         """What DOLFINx assembles the form from, as the particles are
         now: a DOLFINx form, its constants and its coefficients. The
         DOLFINx form holds views of the arrays returned last."""
@@ -149,7 +177,9 @@ class Form:
         return dolfinx.fem.Form(cpp_form), constants, coeffs, arrays
 
 
-def _constant_on_cell(domain, shape, symmetry=None):
+def _constant_on_cell(
+        domain: ufl.Mesh, shape: tuple[int, ...],
+        symmetry: bool | None = None) -> ufl.FunctionSpace:
     """The space of functions of a value shape that are constant on a
     cell, whose degrees of freedom are the value's components"""
     return ufl.FunctionSpace(domain, basix.ufl.element(
@@ -157,7 +187,10 @@ def _constant_on_cell(domain, shape, symmetry=None):
         symmetry=symmetry or None, dtype=domain.ufl_coordinate_element().dtype))
 
 
-def form(form, form_compiler_options=None, jit_options=None):
+def form(
+        form: ufl.Form,
+        form_compiler_options: dict[str, typing.Any] | None = None,
+        jit_options: dict[str, typing.Any] | None = None) -> Form:
     """Compile a form of sums over particles.
 
     Every integral of the form is against the `particle_measure` of the
@@ -188,7 +221,7 @@ def form(form, form_compiler_options=None, jit_options=None):
     the constants in the form.
 
     Args:
-        form: The UFL form.
+        form: The form to compile.
         form_compiler_options: Options of FFCx, which generates the
             integrand's kernel. See `dolfinx.jit.ffcx_jit`.
         jit_options: Options of the just-in-time compilation. See
@@ -297,7 +330,10 @@ def form(form, form_compiler_options=None, jit_options=None):
         coefficients, constants)
 
 
-def create_matrix(a, block_mode=None):
+def create_matrix(
+        a: Form,
+        block_mode: dolfinx.la.BlockMode | None = None,
+) -> dolfinx.la.MatrixCSR:
     """A matrix that a bilinear form of sums over particles can be
     assembled into.
 
@@ -312,8 +348,7 @@ def create_matrix(a, block_mode=None):
             `dolfinx.fem.create_matrix`.
 
     Returns:
-        A `dolfinx.la.MatrixCSR` of the form's scalar type, with zero
-        entries.
+        The matrix, of the form's scalar type, with zero entries.
 
     Raises:
         RuntimeError: As `assemble_matrix`.
@@ -322,7 +357,7 @@ def create_matrix(a, block_mode=None):
     return dolfinx.fem.create_matrix(cpp_form, block_mode)
 
 
-def create_matrix_petsc(a, kind=None):
+def create_matrix_petsc(a: Form, kind: str | None = None) -> PETSc.Mat:
     """A PETSc matrix that a bilinear form of sums over particles can
     be assembled into.
 
@@ -335,7 +370,7 @@ def create_matrix_petsc(a, kind=None):
             `dolfinx.fem.petsc.create_matrix`.
 
     Returns:
-        A `petsc4py.PETSc.Mat`, which the caller destroys.
+        The matrix, which the caller destroys.
 
     Raises:
         RuntimeError: As `assemble_matrix`.
@@ -345,7 +380,11 @@ def create_matrix_petsc(a, kind=None):
     return petsc.create_matrix(cpp_form, kind)
 
 
-def assemble_matrix(A, a, bcs=None, diag=1.0):
+def assemble_matrix(
+        A: dolfinx.la.MatrixCSR | PETSc.Mat,
+        a: Form,
+        bcs: Sequence[dolfinx.fem.DirichletBC] | None = None,
+        diag: float = 1.0) -> dolfinx.la.MatrixCSR | PETSc.Mat:
     """Add the matrix of a bilinear form of sums over particles to a
     matrix.
 
@@ -361,11 +400,9 @@ def assemble_matrix(A, a, bcs=None, diag=1.0):
     assembled into it.
 
     Args:
-        A: The matrix, a `dolfinx.la.MatrixCSR` or a
-            `petsc4py.PETSc.Mat`, with a sparsity pattern that couples
-            the DoFs of each cell, as the matrix of a mass form on the
-            form's spaces has, and as `create_matrix` and
-            `create_matrix_petsc` give.
+        A: The matrix, with a sparsity pattern that couples the DoFs of
+            each cell, as the matrix of a mass form on the form's spaces
+            has, and as `create_matrix` and `create_matrix_petsc` give.
         a: The bilinear form, from `form`.
         bcs: Boundary conditions.
         diag: The value put on the diagonal of DoFs with a boundary
@@ -388,7 +425,9 @@ def assemble_matrix(A, a, bcs=None, diag=1.0):
         A, cpp_form, bcs, diag, constants=constants, coeffs=coeffs)
 
 
-def assemble_vector(b, L):
+def assemble_vector(
+        b: npt.NDArray[np.floating] | PETSc.Vec,
+        L: Form) -> npt.NDArray[np.floating] | PETSc.Vec:
     """Add the vector of a linear form of sums over particles to a
     vector.
 
@@ -398,9 +437,8 @@ def assemble_vector(b, L):
     caller to send to their owners.
 
     Args:
-        b: The vector: a NumPy array of the owned and ghost DoFs, such
-            as the `array` of a `dolfinx.la.Vector`, or a
-            `petsc4py.PETSc.Vec`.
+        b: The vector. An array holds the owned and ghost DoFs, as the
+            `array` of a `dolfinx.la.Vector` does.
         L: The linear form, from `form`.
 
     Returns:
@@ -419,7 +457,12 @@ def assemble_vector(b, L):
         b, cpp_form, constants=constants, coeffs=coeffs)
 
 
-def apply_lifting(b, a, bcs, x0=None, alpha=1.0):
+def apply_lifting(
+        b: npt.NDArray[np.floating] | PETSc.Vec,
+        a: Form,
+        bcs: Sequence[dolfinx.fem.DirichletBC],
+        x0: npt.NDArray[np.floating] | PETSc.Vec | None = None,
+        alpha: float = 1.0) -> npt.NDArray[np.floating] | PETSc.Vec:
     """Subtract from a vector what the columns of a bilinear form of
     sums over particles that `assemble_matrix` leaves out would have
     contributed, for the values of their boundary conditions.
@@ -436,9 +479,8 @@ def apply_lifting(b, a, bcs, x0=None, alpha=1.0):
     into the same matrix are lifted by their own calls.
 
     Args:
-        b: The vector: a NumPy array of the owned and ghost DoFs, such
-            as the `array` of a `dolfinx.la.Vector`, or a
-            `petsc4py.PETSc.Vec`.
+        b: The vector. An array holds the owned and ghost DoFs, as the
+            `array` of a `dolfinx.la.Vector` does.
         a: The bilinear form, from `form`.
         bcs: Boundary conditions on the form's trial space.
         x0: A vector of the trial space, of the kind of `b`, with its
@@ -464,7 +506,7 @@ def apply_lifting(b, a, bcs, x0=None, alpha=1.0):
         coeffs=[coeffs])
 
 
-def assemble_scalar(M):
+def assemble_scalar(M: Form) -> np.floating:
     """The value of a functional of sums over particles.
 
     As `dolfinx.fem.assemble_scalar`, the sum is over the particles of
