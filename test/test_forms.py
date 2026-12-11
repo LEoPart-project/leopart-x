@@ -20,19 +20,41 @@ cell_types = [CellType.triangle, CellType.tetrahedron,
               CellType.quadrilateral, CellType.hexahedron]
 
 
-def create_mesh(cell_type, dtype, n, deform=False):
+def deform_nodes(x):
+    x[:, 0] += 0.08 * np.sin(2.5 * x[:, 1]) * (1 + x[:, 0])
+    x[:, 1] += 0.05 * x[:, 0] * x[:, 1]
+
+
+def create_mesh(cell_type, dtype, n, deform=False, degree=1):
     """A unit square or cube. Deformed, its quadrilaterals and hexahedra
-    are not affine."""
+    are not affine, and with a geometry of a degree above one its cells
+    are curved."""
     tdim = dolfinx.mesh.cell_dim(cell_type)
     mesh_fn = {2: dolfinx.mesh.create_unit_square,
                3: dolfinx.mesh.create_unit_cube}
-    mesh = mesh_fn[tdim](MPI.COMM_WORLD, *[n] * tdim, cell_type=cell_type,
-                         dtype=dtype)
-    if deform:
-        x = mesh.geometry.x
-        x[:, 0] += 0.08 * np.sin(2.5 * x[:, 1]) * (1 + x[:, 0])
-        x[:, 1] += 0.05 * x[:, 0] * x[:, 1]
-    return mesh
+    if degree == 1:
+        mesh = mesh_fn[tdim](MPI.COMM_WORLD, *[n] * tdim,
+                             cell_type=cell_type, dtype=dtype)
+        if deform:
+            deform_nodes(mesh.geometry.x)
+        return mesh
+
+    # The nodes of the geometry are the DoFs of a Lagrange space on a
+    # mesh of the first process, which gives every cell to be
+    # distributed
+    element = basix.ufl.element("Lagrange", cell_type.name, degree,
+                                shape=(tdim,), dtype=dtype)
+    cells = np.zeros((0, element.dim // tdim), dtype=np.int64)
+    x = np.zeros((0, tdim), dtype=dtype)
+    if MPI.COMM_WORLD.rank == 0:
+        straight = mesh_fn[tdim](MPI.COMM_SELF, *[n] * tdim,
+                                 cell_type=cell_type, dtype=dtype)
+        S = dolfinx.fem.functionspace(straight, ("Lagrange", degree))
+        cells = S.dofmap.list.astype(np.int64)
+        x = S.tabulate_dof_coordinates()[:, :tdim].copy()
+        if deform:
+            deform_nodes(x)
+    return dolfinx.mesh.create_mesh(MPI.COMM_WORLD, cells, element, x)
 
 
 def create_particles(mesh, np_per_cell, fields):
@@ -268,13 +290,16 @@ def test_weights_tensors_functions_and_constants(cell_type, dtype):
                          * np.sum(t_w1 * w0_p, axis=1)), rel=rtol(dtype))
 
 
-@pytest.mark.parametrize("deform", [False, True])
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("dtype,deform,degree", [
+    (np.float32, False, 1), (np.float32, True, 1),
+    (np.float64, False, 1), (np.float64, True, 1),
+    (np.float64, True, 2), (np.float64, True, 3)])
 @pytest.mark.parametrize("cell_type", cell_types)
-def test_spatial_coordinate(cell_type, dtype, deform):
+def test_spatial_coordinate(cell_type, dtype, deform, degree):
     # The coordinate is the particle's position, against sums written
-    # with the positions
-    mesh = create_mesh(cell_type, dtype, 3, deform)
+    # with the positions, on straight cells and on curved cells with a
+    # geometry of degree 2 and 3
+    mesh = create_mesh(cell_type, dtype, 3, deform, degree)
     comm = mesh.comm
     gdim = mesh.geometry.dim
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2, (gdim,)))
@@ -286,6 +311,14 @@ def test_spatial_coordinate(cell_type, dtype, deform):
     a = leopart.forms.form((1 + ufl.dot(x, x)) * ufl.inner(u, v) * dp)
     L = leopart.forms.form(m_p * ufl.sin(x[0]) * ufl.dot(x, v) * dp)
     M = leopart.forms.form(m_p * x[gdim - 1] * dp)
+
+    def matrix():
+        # A matrix from the particle form, so that no form of DOLFINx's
+        # is compiled for each geometry
+        A = leopart.forms.create_matrix(a)
+        leopart.forms.assemble_matrix(A, a)
+        A.scatter_reverse()
+        return A
 
     def sums():
         xp = p.x().data()[:, :gdim].astype(np.float64)
@@ -300,7 +333,7 @@ def test_spatial_coordinate(cell_type, dtype, deform):
 
     w0, w1 = smooth_function(V, 0), smooth_function(V, 1)
     exact = sums()
-    assert action(assemble_matrix(a), w0, w1) == pytest.approx(
+    assert action(matrix(), w0, w1) == pytest.approx(
         exact[0], rel=rtol(dtype))
     assert dot(assemble_vector(L), w0) == pytest.approx(
         exact[1], rel=rtol(dtype))
@@ -315,7 +348,7 @@ def test_spatial_coordinate(cell_type, dtype, deform):
     xp = p.x().data()[:, :gdim]
     xp += 0.5 * (midpoints[p.particle_to_cell(), :gdim] - xp)
     moved = sums()
-    assert action(assemble_matrix(a), w0, w1) == pytest.approx(
+    assert action(matrix(), w0, w1) == pytest.approx(
         moved[0], rel=rtol(dtype))
     assert dot(assemble_vector(L), w0) == pytest.approx(
         moved[1], rel=rtol(dtype))
