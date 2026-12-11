@@ -124,8 +124,21 @@ misfit = mesh.comm.allreduce(leopart.forms.assemble_scalar(
 l2_error = mesh.comm.allreduce(dolfinx.fem.assemble_scalar(
     dolfinx.fem.form((phi - phi_exact)**2 * ufl.dx)), op=MPI.SUM) ** 0.5
 
+# The coordinate in a sum over particles is the position of each
+# particle: the particles' mass and their centre of mass, which is near
+# the centre of the mesh, the disc being there
+x = ufl.SpatialCoordinate(mesh)
+mass = mesh.comm.allreduce(leopart.forms.assemble_scalar(
+    leopart.forms.form(m_p * dp)), op=MPI.SUM)
+centre = [mesh.comm.allreduce(leopart.forms.assemble_scalar(
+    leopart.forms.form(m_p * x[i] * dp)), op=MPI.SUM) / mass
+    for i in range(mesh.geometry.dim)]
+
 pprint(f"Misfit at the particles: {misfit:.3e}", rank=0)
 pprint(f"L2 error over the mesh:  {l2_error:.3e}", rank=0)
+pprint(f"Mass of the particles:   {mass:.6f}", rank=0)
+pprint("Centre of mass:          "
+       + ", ".join(f"{c:.4f}" for c in centre), rank=0)
 
 for obj in (ksp, b, A):
     obj.destroy()
