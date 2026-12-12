@@ -241,7 +241,11 @@ enum class Derivatives : std::int8_t
   /// Nothing
   none,
   /// The first derivatives of the basis in the reference coordinates
-  reference
+  reference,
+  /// Those, and the gradient of the basis on the cell (see
+  /// TabulatedBatch::basis_and_gradient()), for a scalar-valued basis
+  /// that is mapped from the reference cell by the identity
+  physical
 };
 
 /// The basis of an element at the particles of a batch of consecutive
@@ -252,7 +256,10 @@ enum class Derivatives : std::int8_t
 /// The basis is that of the reference cell, without DoF
 /// transformations or a push-forward, and of a blocked element it is
 /// the scalar basis. Its first derivatives in the reference coordinates
-/// are tabulated with it for the elements that they are asked for.
+/// are tabulated with it for the elements that they are asked for,
+/// and mapped to the gradient on the cell for those that it is asked
+/// for: by the cell's inverse Jacobian on an affine cell, and by that
+/// at each particle otherwise.
 /// Several elements may be tabulated at the same particles, which are
 /// pulled back once. Work memory is that of one batch, whatever the
 /// number of particles.
@@ -308,11 +315,15 @@ public:
       : _elements(elements), _derivatives(std::move(derivatives)),
         _offsets(offsets),
         _num_indexed_cells(static_cast<std::int32_t>(offsets.size()) - 1),
-        _tdim(mesh.topology()->dim()), _pull(mesh, x, tol, maxit),
+        _tdim(mesh.topology()->dim()), _gdim(mesh.geometry().dim()),
+        _pull(mesh, x, tol, maxit),
         _timer_pull_back(timer_name + " pull back"),
-        _timer_tabulate(timer_name + " tabulate"), _phi_b(elements.size())
+        _timer_tabulate(timer_name + " tabulate"), _phi_b(elements.size()),
+        _grad_b(elements.size())
   {
     _derivatives.resize(elements.size(), Derivatives::none);
+    _physical = std::ranges::find(_derivatives, Derivatives::physical)
+                != _derivatives.end();
     for (const dolfinx::fem::FiniteElement<U>& element : elements)
     {
       _basis_size.push_back(element.space_dimension() / element.block_size()
@@ -364,6 +375,8 @@ public:
       _elements[e].get().tabulate(_phi_b[e], _X_b, {batch_np, _tdim},
                                   first ? 1 : 0);
     }
+    if (_physical)
+      map_gradients(c0, c1);
     _timer_tabulate.stop();
     return c1;
   }
@@ -403,6 +416,23 @@ public:
         (begin(c + 1) - begin(c)) * _basis_size[e]);
   }
 
+  /// The basis of an element and its gradient on the cell at the
+  /// particles of a cell of the loaded batch, shape (number of
+  /// particles, 1 + gdim, number of basis functions), row major: for
+  /// each particle the basis, then its derivative in each direction of
+  /// the mesh's geometry. The element is one whose gradient is
+  /// tabulated.
+  /// @param c The cell
+  /// @param e The element, by its place among those tabulated
+  std::span<const U> basis_and_gradient(std::int32_t c,
+                                        std::size_t e = 0) const
+  {
+    assert(_derivatives[e] == Derivatives::physical);
+    const std::size_t size = (1 + _gdim) * _basis_size[e];
+    return std::span<const U>(_grad_b[e].data() + (begin(c) - _p0) * size,
+                              (begin(c + 1) - begin(c)) * size);
+  }
+
   /// The reference coordinates of the particles of a cell of the loaded
   /// batch, shape (number of particles, tdim), row major
   std::span<const U> X(std::int32_t c) const
@@ -416,23 +446,74 @@ public:
   CellPullBack<U>& pull_back() { return _pull; }
 
 private:
+  // Map the reference derivatives of the batch [c0, c1) to gradients
+  // on the cells, for the elements that it is asked for
+  void map_gradients(std::int32_t c0, std::int32_t c1)
+  {
+    for (std::size_t e = 0; e < _elements.size(); ++e)
+    {
+      if (_derivatives[e] == Derivatives::physical)
+        _grad_b[e].resize(_batch_np * (1 + _gdim) * _basis_size[e]);
+    }
+    for (std::int32_t c = c0; c < c1; ++c)
+    {
+      const std::size_t q0 = begin(c) - _p0;
+      const std::size_t q1 = begin(c + 1) - _p0;
+      if (q0 == q1)
+        continue;
+      _pull.set_cell(c);
+      for (std::size_t q = q0; q < q1; ++q)
+      {
+        if (!_pull.affine())
+        {
+          _pull.compute_jacobian_at(
+              std::span<const U>(_X_b.data() + q * _tdim, _tdim));
+        }
+        const mdspan_t<const U, 2> K = _pull.jacobian_inverse();
+        for (std::size_t e = 0; e < _elements.size(); ++e)
+        {
+          if (_derivatives[e] != Derivatives::physical)
+            continue;
+          const std::size_t n = _basis_size[e];
+          const U* phi = _phi_b[e].data();
+          U* out = _grad_b[e].data() + q * (1 + _gdim) * n;
+          std::copy_n(phi + q * n, n, out);
+          for (std::size_t d = 0; d < _gdim; ++d)
+          {
+            U* out_d = out + (1 + d) * n;
+            std::fill_n(out_d, n, U(0));
+            for (std::size_t k = 0; k < _tdim; ++k)
+            {
+              const U K_kd = K(k, d);
+              const U* dphi_k = phi + ((1 + k) * _batch_np + q) * n;
+              for (std::size_t i = 0; i < n; ++i)
+                out_d[i] += dphi_k[i] * K_kd;
+            }
+          }
+        }
+      }
+    }
+  }
+
   std::vector<std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>
       _elements;
   std::vector<Derivatives> _derivatives;
+  bool _physical = false;
   std::span<const std::int32_t> _offsets;
   std::int32_t _num_indexed_cells;
-  std::size_t _tdim;
+  std::size_t _tdim, _gdim;
   std::vector<std::size_t> _basis_size;
   CellPullBack<U> _pull;
   SectionTimer _timer_pull_back, _timer_tabulate;
 
   // The loaded batch: its first particle, the number of its particles,
   // their reference coordinates and the basis of each element at them,
-  // followed by its derivatives where they are tabulated
+  // followed by its derivatives where they are tabulated, and the
+  // basis with its gradient on the cell where that is
   std::int32_t _p0 = 0;
   std::size_t _batch_np = 0;
   std::vector<U> _X_b;
-  std::vector<std::vector<U>> _phi_b;
+  std::vector<std::vector<U>> _phi_b, _grad_b;
 };
 
 namespace impl

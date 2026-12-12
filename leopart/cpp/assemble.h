@@ -130,18 +130,45 @@ struct KernelState
   /// @param pax The particles
   /// @param timer_name As for transfer::TabulatedBatch
   /// @param work_size The size of the work memory
+  /// @param derivatives As for transfer::TabulatedBatch
   KernelState(
       const dolfinx::mesh::Mesh<U>& mesh,
       const std::vector<
           std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>&
           elements,
       const Particles<U>& pax, const std::string& timer_name,
-      std::size_t work_size)
-      : batch(mesh, elements, pax.cell_offsets(), pax.x(), timer_name),
+      std::size_t work_size,
+      const std::vector<transfer::Derivatives>& derivatives = {})
+      : batch(mesh, elements, pax.cell_offsets(), pax.x(), timer_name,
+              leopart::utils::newton_tol<U>(), 15, derivatives),
         cells_end(
             mesh.topology()->index_map(mesh.topology()->dim())->size_local()),
         work(work_size), phi(elements.size())
   {
+    // The entries of each element's basis at one particle: with its
+    // gradient, the basis and its derivative in each direction
+    const std::size_t gdim = mesh.geometry().dim();
+    for (std::size_t e = 0; e < elements.size(); ++e)
+    {
+      const dolfinx::fem::FiniteElement<U>& element = elements[e];
+      const bool gradient
+          = e < derivatives.size()
+            and derivatives[e] == transfer::Derivatives::physical;
+      gradients.push_back(gradient);
+      width.push_back((gradient ? 1 + gdim : 1) * element.space_dimension()
+                      / element.block_size());
+    }
+  }
+
+  /// Point phi at the bases at the particles of a cell of the loaded
+  /// batch
+  void set_cell(std::int32_t c)
+  {
+    for (std::size_t e = 0; e < phi.size(); ++e)
+    {
+      phi[e] = gradients[e] ? batch.basis_and_gradient(c, e).data()
+                            : batch.basis(c, e).data();
+    }
   }
 
   /// Load the batch that starts at a cell, unless the loaded batch
@@ -168,9 +195,17 @@ struct KernelState
   /// One cell's tensor, accumulated in double precision
   std::vector<double> work;
 
-  /// For the kernel to keep each element's basis at the particles of
-  /// the cell that it is called for
+  /// Each element's basis at the particles of the cell of set_cell():
+  /// that of particle p of the cell is the width[e] entries from p *
+  /// width[e], the basis first, and for an element tabulated with its
+  /// gradient its derivative in each direction after it
   std::vector<const U*> phi;
+
+  /// The number of entries of each element's basis at one particle
+  std::vector<std::size_t> width;
+
+  /// Whether each element is tabulated with its gradient
+  std::vector<bool> gradients;
 };
 
 /// A form of one integral over the owned cells of a mesh
@@ -530,6 +565,23 @@ load_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
 /// \f(G_{ab} = \delta_{ab}\f), and load_form() has the field's
 /// \f(a\f)th component for \f(G_a\f).
 ///
+/// An integrand in the gradient of an argument has, for that argument,
+/// its components once for the value and once more for the derivative
+/// in each direction of the mesh's geometry, the value's first: with
+/// \f(D_0 \phi = \phi\f) and \f(D_m \phi = \partial \phi / \partial
+/// x_m\f) for \f(m = 1, \ldots, d\f),
+///
+/// \f[
+///    A_{(i, a), (j, b)} = \sum_p \sum_{m, n} D_m \phi_i(x_p)
+///    G_{(m, a), (n, b)}(p) D_n \psi_j(x_p),
+/// \f]
+///
+/// where the tensor's index of an argument is \f(m\f) times the number
+/// of the argument's components plus \f(a\f), and \f(m\f) is zero
+/// only for an argument without its gradient. The stiffness matrix of
+/// the particles has \f(G_{(m, a), (n, b)} = \delta_{ab} \delta_{mn}\f)
+/// for \f(m, n \geq 1\f), and zero otherwise.
+///
 /// Each space is as for mass_form(), or a mixed space of such spaces,
 /// and the test and trial spaces need not have the same basis. On a
 /// mixed space the components are the blocks of its spaces, one space
@@ -561,6 +613,8 @@ load_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
 /// The particles' positions are the values of a coefficient too, for an
 /// integrand that depends on where the particle is: a view of them
 /// where \p T is \p U, and a copy of them as \p T otherwise.
+/// @param gradients Whether the integrand is in the gradient of the
+/// test and of the trial function, as well as in its value
 /// @param timer_name As for mass_form()
 /// @throws std::runtime_error if there are more than two spaces, a
 /// space's basis does not qualify, the spaces are not on the same mesh,
@@ -572,6 +626,7 @@ dolfinx::fem::Form<T, U> particle_form(
     std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh,
     const Particles<U>& pax, integrand_fn<T, U> integrand,
     const std::vector<ParticleValues<T>>& coefficients,
+    std::array<bool, 2> gradients = {false, false},
     const std::string& timer_name = "leopart::assemble::particle_form")
 {
   if (spaces.size() > 2)
@@ -580,16 +635,33 @@ dolfinx::fem::Form<T, U> particle_form(
         "A particle form has at most a test and a trial function.");
   }
 
-  // The parts of each space, the bases that they share and the number
-  // of blocks of each space
+  // The parts of each space, the bases that they share, the number of
+  // blocks of each space, and how many times the integrand has them:
+  // once for the value and once for each derivative
   std::array<std::vector<impl::Part>, 2> parts;
   std::vector<std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>
       bases;
   std::array<std::size_t, 2> num_blocks = {1, 1};
+  std::array<std::size_t, 2> num_copies = {1, 1};
   for (std::size_t i = 0; i < spaces.size(); ++i)
   {
     impl::add_parts(*spaces[i]->element(), parts[i], bases);
     num_blocks[i] = parts[i].back().block0 + parts[i].back().bs;
+    if (gradients[i])
+      num_copies[i] = 1 + mesh->geometry().dim();
+  }
+
+  // A basis is tabulated with its gradient if an argument that it is
+  // of has its gradient in the integrand
+  std::vector<transfer::Derivatives> derivatives(
+      bases.size(), transfer::Derivatives::none);
+  for (std::size_t i = 0; i < spaces.size(); ++i)
+  {
+    if (gradients[i])
+    {
+      for (const impl::Part& part : parts[i])
+        derivatives[part.basis] = transfer::Derivatives::physical;
+    }
   }
   if (spaces.size() == 2 and spaces[0]->mesh() != spaces[1]->mesh())
   {
@@ -599,7 +671,8 @@ dolfinx::fem::Form<T, U> particle_form(
   }
 
   auto point = std::make_shared<impl::Integrand<T, U>>(
-      *mesh, pax, integrand, coefficients, num_blocks[0] * num_blocks[1]);
+      *mesh, pax, integrand, coefficients,
+      num_copies[0] * num_blocks[0] * num_copies[1] * num_blocks[1]);
 
   if (spaces.empty())
   {
@@ -622,10 +695,11 @@ dolfinx::fem::Form<T, U> particle_form(
   const std::size_t ndim0 = spaces[0]->element()->space_dimension();
   if (spaces.size() == 1)
   {
-    auto state = std::make_shared<impl::KernelState<U>>(*mesh, bases, pax,
-                                                        timer_name, ndim0);
+    auto state = std::make_shared<impl::KernelState<U>>(
+        *mesh, bases, pax, timer_name, ndim0, derivatives);
     auto kernel
-        = [state, point, parts0 = parts[0], ndim0](
+        = [state, point, parts0 = parts[0], num_blocks0 = num_blocks[0],
+           num_copies0 = num_copies[0], ndim0](
               T* be, const T* w, const T* c, const U*, const int*,
               const std::uint8_t*, void*)
     {
@@ -636,11 +710,11 @@ dolfinx::fem::Form<T, U> particle_form(
       const std::size_t cell_np = batch.begin(cell + 1) - q0;
       if (cell_np == 0)
         return;
+      state->set_cell(cell);
 
-      for (std::size_t e = 0; e < state->phi.size(); ++e)
-        state->phi[e] = batch.basis(cell, e).data();
-
-      // A part's DoFs are ordered (basis function, block)
+      // A part's DoFs are ordered (basis function, block), and m is
+      // zero for the basis and one more than the direction of its
+      // derivative
       double* b = state->work.data();
       std::ranges::fill(state->work, 0.0);
       for (std::size_t p = 0; p < cell_np; ++p)
@@ -648,14 +722,18 @@ dolfinx::fem::Form<T, U> particle_form(
         point->evaluate(q0 + p, c);
         for (const impl::Part& s : parts0)
         {
-          const U* phi = state->phi[s.basis] + p * s.n;
-          const T* G = point->G.data() + s.block0;
+          const U* phi = state->phi[s.basis] + p * state->width[s.basis];
           double* b_s = b + s.dof0;
-          for (std::size_t i = 0; i < s.n; ++i)
+          for (std::size_t m = 0; m < num_copies0; ++m)
           {
-            const double phi_i = phi[i];
-            for (std::size_t k = 0; k < s.bs; ++k)
-              b_s[i * s.bs + k] += phi_i * G[k];
+            const U* phi_m = phi + m * s.n;
+            const T* G = point->G.data() + m * num_blocks0 + s.block0;
+            for (std::size_t i = 0; i < s.n; ++i)
+            {
+              const double phi_i = phi_m[i];
+              for (std::size_t k = 0; k < s.bs; ++k)
+                b_s[i * s.bs + k] += phi_i * G[k];
+            }
           }
         }
       }
@@ -667,9 +745,9 @@ dolfinx::fem::Form<T, U> particle_form(
 
   const std::size_t ndim1 = spaces[1]->element()->space_dimension();
   auto state = std::make_shared<impl::KernelState<U>>(
-      *mesh, bases, pax, timer_name, ndim0 * ndim1);
+      *mesh, bases, pax, timer_name, ndim0 * ndim1, derivatives);
   auto kernel = [state, point, parts0 = parts[0], parts1 = parts[1],
-                 num_blocks1 = num_blocks[1], ndim0,
+                 num_blocks, num_copies, ndim0,
                  ndim1](T* Ae, const T* w, const T* c, const U*, const int*,
                         const std::uint8_t*, void*)
   {
@@ -680,11 +758,12 @@ dolfinx::fem::Form<T, U> particle_form(
     const std::size_t cell_np = batch.begin(cell + 1) - q0;
     if (cell_np == 0)
       return;
+    state->set_cell(cell);
 
-    for (std::size_t e = 0; e < state->phi.size(); ++e)
-      state->phi[e] = batch.basis(cell, e).data();
-
-    // A part's DoFs are ordered (basis function, block)
+    // A part's DoFs are ordered (basis function, block), and m and n
+    // are zero for a basis and one more than the direction of its
+    // derivative
+    const std::size_t size1 = num_copies[1] * num_blocks[1];
     const mdspan_t<double, 2> A(state->work.data(), ndim0, ndim1);
     std::ranges::fill(state->work, 0.0);
     for (std::size_t p = 0; p < cell_np; ++p)
@@ -692,24 +771,34 @@ dolfinx::fem::Form<T, U> particle_form(
       point->evaluate(q0 + p, c);
       for (const impl::Part& s : parts0)
       {
-        const U* phi = state->phi[s.basis] + p * s.n;
+        const U* phi = state->phi[s.basis] + p * state->width[s.basis];
         for (const impl::Part& t : parts1)
         {
-          const U* psi = state->phi[t.basis] + p * t.n;
-          for (std::size_t a = 0; a < s.bs; ++a)
+          const U* psi = state->phi[t.basis] + p * state->width[t.basis];
+          for (std::size_t m = 0; m < num_copies[0]; ++m)
           {
-            for (std::size_t b = 0; b < t.bs; ++b)
+            const U* phi_m = phi + m * s.n;
+            for (std::size_t n = 0; n < num_copies[1]; ++n)
             {
-              const double G_ab
-                  = point->G[(s.block0 + a) * num_blocks1 + t.block0 + b];
-              if (G_ab == 0)
-                continue;
-              for (std::size_t i = 0; i < s.n; ++i)
+              const U* psi_n = psi + n * t.n;
+              const T* G = point->G.data()
+                           + (m * num_blocks[0] + s.block0) * size1
+                           + n * num_blocks[1] + t.block0;
+              for (std::size_t a = 0; a < s.bs; ++a)
               {
-                const double G_phi_i = G_ab * phi[i];
-                double* A_i = &A(s.dof0 + i * s.bs + a, t.dof0 + b);
-                for (std::size_t j = 0; j < t.n; ++j)
-                  A_i[j * t.bs] += G_phi_i * psi[j];
+                for (std::size_t b = 0; b < t.bs; ++b)
+                {
+                  const double G_ab = G[a * size1 + b];
+                  if (G_ab == 0)
+                    continue;
+                  for (std::size_t i = 0; i < s.n; ++i)
+                  {
+                    const double G_phi_i = G_ab * phi_m[i];
+                    double* A_i = &A(s.dof0 + i * s.bs + a, t.dof0 + b);
+                    for (std::size_t j = 0; j < t.n; ++j)
+                      A_i[j * t.bs] += G_phi_i * psi_n[j];
+                  }
+                }
               }
             }
           }

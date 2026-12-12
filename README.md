@@ -28,11 +28,12 @@ of them.
   particles' terms to the system of another problem, when those two
   terms are all that is needed.
 - **Forms of sums over particles**: `leopart.forms`. A sum over the
-  particles written in UFL, with test and trial functions, fields of
-  the particles, their positions, functions of the mesh and constants
-  in its integrand, compiled and assembled into DOLFINx matrices,
-  vectors and scalars. For weighted or coupled particle terms, and
-  functionals of the particles.
+  particles written in UFL, with test and trial functions and their
+  gradients, fields of the particles, their positions, functions of
+  the mesh and constants in its integrand, compiled and assembled into
+  DOLFINx matrices, vectors and scalars. For weighted or coupled
+  particle terms, terms in the gradients of the test and trial
+  functions, and functionals of the particles.
   See `demo_particle-forms.py`.
 - **PDE-constrained projection**: `leopart.projection`. The fit of a
   scalar field among the functions that satisfy a discrete advection

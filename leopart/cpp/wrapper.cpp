@@ -789,7 +789,7 @@ void declare_particles(nb::module_& m)
              std::shared_ptr<const dolfinx::fem::FunctionSpace<T>>>& spaces,
            std::shared_ptr<const dolfinx::mesh::Mesh<T>> mesh,
            const Particles<T>& pax, std::uintptr_t integrand,
-           nb::list coefficients)
+           nb::list coefficients, std::array<bool, 2> gradients)
         {
           // Views of the arrays, which a conversion would not give.
           // The rows of an array may be the leading columns of a wider
@@ -823,10 +823,11 @@ void declare_particles(nb::module_& m)
             spaces, mesh, pax,
             reinterpret_cast<leopart::assemble::integrand_fn<T, T>>(
               integrand),
-            data);
+            data, gradients);
         },
         nb::arg("spaces"), nb::arg("mesh"), nb::arg("particles"),
         nb::arg("integrand"), nb::arg("coefficients"),
+        nb::arg("gradients") = std::array<bool, 2>{false, false},
         nb::keep_alive<0, 3>(), nb::keep_alive<0, 5>(),
         "The form of the sum over the particles of an integrand given at "
         "a point, as a DOLFINx C++ form: bilinear with two spaces (test, "
@@ -840,7 +841,10 @@ void declare_particles(nb::module_& m)
         "leading columns of a wider one, as particles.x().data()[:, :2] "
         "is of the positions. Each space is as for mass_form, or a "
         "mixed space of such spaces, whose components are the blocks of "
-        "its spaces. Assemble "
+        "its spaces. gradients tells, for the test and for the trial "
+        "function, whether the kernel is in its gradient too: its tensor "
+        "then has the function's components once for the value and once "
+        "more for the derivative in each direction. Assemble "
         "it with the coefficients of cell_coefficients and the constants "
         "that the kernel reads. It holds views of the particles and of "
         "the arrays as they are now. See leopart.forms.form, which "
