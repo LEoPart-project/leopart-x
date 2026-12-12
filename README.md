@@ -42,7 +42,8 @@ of them.
   See `demo_advection-pde-projection.py`.
 
 The other way, `leopart.cpp.transfer_to_particles` evaluates a function
-of the mesh at the particles.
+of the mesh at the particles, and
+`leopart.cpp.transfer_gradient_to_particles` its gradient.
 
 ## Documentation
 

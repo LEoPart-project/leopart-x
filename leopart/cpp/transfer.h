@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <dolfinx.h>
 #include <functional>
 #include <memory>
@@ -233,16 +235,27 @@ private:
   U _detJ = 0;
 };
 
+/// What a TabulatedBatch tabulates of an element besides its basis
+enum class Derivatives : std::int8_t
+{
+  /// Nothing
+  none,
+  /// The first derivatives of the basis in the reference coordinates
+  reference
+};
+
 /// The basis of an element at the particles of a batch of consecutive
 /// cells (see batch_size): load() pulls the batch's particles back to
 /// reference coordinates and tabulates the basis at all of them in one
 /// call, and the cells of the batch are then read one at a time.
 ///
-/// The basis is that of the reference cell, without derivatives, DoF
+/// The basis is that of the reference cell, without DoF
 /// transformations or a push-forward, and of a blocked element it is
-/// the scalar basis. Several elements may be tabulated at the same
-/// particles, which are pulled back once. Work memory is that of one
-/// batch, whatever the number of particles.
+/// the scalar basis. Its first derivatives in the reference coordinates
+/// are tabulated with it for the elements that they are asked for.
+/// Several elements may be tabulated at the same particles, which are
+/// pulled back once. Work memory is that of one batch, whatever the
+/// number of particles.
 ///
 /// It sees nothing of the particles' data, and nothing of what is done
 /// with a cell: whoever loads the batch also visits its cells.
@@ -281,6 +294,8 @@ public:
   /// them mixed
   /// @param elements The elements to tabulate, which must outlive this
   /// object
+  /// @param derivatives What to tabulate of each element besides its
+  /// basis: nothing of an element past the last that is listed
   TabulatedBatch(
       const dolfinx::mesh::Mesh<U>& mesh,
       const std::vector<
@@ -288,13 +303,16 @@ public:
           elements,
       std::span<const std::int32_t> offsets, const Field<U>& x,
       const std::string& timer_name,
-      double tol = leopart::utils::newton_tol<U>(), int maxit = 15)
-      : _elements(elements), _offsets(offsets),
+      double tol = leopart::utils::newton_tol<U>(), int maxit = 15,
+      std::vector<Derivatives> derivatives = {})
+      : _elements(elements), _derivatives(std::move(derivatives)),
+        _offsets(offsets),
         _num_indexed_cells(static_cast<std::int32_t>(offsets.size()) - 1),
         _tdim(mesh.topology()->dim()), _pull(mesh, x, tol, maxit),
         _timer_pull_back(timer_name + " pull back"),
         _timer_tabulate(timer_name + " tabulate"), _phi_b(elements.size())
   {
+    _derivatives.resize(elements.size(), Derivatives::none);
     for (const dolfinx::fem::FiniteElement<U>& element : elements)
     {
       _basis_size.push_back(element.space_dimension() / element.block_size()
@@ -318,6 +336,7 @@ public:
       ++c1;
     _p0 = begin(c0);
     const std::size_t batch_np = begin(c1) - _p0;
+    _batch_np = batch_np;
     if (batch_np == 0)
       return c1;
     _X_b.resize(batch_np * _tdim);
@@ -338,8 +357,12 @@ public:
     _timer_tabulate.resume();
     for (std::size_t e = 0; e < _elements.size(); ++e)
     {
-      _phi_b[e].resize(batch_np * _basis_size[e]);
-      _elements[e].get().tabulate(_phi_b[e], _X_b, {batch_np, _tdim}, 0);
+      // The basis, and after it its derivative in each reference
+      // direction
+      const bool first = _derivatives[e] != Derivatives::none;
+      _phi_b[e].resize((first ? 1 + _tdim : 1) * batch_np * _basis_size[e]);
+      _elements[e].get().tabulate(_phi_b[e], _X_b, {batch_np, _tdim},
+                                  first ? 1 : 0);
     }
     _timer_tabulate.stop();
     return c1;
@@ -364,6 +387,22 @@ public:
         (begin(c + 1) - begin(c)) * _basis_size[e]);
   }
 
+  /// The derivative in a reference direction of the basis of an element
+  /// at the particles of a cell of the loaded batch, shaped as basis().
+  /// The element is one whose derivatives are tabulated.
+  /// @param c The cell
+  /// @param k The reference direction
+  /// @param e The element, by its place among those tabulated
+  std::span<const U> basis_derivative(std::int32_t c, std::size_t k,
+                                      std::size_t e = 0) const
+  {
+    assert(_derivatives[e] != Derivatives::none);
+    return std::span<const U>(
+        _phi_b[e].data()
+            + ((1 + k) * _batch_np + begin(c) - _p0) * _basis_size[e],
+        (begin(c + 1) - begin(c)) * _basis_size[e]);
+  }
+
   /// The reference coordinates of the particles of a cell of the loaded
   /// batch, shape (number of particles, tdim), row major
   std::span<const U> X(std::int32_t c) const
@@ -379,6 +418,7 @@ public:
 private:
   std::vector<std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>
       _elements;
+  std::vector<Derivatives> _derivatives;
   std::span<const std::int32_t> _offsets;
   std::int32_t _num_indexed_cells;
   std::size_t _tdim;
@@ -386,15 +426,47 @@ private:
   CellPullBack<U> _pull;
   SectionTimer _timer_pull_back, _timer_tabulate;
 
-  // The loaded batch: its first particle, its particles' reference
-  // coordinates and the basis of each element at them
+  // The loaded batch: its first particle, the number of its particles,
+  // their reference coordinates and the basis of each element at them,
+  // followed by its derivatives where they are tabulated
   std::int32_t _p0 = 0;
+  std::size_t _batch_np = 0;
   std::vector<U> _X_b;
   std::vector<std::vector<U>> _phi_b;
 };
 
 namespace impl
 {
+/// The components of a value that each block of an element holds:
+/// component k for block k, or for a symmetric tensor, whose blocks are
+/// its lower triangle row by row, the entry and its transpose
+template <std::floating_point U>
+std::vector<std::array<std::size_t, 2>>
+block_components(const dolfinx::fem::FiniteElement<U>& element)
+{
+  const std::size_t bs = element.block_size();
+  std::vector<std::array<std::size_t, 2>> components(bs);
+  for (std::size_t k = 0; k < bs; ++k)
+    components[k] = {k, k};
+  if (element.symmetric())
+  {
+    const std::size_t value_size = element.value_size();
+    std::size_t n = 0;
+    while (n * n < value_size)
+      ++n;
+    for (std::size_t k = 0, row = 0, col = 0; k < bs; ++k)
+    {
+      components[k] = {row * n + col, col * n + row};
+      if (col++ == row)
+      {
+        ++row;
+        col = 0;
+      }
+    }
+  }
+  return components;
+}
+
 /// The loop of transfer_to_particles() and accumulate_to_particles():
 /// with \p combine, each particle's datum becomes \p field_scale times
 /// itself plus \p f_scale times the function's value, and without, the
@@ -459,27 +531,9 @@ void interpolate_at_particles(
   std::shared_ptr<const dolfinx::fem::DofMap> dofmap = V->dofmap();
   const std::size_t bs_dof = dofmap->bs();
 
-  // The components of a particle's datum that block k is written to:
-  // component k, or for a symmetric tensor, whose blocks are its lower
-  // triangle row by row, the entry and its transpose
-  std::vector<std::array<std::size_t, 2>> components(bs);
-  for (std::size_t k = 0; k < bs; ++k)
-    components[k] = {k, k};
-  if (element->symmetric())
-  {
-    std::size_t n = 0;
-    while (n * n < value_size)
-      ++n;
-    for (std::size_t k = 0, row = 0, col = 0; k < bs; ++k)
-    {
-      components[k] = {row * n + col, col * n + row};
-      if (col++ == row)
-      {
-        ++row;
-        col = 0;
-      }
-    }
-  }
+  // The components of a particle's datum that block k is written to
+  const std::vector<std::array<std::size_t, 2>> components
+      = block_components(*element);
 
   // Each cell orders and orients its DoFs. Where that is not in the
   // DoF map, the transformation T applies to the basis: u = c . (T phi),
@@ -701,6 +755,218 @@ void accumulate_to_particles(
   impl::interpolate_at_particles<true, T, U>(
     particles.cell_offsets(), particles.x(), field, f, field_scale, f_scale,
     tol, maxit);
+}
+
+/// The gradient of a finite element function at the particles,
+///
+/// \f[
+///    g_p = \nabla u(x_p), \quad p = 1,\ldots,n_p,
+/// \f]
+///
+/// stored as the function's value has its components, each followed by
+/// its derivative in each direction of the mesh's geometry: for a
+/// value of shape s the datum has shape (s, gdim), row major.
+///
+/// The cells are visited as in transfer_to_particles(), with the first
+/// derivatives of the basis tabulated in the reference coordinates.
+/// The derivative in each reference direction is pushed forward as the
+/// basis is, and the directions are then mapped by the inverse
+/// Jacobian, which is the cell's on an affine cell and is computed at
+/// each particle otherwise.
+///
+/// The function's space is as for transfer_to_particles(), except that
+/// a basis that is not mapped from the reference cell by the identity,
+/// such as Raviart-Thomas or Nedelec, is supported on affine cells
+/// only: elsewhere its push-forward varies over the cell, and the
+/// derivative of that is not accounted for.
+///
+/// The values of ghost DoFs are read, so the function must have been
+/// scattered forward.
+///
+/// @tparam T The function scalar type, and the field's value type
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
+/// @param particles Particles collection
+/// @param field Field data into which to store the gradient, of value
+/// size the function's times the geometric dimension
+/// @param f The finite element function
+/// @param tol Tolerance of the Newton solver used in non-affine
+/// pull-backs (see utils::newton_tol())
+/// @param maxit Maximum Newton iterations used in non-affine pull-backs
+/// @throws std::runtime_error if the space is mixed, the field's value
+/// size is not the gradient's, the basis is not mapped by the identity
+/// and the cells are not affine, or the pull-back of a particle does
+/// not converge
+template <std::floating_point T, std::floating_point U = T>
+void transfer_gradient_to_particles(
+  const Particles<U>& particles, Field<T>& field,
+  std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+  const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
+{
+  const std::string timer_name
+      = "leopart::transfer::transfer_gradient_to_particles";
+  dolfinx::common::Timer timer(timer_name);
+  SectionTimer timer_evaluate(timer_name + " evaluate");
+
+  std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V
+      = f->function_space();
+  std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh = V->mesh();
+  const std::size_t tdim = mesh->topology()->dim();
+  const std::size_t gdim = mesh->geometry().dim();
+
+  std::shared_ptr<const dolfinx::fem::FiniteElement<U>> element
+      = V->element();
+  assert(element);
+  if (element->is_mixed())
+  {
+    throw std::runtime_error(
+        "The gradient of a function of a mixed space is not supported. "
+        "Take that of each subfunction instead.");
+  }
+  const std::size_t bs = element->block_size();
+  const std::size_t value_size = element->value_size();
+  const std::size_t field_value_size = field.value_size();
+  if (field_value_size != value_size * gdim)
+  {
+    throw std::runtime_error(
+        "Particle field \"" + field.name + "\" has value size "
+        + std::to_string(field_value_size)
+        + ", and the function's gradient has "
+        + std::to_string(value_size * gdim) + ".");
+  }
+  const bool identity_map
+      = element->map_type() == basix::maps::type::identity;
+  if (!identity_map and !mesh->geometry().cmaps().front().is_affine())
+  {
+    throw std::runtime_error(
+        "The gradient of a function whose basis is not mapped from the "
+        "reference cell by the identity is supported on affine cells "
+        "only.");
+  }
+
+  // As in impl::interpolate_at_particles
+  const std::size_t space_dimension = element->space_dimension() / bs;
+  const std::size_t reference_value_size = element->reference_value_size();
+  const std::size_t basis_value_size = (bs == 1) ? value_size : 1;
+  std::span<const T> coefficients = f->x()->array();
+  std::shared_ptr<const dolfinx::fem::DofMap> dofmap = V->dofmap();
+  const std::size_t bs_dof = dofmap->bs();
+  const std::vector<std::array<std::size_t, 2>> components
+      = impl::block_components(*element);
+
+  std::span<const std::uint32_t> cell_info;
+  if (element->needs_dof_transformations())
+  {
+    mesh->topology_mutable()->create_entity_permutations();
+    cell_info = std::span(mesh->topology()->get_cell_permutation_info());
+  }
+  const auto apply_dof_transformation
+      = element->template dof_transformation_fn<T>(
+          dolfinx::fem::doftransform::transpose);
+
+  const auto push_forward
+      = element->basix_element().template map_fn<
+          mdspan_t<T, 2>, mdspan_t<const T, 2>, mdspan_t<const U, 2>,
+          mdspan_t<const U, 2>>();
+
+  std::span<const std::int32_t> offsets = particles.cell_offsets();
+  const std::int32_t ncells = static_cast<std::int32_t>(offsets.size()) - 1;
+  const std::span<T> g = field.data();
+  TabulatedBatch<U> batch(*mesh, {std::cref(*element)}, offsets,
+                          particles.x(), timer_name, tol, maxit,
+                          {Derivatives::reference});
+  CellPullBack<U>& pull = batch.pull_back();
+
+  // Work arrays: a cell's coefficients, shape (space_dimension, bs),
+  // and a particle's derivative in one reference direction on the
+  // reference cell, shape (bs, reference_value_size), and in each
+  // reference direction pushed forward to the cell, shape (tdim, bs,
+  // basis_value_size).
+  std::vector<T> cell_coefficients(space_dimension * bs);
+  std::vector<T> reference_value_b(bs * reference_value_size);
+  std::vector<T> value_b(tdim * bs * basis_value_size);
+  const mdspan_t<const T, 2> reference_value(reference_value_b.data(), bs,
+                                             reference_value_size);
+  std::array<const U*, 3> dphi_c{};
+
+  for (std::int32_t c0 = 0; c0 < ncells;)
+  {
+    const std::int32_t c1 = batch.load(c0, ncells);
+
+    timer_evaluate.resume();
+    for (std::int32_t c = c0; c < c1; ++c)
+    {
+      const std::int32_t q0 = offsets[c];
+      const std::size_t cell_np = offsets[c + 1] - q0;
+      if (cell_np == 0)
+        continue;
+
+      std::span<const std::int32_t> dofs = dofmap->cell_dofs(c);
+      for (std::size_t i = 0; i < dofs.size(); ++i)
+        for (std::size_t k = 0; k < bs_dof; ++k)
+          cell_coefficients[i * bs_dof + k]
+              = coefficients[dofs[i] * bs_dof + k];
+      apply_dof_transformation(cell_coefficients, cell_info, c, 1);
+
+      // The Jacobian is the cell's, if it is affine, and otherwise
+      // that at each particle
+      const std::span<const U> X_c = batch.X(c);
+      pull.set_cell(c);
+      if (pull.affine())
+        pull.compute_jacobian_at(X_c.first(tdim));
+      for (std::size_t k = 0; k < tdim; ++k)
+        dphi_c[k] = batch.basis_derivative(c, k).data();
+
+      for (std::size_t p = 0; p < cell_np; ++p)
+      {
+        if (!pull.affine())
+          pull.compute_jacobian_at(X_c.subspan(p * tdim, tdim));
+        const mdspan_t<const U, 2> K = pull.jacobian_inverse();
+
+        for (std::size_t k = 0; k < tdim; ++k)
+        {
+          const U* dphi
+              = dphi_c[k] + p * space_dimension * reference_value_size;
+          std::ranges::fill(reference_value_b, 0);
+          for (std::size_t i = 0; i < space_dimension; ++i)
+            for (std::size_t r = 0; r < reference_value_size; ++r)
+              for (std::size_t b = 0; b < bs; ++b)
+                reference_value_b[b * reference_value_size + r]
+                    += cell_coefficients[i * bs + b]
+                       * dphi[i * reference_value_size + r];
+
+          T* value_k = value_b.data() + k * bs * basis_value_size;
+          if (identity_map)
+            std::ranges::copy(reference_value_b, value_k);
+          else
+          {
+            mdspan_t<T, 2> value(value_k, bs, basis_value_size);
+            push_forward(value, reference_value, pull.jacobian(),
+                         pull.jacobian_determinant(), K);
+          }
+        }
+
+        T* g_p = g.data() + (q0 + p) * field_value_size;
+        for (std::size_t b = 0; b < bs; ++b)
+        {
+          for (std::size_t j = 0; j < basis_value_size; ++j)
+          {
+            for (std::size_t d = 0; d < gdim; ++d)
+            {
+              T dv = 0;
+              for (std::size_t k = 0; k < tdim; ++k)
+                dv += value_b[(k * bs + b) * basis_value_size + j] * K(k, d);
+              g_p[(j * bs + components[b][0]) * gdim + d] = dv;
+              g_p[(j * bs + components[b][1]) * gdim + d] = dv;
+            }
+          }
+        }
+      }
+    }
+    timer_evaluate.stop();
+
+    c0 = c1;
+  }
 }
 
 /// Transfer the provided particle field data to the finite element
