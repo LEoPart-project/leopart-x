@@ -782,8 +782,6 @@ def test_rejected_forms():
     f = dolfinx.fem.Function(V)
     with pytest.raises(ValueError, match="second derivatives"):
         leopart.forms.form(ufl.div(ufl.grad(u)) * v * dp)
-    with pytest.raises(ValueError, match="no derivatives other than"):
-        leopart.forms.form(ufl.inner(ufl.grad(f), ufl.grad(v)) * dp)
     for derivative in (ufl.grad(s_p)[0], ufl.div(s_p * ufl.as_vector([f, u])),
                        ufl.nabla_grad(s_p * f)[1], (2 * s_p).dx(0)):
         with pytest.raises(ValueError, match="ParticleCoefficient has no"):
@@ -1048,10 +1046,16 @@ def test_rejects_field_of_another_dtype():
 
 
 def assemble_with_reference(a_p, a_dx):
-    """The matrices or vectors of a form of sums over particles and of
-    a form of integrals over cells, as arrays of the same layout"""
+    """The matrices, vectors or values of a form of sums over particles
+    and of a form of integrals over cells, as arrays of the same
+    layout"""
     a = leopart.forms.form(a_p)
     reference = dolfinx.fem.form(a_dx, dtype=a.dtype)
+    if a.rank == 0:
+        comm = reference.mesh.comm
+        return (np.array([comm.allreduce(value, op=MPI.SUM)], dtype=a.dtype)
+                for value in (leopart.forms.assemble_scalar(a),
+                              dolfinx.fem.assemble_scalar(reference)))
     if a.rank == 2 and len({V.dofmap.index_map_bs
                             for V in a.function_spaces}) == 2:
         # In PETSc matrices: DOLFINx's MatrixCSR has one block size
@@ -1084,18 +1088,26 @@ def assemble_with_reference(a_p, a_dx):
     return A.data, A_ref.data
 
 
+def assert_forms_match(make_form, mesh, p, degree):
+    """Compare a form of sums over the particles of
+    quadrature_particles with the form of integrals by DOLFINx with the
+    same rule, entry by entry. make_form gives either form from the
+    weight and the measure to multiply its integrand by."""
+    dp = leopart.forms.particle_measure(mesh, p)
+    w_p = leopart.forms.ParticleCoefficient(mesh, p, "w")
+    dx = ufl.dx(domain=mesh, metadata={"quadrature_degree": degree})
+    values, exact = assemble_with_reference(make_form(w_p, dp),
+                                            make_form(1.0, dx))
+    scale = mesh.comm.allreduce(np.abs(exact).max(initial=0), op=MPI.MAX)
+    assert scale > 1e-3
+    assert np.allclose(values, exact, rtol=0, atol=rtol(values.dtype) * scale)
+
+
 def assert_matches_cell_integrals(integrand, mesh, p, degree):
     """Compare the sum over the particles of quadrature_particles of an
     integrand times the weights with the integrand's integral by
     DOLFINx with the same rule, entry by entry"""
-    dp = leopart.forms.particle_measure(mesh, p)
-    w_p = leopart.forms.ParticleCoefficient(mesh, p, "w")
-    dx = ufl.dx(domain=mesh, metadata={"quadrature_degree": degree})
-    values, exact = assemble_with_reference(integrand * w_p * dp,
-                                            integrand * dx)
-    scale = mesh.comm.allreduce(np.abs(exact).max(initial=0), op=MPI.MAX)
-    assert scale > 1e-3
-    assert np.allclose(values, exact, rtol=0, atol=rtol(values.dtype) * scale)
+    assert_forms_match(lambda w, dm: integrand * w * dm, mesh, p, degree)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -1176,3 +1188,99 @@ def test_gradients_of_arguments_on_curved_cells(cell_type):
     u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
     assert_matches_cell_integrals(
         ufl.inner(ufl.grad(u), ufl.grad(v)), mesh, p, 6)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", cell_types)
+def test_gradients_of_functions(cell_type, dtype):
+    # In a functional, a linear and a bilinear form, with the gradients
+    # of the arguments and without
+    mesh = create_mesh(cell_type, dtype, 3, deform=True)
+    gdim = mesh.geometry.dim
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2, (gdim,)))
+    Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
+    p, _X = quadrature_particles(mesh, 4)
+    f, g = smooth_function(V, 0), smooth_function(Q, 1)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    for integrand in (
+            ufl.inner(ufl.grad(f), ufl.grad(f)) + ufl.div(f) * g
+            + ufl.dot(ufl.grad(g), f),
+            ufl.inner(ufl.grad(f), ufl.grad(v)) + ufl.inner(
+                ufl.dot(ufl.grad(f), f), v) + ufl.dot(ufl.grad(g), v),
+            ufl.inner(ufl.dot(ufl.grad(f), u), v) + ufl.inner(
+                ufl.dot(ufl.grad(u), f), v) + g.dx(0) * ufl.inner(u, v)):
+        assert_matches_cell_integrals(integrand, mesh, p, 4)
+
+    # The gradient is evaluated at each assembly
+    M = leopart.forms.form(
+        ufl.div(f) * leopart.forms.particle_measure(mesh, p))
+    value = assemble_scalar(M)
+    f.x.array[:] *= 2
+    assert assemble_scalar(M) == pytest.approx(2 * value, rel=rtol(dtype))
+
+
+@pytest.mark.parametrize("cell_type", [CellType.triangle,
+                                       CellType.hexahedron])
+def test_derivatives_of_a_functional_of_gradients(cell_type):
+    # The stiffness matrix and its action, as the derivatives of an
+    # energy
+    mesh = create_mesh(cell_type, np.float64, 3, deform=True)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2))
+    p, _X = quadrature_particles(mesh, 4)
+    f = smooth_function(V, 0)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+
+    def energy(w, dm):
+        return (0.5 + f**2) * ufl.inner(ufl.grad(f), ufl.grad(f)) * w * dm
+
+    def residual(w, dm):
+        return ufl.derivative(energy(w, dm), f, v)
+
+    assert_forms_match(residual, mesh, p, 4)
+    assert_forms_match(
+        lambda w, dm: ufl.derivative(residual(w, dm), f, u), mesh, p, 4)
+
+
+@pytest.mark.parametrize("kind", ["taylor-hood", "nested"])
+def test_gradients_of_function_of_mixed_space(kind):
+    mesh = create_mesh(CellType.quadrilateral, np.float64, 3, deform=True)
+    W = create_mixed_space(mesh, kind)
+    p, _X = quadrature_particles(mesh, 4)
+    w = smooth_function(W, 0)
+    e = ufl.as_vector(np.arange(1.0, 1 + W.value_size))
+    assert_matches_cell_integrals(
+        ufl.inner(ufl.grad(w), ufl.grad(w)) + ufl.dot(e, w.dx(1)),
+        mesh, p, 4)
+
+    # The gradients of its parts from ufl.split
+    part = ufl.split(w)[1]
+    assert_matches_cell_integrals(
+        ufl.inner(ufl.grad(part), ufl.grad(part)) + ufl.dot(
+            ufl.as_vector([1.0, 2.0]), ufl.grad(w[0])) * w[2], mesh, p, 4)
+
+
+@pytest.mark.parametrize("cell_type", [CellType.triangle,
+                                       CellType.tetrahedron])
+@pytest.mark.parametrize("family", ["RT", "N1curl"])
+def test_gradients_of_function_of_mapped_basis(family, cell_type):
+    # Moving the vertices of simplices leaves them affine
+    mesh = create_mesh(cell_type, np.float64, 3, deform=True)
+    V = dolfinx.fem.functionspace(mesh, (family, 2))
+    Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
+    p, _X = quadrature_particles(mesh, 4)
+    f = smooth_function(V, 0)
+    assert_matches_cell_integrals(
+        ufl.div(f)**2 + ufl.inner(ufl.grad(f), ufl.grad(f)), mesh, p, 4)
+    assert_matches_cell_integrals(
+        (ufl.div(f) + ufl.inner(ufl.curl(f), ufl.curl(f)))
+        * ufl.TestFunction(Q), mesh, p, 4)
+
+
+def test_gradient_of_function_of_mapped_basis_needs_affine_cells():
+    mesh = create_mesh(CellType.quadrilateral, np.float64, 2)
+    V = dolfinx.fem.functionspace(mesh, ("RTCF", 1))
+    p = create_particles(mesh, 3, {})
+    M = leopart.forms.form(ufl.div(dolfinx.fem.Function(V))
+                           * leopart.forms.particle_measure(mesh, p))
+    with pytest.raises(RuntimeError, match="affine cells"):
+        leopart.forms.assemble_scalar(M)
