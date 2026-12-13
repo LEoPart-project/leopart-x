@@ -693,6 +693,21 @@ void declare_particles(nb::module_& m)
         "As transfer_to_particles, setting field to field_scale * field "
         "+ f_scale * f at the particles in one pass. With field_scale "
         "zero the field is not read.");
+  m.def("transfer_gradient_to_particles",
+        [](const Particles<T>& pax, Field<T>& field,
+           std::shared_ptr<dolfinx::fem::Function<T>> f)
+        {
+          leopart::transfer::transfer_gradient_to_particles<T, T>(pax, field,
+                                                                  f);
+        },
+        nb::arg("particles"), nb::arg("field"), nb::arg("f"),
+        "Set field to the gradient of f at the particles. The field has "
+        "the value size of f times the geometric dimension of the mesh, "
+        "each component of f followed by its derivative in each "
+        "direction, as ufl.grad(f) has. f is as for "
+        "transfer_to_particles, except that a space whose basis is not "
+        "mapped from the reference cell by the identity, such as "
+        "Raviart-Thomas, is supported on affine cells only.");
   m.def("transfer_to_function",
         [](std::shared_ptr<dolfinx::fem::Function<T>> f,
            const Particles<T>& pax,
@@ -848,6 +863,29 @@ void declare_particles(nb::module_& m)
         nb::arg("particles"), nb::arg("f"),
         "The function at the particles, as transfer_to_particles gives "
         "it, in a new array of shape (number of particles, value size).");
+
+  m.def("evaluate_gradient_at_particles",
+        [](const Particles<T>& pax,
+           std::shared_ptr<const dolfinx::fem::Function<T>> f)
+        {
+          const std::size_t num_particles = pax.num_particles();
+          std::span<const std::size_t> value_shape
+            = f->function_space()->element()->value_shape();
+          std::vector<std::size_t> shape(value_shape.begin(),
+                                         value_shape.end());
+          shape.push_back(f->function_space()->mesh()->geometry().dim());
+          Field<T> values("", shape, num_particles);
+          leopart::transfer::transfer_gradient_to_particles<T, T>(pax, values,
+                                                                  f);
+          const std::size_t value_size = values.value_size();
+          std::span<const T> data = values.data();
+          return as_nbarray(std::vector<T>(data.begin(), data.end()),
+                            {num_particles, value_size});
+        },
+        nb::arg("particles"), nb::arg("f"),
+        "The gradient of the function at the particles, as "
+        "transfer_gradient_to_particles gives it, in a new array of "
+        "shape (number of particles, value size * geometric dimension).");
 
   // Static condensation of the PDE-constrained projection
   using StaticCondensation = leopart::projection::StaticCondensation<T, T>;
