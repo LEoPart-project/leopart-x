@@ -6,11 +6,12 @@
 #include <leopart/Field.h>
 #include <leopart/Particles.h>
 #include <leopart/advect.h>
-#include <leopart/forms/assemble.h>
+#include <leopart/forms/forms.h>
 #include <leopart/balance.h>
 #include <leopart/generation.h>
 #include <leopart/io.h>
-#include <leopart/transfer/transfer.h>
+#include <leopart/transfer/interpolate.h>
+#include <leopart/transfer/l2_projection.h>
 #include <leopart/relocate/containment.h>
 #include <leopart/relocate/periodic.h>
 #include <leopart/transfer/pde_projection.h>
@@ -636,7 +637,7 @@ void declare_particles(nb::module_& m)
            const Particles<T>& pax)
         {
           std::vector<std::int32_t> cells
-            = leopart::transfer::find_deficient_cells<T, T>(f, pax);
+            = leopart::balance::find_deficient_cells<T, T>(f, pax);
           const std::size_t n = cells.size();
           return as_nbarray(std::move(cells), {n});
         },
@@ -732,7 +733,7 @@ void declare_particles(nb::module_& m)
   m.def("mass_form",
         [](std::shared_ptr<const dolfinx::fem::FunctionSpace<T>> V,
            const Particles<T>& pax)
-        { return leopart::assemble::mass_form<T, T>(V, pax); },
+        { return leopart::forms::mass_form<T, T>(V, pax); },
         nb::arg("V"), nb::arg("particles"), nb::keep_alive<0, 2>(),
         "The bilinear form of the particles' mass matrix on V, M_ij = "
         "sum_p phi_i(x_p) phi_j(x_p), as a DOLFINx C++ form of one cell "
@@ -746,7 +747,7 @@ void declare_particles(nb::module_& m)
   m.def("load_form",
         [](std::shared_ptr<const dolfinx::fem::FunctionSpace<T>> V,
            const Particles<T>& pax, const Field<T>& field)
-        { return leopart::assemble::load_form<T, T>(V, pax, field); },
+        { return leopart::forms::load_form<T, T>(V, pax, field); },
         nb::arg("V"), nb::arg("particles"), nb::arg("field"),
         nb::keep_alive<0, 2>(), nb::keep_alive<0, 3>(),
         "The linear form of the load vector of a field of the particles "
@@ -760,7 +761,7 @@ void declare_particles(nb::module_& m)
         {
           std::shared_ptr<const dolfinx::mesh::Topology> topology
             = V.mesh()->topology();
-          std::vector<T> cells = leopart::assemble::cell_coefficients<T>(
+          std::vector<T> cells = leopart::forms::cell_coefficients<T>(
             topology->index_map(topology->dim())->size_local());
           const std::size_t n = cells.size();
           return as_nbarray(std::move(cells), {n, 1});
@@ -776,7 +777,7 @@ void declare_particles(nb::module_& m)
         {
           std::shared_ptr<const dolfinx::mesh::Topology> topology
             = mesh.topology();
-          std::vector<T> cells = leopart::assemble::cell_coefficients<T>(
+          std::vector<T> cells = leopart::forms::cell_coefficients<T>(
             topology->index_map(topology->dim())->size_local());
           const std::size_t n = cells.size();
           return as_nbarray(std::move(cells), {n, 1});
@@ -794,7 +795,7 @@ void declare_particles(nb::module_& m)
           // Views of the arrays, which a conversion would not give.
           // The rows of an array may be the leading columns of a wider
           // one's.
-          std::vector<leopart::assemble::ParticleValues<T>> data;
+          std::vector<leopart::forms::ParticleValues<T>> data;
           for (nb::handle array : coefficients)
           {
             const auto values
@@ -819,9 +820,9 @@ void declare_particles(nb::module_& m)
                  rows > 0 ? (rows - 1) * stride + value_size : 0),
                value_size, static_cast<std::size_t>(stride)});
           }
-          return leopart::assemble::particle_form<T, T>(
+          return leopart::forms::particle_form<T, T>(
             spaces, mesh, pax,
-            reinterpret_cast<leopart::assemble::integrand_fn<T, T>>(
+            reinterpret_cast<leopart::forms::integrand_fn<T, T>>(
               integrand),
             data, gradients);
         },

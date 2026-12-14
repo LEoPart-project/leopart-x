@@ -64,9 +64,9 @@ SIZES = {
 _BBOX = "leopart::Particles::relocate_bbox"
 _INTERPOLATE = "leopart::transfer::transfer_to_particles"
 _PROJECT = "leopart::transfer::transfer_to_function"
-_MASS_FORM = "leopart::assemble::mass_form"
-_LOAD_FORM = "leopart::assemble::load_form"
-_PARTICLE_FORM = "leopart::assemble::particle_form"
+_MASS_FORM = "leopart::forms::mass_form"
+_LOAD_FORM = "leopart::forms::load_form"
+_PARTICLE_FORM = "leopart::forms::particle_form"
 LEOPART_TIMERS = [
     "leopart::advect::rk",
     "leopart::Particles::relocate",
