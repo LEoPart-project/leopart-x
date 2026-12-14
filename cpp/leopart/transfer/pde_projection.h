@@ -5,11 +5,11 @@
 
 #pragma once
 
-#include "Field.h"
-#include "Particles.h"
-#include "math.h"
+#include <leopart/Field.h>
+#include <leopart/Particles.h>
+#include <leopart/common/math.h>
 #include "transfer.h"
-#include "utils.h"
+#include <leopart/common/utils.h>
 
 #include <algorithm>
 #include <concepts>

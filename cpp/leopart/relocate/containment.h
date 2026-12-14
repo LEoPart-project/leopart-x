@@ -6,7 +6,7 @@
 #pragma once
 
 #include "sentinels.h"
-#include "utils.h"
+#include <leopart/common/utils.h>
 
 #include <algorithm>
 #include <array>

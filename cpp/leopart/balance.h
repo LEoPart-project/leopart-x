@@ -8,8 +8,8 @@
 #include "Field.h"
 #include "Particles.h"
 #include "generation.h"
-#include "transfer.h"
-#include "utils.h"
+#include <leopart/transfer/transfer.h>
+#include <leopart/common/utils.h>
 
 #include <array>
 #include <concepts>

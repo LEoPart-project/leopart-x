@@ -23,7 +23,7 @@
 #include <dolfinx.h>
 
 #include "Particles.h"
-#include "utils.h"
+#include <leopart/common/utils.h>
 
 
 namespace leopart
