@@ -58,7 +58,7 @@ def grad_phi_f(x):
         np.pi * np.sin(np.pi * x[0]) * np.cos(np.pi * x[1])])
 
 
-# Particles filling the mesh, but for a disc at its centre
+# Particles filling the mesh, except for a disc at its centre
 xp, p2cell = pyleopart.mesh_fill(mesh._cpp_object, 15, seed=1)
 outside = np.linalg.norm(xp - 0.5, axis=1) > 0.15
 xp = np.c_[xp[outside], np.zeros(np.count_nonzero(outside))]
