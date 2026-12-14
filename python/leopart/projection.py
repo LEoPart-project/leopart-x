@@ -32,7 +32,8 @@ constraint, the optimality conditions are the linear system
     [ L^T       H^T  B ] [ psibar ]   [ S         ]
 
 where M_p and chi_p are the particles' mass matrix and load vector on W
-(see `leopart.assemble`) and the other blocks are the forms that
+(see `leopart.forms.mass_form` and
+`leopart.forms.load_form`) and the other blocks are the forms that
 `pde_projection_forms` returns.
 
 psibar is single-valued on a facet, so the fluxes of the cells on its
@@ -58,6 +59,8 @@ if typing.TYPE_CHECKING:
     from petsc4py import PETSc
 
     import numpy.typing as npt
+
+    from leopart.particles import Field, Particles
 
 
 class PDEProjectionForms(typing.NamedTuple):
@@ -242,10 +245,8 @@ class PDEStaticCondensation:
 
     def __init__(
             self, forms: Sequence[dolfinx.fem.Form | None],
-            particles: leopart.cpp.Particles_float32
-            | leopart.cpp.Particles_float64,
-            field: leopart.cpp.Field_float32
-            | leopart.cpp.Field_float64,
+            particles: Particles,
+            field: Field,
     ) -> None:
         self._forms = PDEProjectionForms(*forms)
         self._particles = particles
@@ -337,7 +338,7 @@ class PDEStaticCondensation:
                   self._L._cpp_object, self._H._cpp_object, self._Q, self._R)
         if isinstance(A, dolfinx.la.MatrixCSR):
             dolfinx.fem.assemble_matrix(A, f.B)
-            self._cpp.assemble(A._cpp_object, b, self._particles,
+            self._cpp.assemble(A._cpp_object, b, self._particles._cpp_object,
                                self._field, *blocks)
             return
 
@@ -352,7 +353,8 @@ class PDEStaticCondensation:
             pattern.finalize()
             self._work = dolfinx.la.matrix_csr(pattern, dtype=self._dtype)
         self._work.set_value(0.0)
-        self._cpp.assemble(self._work._cpp_object, b, self._particles,
+        self._cpp.assemble(self._work._cpp_object, b,
+                           self._particles._cpp_object,
                            self._field, *blocks)
         A.setValuesLocalCSR(self._work.indptr.astype(PETSc.IntType),
                             self._work.indices, self._work.data,

@@ -13,6 +13,7 @@ from mpi4py import MPI
 import numpy as np
 
 import leopart.cpp
+from leopart.particles import Particles
 
 
 def _data_item(parent: ET.Element, num_rows: int, num_cols: int,
@@ -91,8 +92,7 @@ class XDMFParticlesFile:
 
     def write_particles(
             self,
-            particles: leopart.cpp.Particles_float32
-            | leopart.cpp.Particles_float64,
+            particles: Particles,
             t: float,
             field_names: typing.Sequence[str] = ()) -> None:
         """
@@ -108,7 +108,7 @@ class XDMFParticlesFile:
         """
         group = f"/Step{self.step_count}"
         num_global = leopart.cpp.write_particles_hdf5(
-            self._h5, group, particles, list(field_names))
+            self._h5, group, particles._cpp_object, list(field_names))
         self.step_count += 1
 
         if self.comm.rank != 0:

@@ -12,7 +12,7 @@ import numpy as np
 
 import dolfinx
 import dolfinx.fem.petsc
-import leopart.cpp as pyleopart
+import leopart
 import ufl
 
 # Initial mesh matches the resolution of the input image
@@ -33,7 +33,7 @@ else:
     data = np.zeros((0, 0, 3), dtype=np.double)
 
 p2c = np.zeros(xp.shape[0], dtype=np.int32)
-ptcls = pyleopart.Particles(mesh.comm, xp, p2c)
+ptcls = leopart.Particles(mesh.comm, xp, p2c)
 ptcls.add_field("data", [3])
 ptcls.add_field("r", [1])
 ptcls.add_field("c", [1])
@@ -44,8 +44,8 @@ if mesh.comm.rank == 0:
     ptcls.field("c").data().T[:] = indices[1].ravel()
 
 # Distribute data across processes
-tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
-ptcls.relocate_bbox(mesh._cpp_object, tree, global_tree,
+tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
+ptcls.relocate_bbox(mesh, tree, global_tree,
                     np.arange(len(p2c), dtype=np.int32))
 ptcls.drop_search_neighbourhood()
 
@@ -103,13 +103,13 @@ def create_timestamp(t):
 def record_snapshot(name):
     uname = "u_" + name
     ptcls.add_field(uname, [1])
-    pyleopart.transfer_to_particles(ptcls, ptcls.field(uname), uh._cpp_object)
+    leopart.transfer.transfer_to_particles(ptcls, ptcls.field(uname), uh)
 
     pmd_name = "pmd_" + name
     pmd_dg0.interpolate(pmd_expr)
     ptcls.add_field(pmd_name, [1])
-    pyleopart.transfer_to_particles(
-        ptcls, ptcls.field(pmd_name), pmd_dg0._cpp_object)
+    leopart.transfer.transfer_to_particles(
+        ptcls, ptcls.field(pmd_name), pmd_dg0)
 
 
 # Adaptive time stepping parameters
@@ -130,8 +130,8 @@ t_snapshots = []
 snapshot_interval = 2
 
 # Transfer discrete initial data to FE continuum
-pyleopart.transfer_to_function(
-    u_img._cpp_object, ptcls, ptcls.field(noise_label))
+leopart.transfer.transfer_to_function(
+    u_img, ptcls, ptcls.field(noise_label))
 u_img.x.scatter_forward()
 uh.interpolate(u_img)
 uh.x.scatter_forward()

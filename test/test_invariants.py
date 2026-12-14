@@ -25,7 +25,7 @@ import pytest
 from containment import containment_tol, reference_distance
 
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 
 CELL_TYPES = [
     dolfinx.mesh.CellType.triangle,
@@ -124,9 +124,9 @@ def create_tagged_particles(mesh, np_per_cell):
 
     Returns the particles and the global number of particles.
     """
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
+    x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     x = pad_to_3d(x)
-    ptcls = pyleopart.Particles(mesh.comm, x, cells)
+    ptcls = leopart.Particles(mesh.comm, x, cells)
 
     comm = mesh.comm
     n_local = x.shape[0]
@@ -189,7 +189,7 @@ RELOCATIONS = ["relocate", "relocate_bbox"]
 def test_generated_particles_lie_in_their_cells(cell_type, dtype):
     mesh = create_mesh(cell_type, dtype=dtype)
     np_per_cell = 3
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
+    x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
 
     comm = mesh.comm
     n_cells = num_local_cells(mesh)
@@ -289,13 +289,13 @@ def test_relocation_conserves_particles(cell_type, motion, n_steps, dtype,
     move = MOTIONS[motion]
 
     ptcls, n_global = create_tagged_particles(mesh, np_per_cell=4)
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 
     for _ in range(n_steps):
         pidxs = active_indices(ptcls)
         x = ptcls.x().data()
         x[pidxs] = move(x[pidxs], gdim)
-        getattr(ptcls, relocation)(mesh._cpp_object, tree, global_tree,
+        getattr(ptcls, relocation)(mesh, tree, global_tree,
                                    pidxs)
 
     def expected_x(x0):
@@ -320,8 +320,8 @@ def test_relocation_onto_another_mesh(cell_type, refinement, dtype,
 
     n_new = round(NUM_CELLS[mesh.topology.dim] * refinement)
     new_mesh = create_mesh(cell_type, n_new, dtype=dtype)
-    tree, global_tree = pyleopart.create_relocation_trees(new_mesh._cpp_object)
-    getattr(ptcls, relocation)(new_mesh._cpp_object, tree, global_tree,
+    tree, global_tree = leopart.relocate.create_relocation_trees(new_mesh)
+    getattr(ptcls, relocation)(new_mesh, tree, global_tree,
                                active_indices(ptcls))
 
     check_tagged_particles(new_mesh, ptcls, n_global, lambda x0: x0)
@@ -340,8 +340,8 @@ def test_new_particles_start_with_zero_data(cell_type, dtype):
 
     emptied_cell = 0
     delete_cell_particles(ptcls, emptied_cell)
-    pyleopart.balance_particles_per_cell(
-        ptcls, mesh._cpp_object, np_per_cell, np.iinfo(np.int32).max)
+    leopart.balance.particles_per_cell(
+        ptcls, mesh, np_per_cell, np.iinfo(np.int32).max)
 
     pidxs = active_indices(ptcls)
     cells = particle_cells(ptcls, pidxs)
@@ -404,13 +404,13 @@ def test_projection_reproduces_polynomials(cell_type, k, shape, dtype):
     # Twice as many particles as DoFs per cell, so that the local least
     # squares problem is overdetermined
     np_per_cell = 2 * Q.dofmap.dof_layout.num_dofs
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
-    ptcls = pyleopart.Particles(mesh.comm, pad_to_3d(x), cells)
+    x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
+    ptcls = leopart.Particles(mesh.comm, pad_to_3d(x), cells)
     ptcls.add_field("v", list(shape))
     ptcls.field("v").data()[:] = f(ptcls.x().data().T).T
 
     u = dolfinx.fem.Function(Q, dtype=dtype)
-    pyleopart.transfer_to_function(u._cpp_object, ptcls, ptcls.field("v"))
+    leopart.transfer.transfer_to_function(u, ptcls, ptcls.field("v"))
     u.x.scatter_forward()
 
     # In float32 the positions, the data and the result are rounded to
@@ -432,14 +432,14 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
     Q = dolfinx.fem.functionspace(mesh, ("DG", k))
 
     np_per_cell = 2 * Q.dofmap.dof_layout.num_dofs
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
+    x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     x = pad_to_3d(x)
 
     # Same particles, given in a different order. Storage is sorted by
     # cell, so this changes the order of the particles within each cell.
     perm = np.random.default_rng(seed=0).permutation(x.shape[0])
-    ptcls_a = pyleopart.Particles(mesh.comm, x, cells)
-    ptcls_b = pyleopart.Particles(
+    ptcls_a = leopart.Particles(mesh.comm, x, cells)
+    ptcls_b = leopart.Particles(
         mesh.comm, np.ascontiguousarray(x[perm]), cells[perm])
 
     # Data not representable in the space, so that the projection is a
@@ -452,8 +452,8 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
         ptcls.add_field("v", [1])
         ptcls.field("v").data()[:, 0] = g(ptcls.x().data().T)
         u[name] = dolfinx.fem.Function(Q, dtype=dtype)
-        pyleopart.transfer_to_function(
-            u[name]._cpp_object, ptcls, ptcls.field("v"))
+        leopart.transfer.transfer_to_function(
+            u[name], ptcls, ptcls.field("v"))
 
     # Storage order changes results only by rounding. The projection sums
     # over a cell's particles in storage order to assemble its least
@@ -486,8 +486,8 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
     # its position in storage
     for ptcls in (ptcls_a, ptcls_b):
         ptcls.add_field("vh", [1])
-        pyleopart.transfer_to_particles(
-            ptcls, ptcls.field("vh"), u["a"]._cpp_object)
+        leopart.transfer.transfer_to_particles(
+            ptcls, ptcls.field("vh"), u["a"])
     # Match the particles of a and b by position
     order_a = np.lexsort(ptcls_a.x().data().T)
     order_b = np.lexsort(ptcls_b.x().data().T)

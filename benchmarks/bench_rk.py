@@ -3,28 +3,28 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-"""One explicit Runge-Kutta step (leopart.cpp.rk) in a steady cellular
+"""One explicit Runge-Kutta step (leopart.advect.rk) in a steady cellular
 flow, with a time step of half a cell. Each stage interpolates the
 velocity and relocates every particle."""
 
 import common
 
-import leopart.cpp as pyleopart
+import leopart
 
 DEFAULT_PPC = 10
 
 TABLEAUS = {
-    1: pyleopart.tableaus.order1.forward_euler,
-    2: pyleopart.tableaus.order2.heun,
-    3: pyleopart.tableaus.order3.ssp,
-    4: pyleopart.tableaus.order4.classic,
+    1: leopart.advect.tableaus.order1.forward_euler,
+    2: leopart.advect.tableaus.order2.heun,
+    3: leopart.advect.tableaus.order3.ssp,
+    4: leopart.advect.tableaus.order4.classic,
 }
 
 LOW_STORAGE_TABLEAUS = {
-    1: pyleopart.tableaus.low_storage.order1.forward_euler,
-    2: pyleopart.tableaus.low_storage.order2.heun,
-    3: pyleopart.tableaus.low_storage.order3.williamson,
-    4: pyleopart.tableaus.low_storage.order4.carpenter_kennedy,
+    1: leopart.advect.tableaus.low_storage.order1.forward_euler,
+    2: leopart.advect.tableaus.low_storage.order2.heun,
+    3: leopart.advect.tableaus.low_storage.order3.williamson,
+    4: leopart.advect.tableaus.low_storage.order4.carpenter_kennedy,
 }
 
 
@@ -41,7 +41,7 @@ class RungeKutta(common.Benchmark):
                  "order 4 has five stages")
 
     def setup(self, mesh, args, state):
-        state["trees"] = pyleopart.create_relocation_trees(mesh._cpp_object)
+        state["trees"] = leopart.relocate.create_relocation_trees(mesh)
         state["u"] = common.velocity_function(mesh, args.degree)
         tableaus = LOW_STORAGE_TABLEAUS if args.low_storage else TABLEAUS
         state["tableau"] = tableaus[args.rk_order]()
@@ -56,9 +56,10 @@ class RungeKutta(common.Benchmark):
         return ptcls
 
     def run(self, mesh, args, state):
-        u = state["u"]._cpp_object
-        pyleopart.rk(mesh._cpp_object, *state["trees"], state["ptcls"],
-                     state["tableau"], lambda t: u, state["t"], state["dt"])
+        u = state["u"]
+        leopart.advect.rk(
+            mesh, *state["trees"], state["ptcls"], state["tableau"],
+            lambda t: u, state["t"], state["dt"])
         state["t"] += state["dt"]
 
     def config(self, args, state):

@@ -9,8 +9,7 @@ import numpy as np
 import pytest
 
 import dolfinx
-import leopart.cpp as pyleopart
-import leopart.projection
+import leopart
 import ufl
 
 CellType = dolfinx.mesh.CellType
@@ -65,10 +64,10 @@ def swirl(mesh):
 def create_particles(W, np_per_cell):
     """Particles filling W's mesh, with a scalar field "psi" """
     mesh = W.mesh
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
+    x, c = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     if mesh.geometry.dim == 2:
         x = np.c_[x, np.zeros_like(x[:, 0])]
-    p = pyleopart.Particles(mesh.comm, x, c)
+    p = leopart.Particles(mesh.comm, x, c)
     p.add_field("psi", [1])
     return p
 
@@ -428,8 +427,8 @@ class Advection:
         W, T, Wbar, entity_map = create_spaces(mesh, k, 0)
         self.a = swirl(mesh)
         self.dt = dt
-        self.tableau = pyleopart.tableaus.order3.ssp()
-        self.trees = pyleopart.create_relocation_trees(mesh._cpp_object)
+        self.tableau = leopart.advect.tableaus.order3.ssp()
+        self.trees = leopart.relocate.create_relocation_trees(mesh)
 
         self.p = p = create_particles(
             W, np_per_dof * W.dofmap.dof_layout.num_dofs)
@@ -455,15 +454,15 @@ class Advection:
         self.ksp.getPC().setFactorSolverType("mumps")
 
     def project_locally(self, f):
-        pyleopart.transfer_to_function(f._cpp_object, self.p,
-                                       self.p.field("psi"))
+        leopart.transfer.transfer_to_function(f, self.p,
+                                              self.p.field("psi"))
         f.x.scatter_forward()
 
     def step(self):
         """Move the particles over a time step, and project"""
         from petsc4py import PETSc
-        pyleopart.rk(self.mesh._cpp_object, *self.trees, self.p, self.tableau,
-                     lambda t: self.a._cpp_object, 0.0, self.dt)
+        leopart.advect.rk(self.mesh, *self.trees, self.p, self.tableau,
+                          lambda t: self.a, 0.0, self.dt)
         self.psi0.x.array[:] = self.psi.x.array
         self.A.zeroEntries()
         with self.b.localForm() as b_local:
@@ -527,7 +526,7 @@ def test_matches_local_projection_when_constraint_is_inactive(cell_type, k):
     field = p.field("psi").data()
     field[:] = np.random.default_rng(11 + mesh.comm.rank).random(field.shape)
     psi0 = dolfinx.fem.Function(W)
-    pyleopart.transfer_to_function(psi0._cpp_object, p, p.field("psi"))
+    leopart.transfer.transfer_to_function(psi0, p, p.field("psi"))
 
     a = dolfinx.fem.Constant(mesh, np.zeros(mesh.geometry.dim))
     comm = mesh.comm

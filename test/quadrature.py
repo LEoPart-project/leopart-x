@@ -10,7 +10,7 @@ import numpy as np
 
 import basix
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 import ufl
 
 
@@ -44,7 +44,7 @@ def quadrature_particles(mesh, degree):
     x[:, :mesh.geometry.dim] = evaluate_at_quadrature_particles(
         ufl.SpatialCoordinate(mesh), mesh, X)
     particle_cells = np.repeat(cells, X.shape[0])
-    p = pyleopart.Particles(mesh.comm, x, particle_cells)
+    p = leopart.Particles(mesh.comm, x, particle_cells)
     assert np.array_equal(p.particle_to_cell(), particle_cells)
     assert np.array_equal(p.x().data(), x)
 

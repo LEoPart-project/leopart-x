@@ -20,8 +20,7 @@ import numpy as np
 
 import dolfinx
 import dolfinx.fem.petsc
-import leopart.cpp as pyleopart
-import leopart.projection
+import leopart
 import ufl
 
 
@@ -49,7 +48,7 @@ def integral(f):
         dolfinx.fem.assemble_scalar(dolfinx.fem.form(f * ufl.dx)), op=MPI.SUM)
 
 
-tableau = pyleopart.tableaus.order2.explicit_midpoint()
+tableau = leopart.advect.tableaus.order2.explicit_midpoint()
 t_max = 2.0 * np.pi
 n_steps = 40
 dt = t_max / n_steps
@@ -71,15 +70,15 @@ Wbar = dolfinx.fem.functionspace(facet_mesh, ("DG", k))
 
 # Particles carrying the field, enough of them that no cell is left
 # with too few for the local projection as they move
-xp, p2cell = pyleopart.mesh_fill(mesh._cpp_object, 30, seed=1)
+xp, p2cell = leopart.generation.mesh_fill(mesh, 30, seed=1)
 xp = np.c_[xp, np.zeros_like(xp[:, 0])]
-ptcls = pyleopart.Particles(mesh.comm, xp, p2cell)
+ptcls = leopart.Particles(mesh.comm, xp, p2cell)
 pprint(f"num particles: {xp.shape[0]}")
 tableau.check_and_create_fields(ptcls)
 phi0 = dolfinx.fem.Function(W)
 phi0.interpolate(phi0_f)
 ptcls.add_field("phi", [1])
-pyleopart.transfer_to_particles(ptcls, ptcls.field("phi"), phi0._cpp_object)
+leopart.transfer.transfer_to_particles(ptcls, ptcls.field("phi"), phi0)
 
 # The constrained projection starts from the local projection
 phi = dolfinx.fem.Function(W)
@@ -87,7 +86,7 @@ phi_previous = dolfinx.fem.Function(W)
 lam = dolfinx.fem.Function(T)
 phibar = dolfinx.fem.Function(Wbar)
 phi_local = dolfinx.fem.Function(W)
-pyleopart.transfer_to_function(phi._cpp_object, ptcls, ptcls.field("phi"))
+leopart.transfer.transfer_to_function(phi, ptcls, ptcls.field("phi"))
 
 # The forms of the constrained projection hold the velocity and the
 # previous projection, which are read at each assembly
@@ -110,7 +109,7 @@ ksp.getPC().setFactorSolverType("mumps")
 
 # Bounding-box trees for particles relocation cannot find by walking.
 # The mesh does not change, so they are created once.
-tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 
 mass0 = integral(phi)
 mass_change = 0.0
@@ -124,8 +123,8 @@ for j in range(n_steps):
         u.x.array[:] *= -1
         u.x.scatter_forward()
 
-    pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls, tableau,
-                 lambda _t, u=u: u._cpp_object, t, dt)
+    leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
+                      lambda _t, u=u: u, t, dt)
 
     # The constrained projection: assemble the system of the flux
     # variable, solve it, and recover the projection cell by cell
@@ -141,8 +140,8 @@ for j in range(n_steps):
     condensation.backsubstitute(phibar, phi, lam)
 
     # The local projection of the same particles
-    pyleopart.transfer_to_function(
-        phi_local._cpp_object, ptcls, ptcls.field("phi"))
+    leopart.transfer.transfer_to_function(
+        phi_local, ptcls, ptcls.field("phi"))
 
     mass_change = max(mass_change, abs(integral(phi) - mass0))
     mass_change_local = max(mass_change_local,

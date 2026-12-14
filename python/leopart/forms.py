@@ -30,6 +30,13 @@ that a matrix was assembled with, and `create_matrix` and
 `create_matrix_petsc` create a matrix for a bilinear form, for when no
 other form on its spaces is at hand to create one from.
 
+`mass_form` and `load_form` are the two forms above without the
+weight, the matrix and the right-hand side of the l_2 projection of a
+field onto a space, which `leopart.transfer.transfer_to_function`
+solves cell by cell on a discontinuous space. They are not compiled:
+their kernels are written by hand, and are assembled as other forms
+are.
+
 How a form is compiled: at a particle, the integrand is an expression
 in the values there of the test and trial functions and of the
 coefficients, of which the position is one. FFCx generates that
@@ -67,11 +74,12 @@ if typing.TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from leopart.particles import Field, Particles
+
 
 def particle_measure(
         mesh: dolfinx.mesh.Mesh,
-        particles: leopart.cpp.Particles_float32
-        | leopart.cpp.Particles_float64,
+        particles: Particles,
 ) -> ufl.Measure:
     """The measure of a sum over particles.
 
@@ -99,8 +107,7 @@ class ParticleCoefficient(ufl.Coefficient):
 
     def __init__(
             self, mesh: dolfinx.mesh.Mesh,
-            particles: leopart.cpp.Particles_float32
-            | leopart.cpp.Particles_float64,
+            particles: Particles,
             name: str) -> None:
         """
         Args:
@@ -142,8 +149,7 @@ class Form:
     def __init__(
             self, function_spaces: list[dolfinx.fem.FunctionSpace],
             mesh: dolfinx.mesh.Mesh,
-            particles: leopart.cpp.Particles_float32
-            | leopart.cpp.Particles_float64,
+            particles: Particles,
             integrand: int, module: typing.Any,
             coefficients: Sequence[ParticleCoefficient | dolfinx.fem.Function
                                    | ufl.SpatialCoordinate | _Gradient
@@ -193,7 +199,7 @@ class Form:
                       else c if isinstance(c, tuple) else ())}
         both = {
             id(f): leopart.cpp.evaluate_value_and_gradient_at_particles(
-                self._particles, f._cpp_object)
+                self._particles._cpp_object, f._cpp_object)
             for c in self._coefficients if isinstance(c, _Gradient)
             for f in c.functions if id(f) in valued}
 
@@ -201,13 +207,13 @@ class Form:
             if id(f) in both:
                 return both[id(f)][0]
             return leopart.cpp.evaluate_at_particles(
-                self._particles, f._cpp_object)
+                self._particles._cpp_object, f._cpp_object)
 
         def gradient(f: dolfinx.fem.Function) -> npt.NDArray:
             if id(f) in both:
                 return both[id(f)][1]
             return leopart.cpp.evaluate_gradient_at_particles(
-                self._particles, f._cpp_object)
+                self._particles._cpp_object, f._cpp_object)
 
         # A tuple holds the parts of a function of a mixed space
         arrays = [
@@ -226,13 +232,89 @@ class Form:
         gradients = [*self._gradients, False, False][:2]
         cpp_form = leopart.cpp.particle_form(
             [V._cpp_object for V in self._function_spaces], self._mesh,
-            self._particles, self._integrand, arrays, gradients)
+            self._particles._cpp_object, self._integrand, arrays, gradients)
         constants = np.concatenate(
             [np.ravel(c.value) for c in self._constants]
             + [np.zeros(0)]).astype(self.dtype)
         coeffs = {(dolfinx.fem.IntegralType.cell, 0):
                   leopart.cpp.cell_coefficients(self._mesh)}
         return dolfinx.fem.Form(cpp_form), constants, coeffs, arrays
+
+
+class _MassOrLoadForm(Form):
+    """The form of `mass_form` or of `load_form`"""
+
+    def __init__(self, V: dolfinx.fem.FunctionSpace, rank: int,
+                 particles: Particles, field: Field | None) -> None:
+        self._function_spaces = [V] * rank
+        self._mesh = V.mesh._cpp_object
+        self._particles = particles
+        self._field = field
+
+    def _assembly(self) -> tuple[
+            dolfinx.fem.Form, npt.NDArray,
+            dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray],
+            list[npt.NDArray]]:
+        V = self._function_spaces[0]._cpp_object
+        particles = self._particles._cpp_object
+        cpp_form = (leopart.cpp.mass_form(V, particles)
+                    if self._field is None
+                    else leopart.cpp.load_form(V, particles, self._field))
+        coeffs = {(dolfinx.fem.IntegralType.cell, 0):
+                  leopart.cpp.cell_coefficients(V)}
+        return (dolfinx.fem.Form(cpp_form), np.zeros(0, dtype=self.dtype),
+                coeffs, [])
+
+
+def mass_form(V: dolfinx.fem.FunctionSpace, particles: Particles) -> Form:
+    """The bilinear form of the particles' mass matrix on a function
+    space with basis phi_i,
+
+        M_ij = sum_p phi_i(x_p) phi_j(x_p),
+
+    for particles at x_p. On a blocked space each block has this
+    matrix, and blocks are not coupled.
+
+    Args:
+        V: The function space of the test and trial functions. It may
+            be continuous. Its basis must be scalar-valued, possibly
+            blocked, and mapped from the reference cell by the
+            identity, as for Lagrange elements.
+        particles: The particles, in a mesh of the geometry dtype of
+            `V`'s.
+
+    Returns:
+        The form, which is assembled as one of `form` is. The space's
+        basis is checked when it is assembled.
+    """
+    return _MassOrLoadForm(V, 2, particles, None)
+
+
+def load_form(V: dolfinx.fem.FunctionSpace, particles: Particles,
+              field: Field) -> Form:
+    """The linear form of the load vector of a particle field u_p on a
+    function space with basis phi_i,
+
+        b_i = sum_p phi_i(x_p) u_p,
+
+    for particles at x_p. On a blocked space, block k is the load of
+    the field's kth component.
+
+    Args:
+        V: The function space of the test function, as for
+            `mass_form`.
+        particles: The particles, in a mesh of the geometry dtype of
+            `V`'s.
+        field: The field of `particles`, of the dtype of the vector
+            that the form is assembled into, with one component for
+            each block of `V`.
+
+    Returns:
+        The form, which is assembled as one of `form` is. The space's
+        basis and the field's value size are checked when it is
+        assembled.
+    """
+    return _MassOrLoadForm(V, 1, particles, field)
 
 
 def _constant_on_cell(
@@ -320,7 +402,7 @@ def form(
       `W.sub(0)`. The test and the trial space need not be the same;
     - `ParticleCoefficient`s of the particles;
     - `dolfinx.fem.Function`s on the mesh, of any space that
-      `leopart.cpp.transfer_to_particles` takes or a mixed space of
+      `leopart.transfer.transfer_to_particles` takes or a mixed space of
       such spaces, which are evaluated at the particles at each
       assembly, and so are their gradients;
     - `ufl.SpatialCoordinate(mesh)`, which is the position of the
@@ -337,7 +419,7 @@ def form(
     The gradient of a basis function at a particle is that on the
     particle's cell, and costs the cell's Jacobian, or on a cell that
     is not affine a Jacobian for each particle. The gradient of a
-    function is that of `leopart.cpp.transfer_gradient_to_particles`,
+    function is that of `leopart.transfer.transfer_gradient_to_particles`,
     which takes a function whose basis is not mapped from the
     reference cell by the identity, such as one of a Raviart-Thomas
     space, on affine cells only. There are no second derivatives, no
@@ -542,7 +624,7 @@ def create_matrix(
     into it too.
 
     Args:
-        a: The bilinear form, from `form`.
+        a: The bilinear form, from `form` or `mass_form`.
         block_mode: The block mode of the matrix. See
             `dolfinx.fem.create_matrix`.
 
@@ -564,7 +646,7 @@ def create_matrix_petsc(a: Form, kind: str | None = None) -> PETSc.Mat:
     sparsity pattern of `create_matrix`.
 
     Args:
-        a: The bilinear form, from `form`.
+        a: The bilinear form, from `form` or `mass_form`.
         kind: The PETSc matrix type. See
             `dolfinx.fem.petsc.create_matrix`.
 
@@ -602,7 +684,7 @@ def assemble_matrix(
         A: The matrix, with a sparsity pattern that couples the DoFs of
             each cell, as the matrix of a mass form on the form's spaces
             has, and as `create_matrix` and `create_matrix_petsc` give.
-        a: The bilinear form, from `form`.
+        a: The bilinear form, from `form` or `mass_form`.
         bcs: Boundary conditions.
         diag: The value put on the diagonal of DoFs with a boundary
             condition.
@@ -638,7 +720,7 @@ def assemble_vector(
     Args:
         b: The vector. An array holds the owned and ghost DoFs, as the
             `array` of a `dolfinx.la.Vector` does.
-        L: The linear form, from `form`.
+        L: The linear form, from `form` or `load_form`.
 
     Returns:
         `b`.
@@ -680,7 +762,7 @@ def apply_lifting(
     Args:
         b: The vector. An array holds the owned and ghost DoFs, as the
             `array` of a `dolfinx.la.Vector` does.
-        a: The bilinear form, from `form`.
+        a: The bilinear form, from `form` or `mass_form`.
         bcs: Boundary conditions on the form's trial space.
         x0: A vector of the trial space, of the kind of `b`, with its
             ghost values up to date. Zero if `None`.

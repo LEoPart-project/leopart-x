@@ -32,8 +32,7 @@ import numpy as np
 
 import dolfinx
 import dolfinx.fem.petsc
-import leopart.cpp as pyleopart
-import leopart.forms
+import leopart
 import ufl
 
 
@@ -59,10 +58,10 @@ def grad_phi_f(x):
 
 
 # Particles filling the mesh, except for a disc at its centre
-xp, p2cell = pyleopart.mesh_fill(mesh._cpp_object, 15, seed=1)
+xp, p2cell = leopart.generation.mesh_fill(mesh, 15, seed=1)
 outside = np.linalg.norm(xp - 0.5, axis=1) > 0.15
 xp = np.c_[xp[outside], np.zeros(np.count_nonzero(outside))]
-ptcls = pyleopart.Particles(mesh.comm, xp, p2cell[outside])
+ptcls = leopart.Particles(mesh.comm, xp, p2cell[outside])
 num_particles = mesh.comm.allreduce(xp.shape[0], op=MPI.SUM)
 pprint(f"num particles: {xp.shape[0]}")
 
