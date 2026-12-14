@@ -61,7 +61,14 @@ nanobind_add_module(
   cpp
   NB_SUPPRESS_WARNINGS
   NOMINSIZE
-  python/leopart/wrappers/wrapper.cpp
+  python/leopart/wrappers/module.cpp
+  python/leopart/wrappers/particles.cpp
+  python/leopart/wrappers/generation.cpp
+  python/leopart/wrappers/io.cpp
+  python/leopart/wrappers/transfer.cpp
+  python/leopart/wrappers/forms.cpp
+  python/leopart/wrappers/advect.cpp
+  python/leopart/wrappers/relocate.cpp
   cpp/leopart/Particles.cpp
   cpp/leopart/relocate/periodic.cpp
   cpp/leopart/external/quadprog_mdspan/QuadProg++.cc)
