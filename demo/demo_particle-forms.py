@@ -8,17 +8,22 @@
 # leave part of the mesh empty. The particles carry the gradient of the
 # field as well as its value, and the projection fits both.
 #
-# The cell by cell l_2 projection needs particles in every cell. Here
+# The cell by cell $l_2$ projection needs particles in every cell. Here
 # the projection minimises, over a continuous space,
 #
-#   sum_p m_p ((u(x_p) - phi_p)^2 + beta |grad u(x_p) - g_p|^2)
-#     + alpha h^2 |grad u|^2 dx,
+# $$
+#   \sum_p m_p \left( (u(x_p) - \phi_p)^2
+#     + \beta \lvert \nabla u(x_p) - g_p \rvert^2 \right)
+#     + \int_\Omega \alpha h^2 \lvert \nabla u \rvert^2 \, \mathrm{d}x,
+# $$
 #
-# whose last term, an ordinary integral, decides the function where
-# there are no particles. Its matrix is the sum of a matrix assembled
-# from the particles and one assembled by DOLFINx. The field is known on
-# the boundary of the mesh, where it is imposed as a boundary condition
-# on both.
+# where particle $p$ at $x_p$ carries the value $\phi_p$, the gradient
+# $g_p$ and the mass $m_p$, and $h$ is the diameter of a cell. The last
+# term, an ordinary integral over the mesh $\Omega$, decides the
+# function where there are no particles. Its matrix is the sum of a
+# matrix assembled from the particles and one assembled by DOLFINx. The
+# field is known on the boundary of the mesh, where it is imposed as a
+# boundary condition on both.
 
 from mpi4py import MPI
 from petsc4py import PETSc
