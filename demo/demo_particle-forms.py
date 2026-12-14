@@ -111,18 +111,14 @@ mesh.topology.create_connectivity(tdim - 1, tdim)
 bc = dolfinx.fem.dirichletbc(phi_exact, dolfinx.fem.locate_dofs_topological(
     V, tdim - 1, dolfinx.mesh.exterior_facet_indices(mesh.topology)))
 
-# Both matrices are assembled into one, without the rows and columns of
-# the boundary's DoFs. Each sets their diagonal to one: in a PETSc
-# matrix the diagonal is set and not added to, and the matrix is flushed
-# before values are added to it again.
+# Both matrices are assembled into one
 A = dolfinx.fem.petsc.create_matrix(a_dx)
 dolfinx.fem.petsc.assemble_matrix(A, a_dx, [bc])
 A.assemble(PETSc.Mat.AssemblyType.FLUSH)
 leopart.forms.assemble_matrix(A, a_p, [bc])
 A.assemble()
 
-# The right-hand side is lifted for each matrix: what its left out
-# columns multiply, the boundary values, is taken to the right
+# The right-hand side is lifted for each matrix
 b = dolfinx.fem.petsc.create_vector(V)
 with b.localForm() as b_local:
     b_local.set(0)
@@ -141,9 +137,9 @@ ksp.getPC().setFactorSolverType("mumps")
 ksp.solve(b, phi.x.petsc_vec)
 phi.x.scatter_forward()
 
-# A functional of the particles: the misfit of the projection and of
+# Compute the misfit of the projection and of
 # its gradient, which are a function of the mesh and its gradient
-# evaluated at the particles, both in one pass over them
+# evaluated at the particles
 e_p, grad_e_p = phi - phi_p, ufl.grad(phi) - g_p
 misfit = mesh.comm.allreduce(leopart.forms.assemble_scalar(
     leopart.forms.form(
