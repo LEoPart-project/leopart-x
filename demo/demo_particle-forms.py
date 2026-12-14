@@ -137,20 +137,27 @@ ksp.getPC().setFactorSolverType("mumps")
 ksp.solve(b, phi.x.petsc_vec)
 phi.x.scatter_forward()
 
-# Compute the misfit of the projection and of
-# its gradient, which are a function of the mesh and its gradient
-# evaluated at the particles
+# Compute the discrete $H^1$ norm of the error at the particles,
+#
+# $$
+#   \left( \sum_p m_p \left( (\phi_h(x_p) - \phi_p)^2
+#     + \lvert \nabla \phi_h(x_p) - g_p \rvert^2 \right) \right)^{1/2},
+# $$
+#
+# in which the projection $\phi_h$ and its gradient are a function of
+# the mesh and its gradient evaluated at the particles
 e_p, grad_e_p = phi - phi_p, ufl.grad(phi) - g_p
-misfit = mesh.comm.allreduce(leopart.forms.assemble_scalar(
+h1_error_p = mesh.comm.allreduce(leopart.forms.assemble_scalar(
     leopart.forms.form(
         m_p * (e_p**2 + ufl.inner(grad_e_p, grad_e_p)) * dp)),
     op=MPI.SUM) ** 0.5
 
+# The $L_2$ and $H^1$ norms of the error over the mesh
+e = phi - phi_exact
 l2_error = mesh.comm.allreduce(dolfinx.fem.assemble_scalar(
-    dolfinx.fem.form((phi - phi_exact)**2 * ufl.dx)), op=MPI.SUM) ** 0.5
+    dolfinx.fem.form(e**2 * ufl.dx)), op=MPI.SUM) ** 0.5
 h1_error = mesh.comm.allreduce(dolfinx.fem.assemble_scalar(
-    dolfinx.fem.form(ufl.inner(
-        ufl.grad(phi - phi_exact), ufl.grad(phi - phi_exact)) * ufl.dx)),
+    dolfinx.fem.form((e**2 + ufl.inner(ufl.grad(e), ufl.grad(e))) * ufl.dx)),
     op=MPI.SUM) ** 0.5
 
 # The coordinate in a sum over particles is the position of each
@@ -163,11 +170,11 @@ centre = [mesh.comm.allreduce(leopart.forms.assemble_scalar(
     leopart.forms.form(m_p * x[i] * dp)), op=MPI.SUM) / mass
     for i in range(mesh.geometry.dim)]
 
-pprint(f"Misfit at the particles: {misfit:.3e}", rank=0)
-pprint(f"L2 error over the mesh:  {l2_error:.3e}", rank=0)
-pprint(f"H1 error over the mesh:  {h1_error:.3e}", rank=0)
-pprint(f"Mass of the particles:   {mass:.6f}", rank=0)
-pprint("Centre of mass:          "
+pprint(f"Discrete H1 error at the particles: {h1_error_p:.3e}", rank=0)
+pprint(f"L2 error over the mesh:             {l2_error:.3e}", rank=0)
+pprint(f"H1 error over the mesh:             {h1_error:.3e}", rank=0)
+pprint(f"Mass of the particles:              {mass:.6f}", rank=0)
+pprint("Centre of mass:                     "
        + ", ".join(f"{c:.4f}" for c in centre), rank=0)
 
 for obj in (ksp, b, A):
