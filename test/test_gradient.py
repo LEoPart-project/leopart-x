@@ -7,6 +7,7 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
+from common import create_mesh, smooth_function
 from quadrature import evaluate_at_quadrature_particles, quadrature_particles
 
 import basix.ufl
@@ -17,39 +18,6 @@ import ufl
 CellType = dolfinx.mesh.CellType
 cell_types = [CellType.triangle, CellType.tetrahedron,
               CellType.quadrilateral, CellType.hexahedron]
-
-
-def create_mesh(cell_type, dtype, n, deform=False):
-    """A unit square or cube. Deformed, its quadrilaterals and hexahedra
-    are not affine."""
-    tdim = dolfinx.mesh.cell_dim(cell_type)
-    mesh_fn = {2: dolfinx.mesh.create_unit_square,
-               3: dolfinx.mesh.create_unit_cube}
-    mesh = mesh_fn[tdim](MPI.COMM_WORLD, *[n] * tdim, cell_type=cell_type,
-                         dtype=dtype)
-    if deform:
-        x = mesh.geometry.x
-        x[:, 0] += 0.08 * np.sin(2.5 * x[:, 1]) * (1 + x[:, 0])
-        x[:, 1] += 0.05 * x[:, 0] * x[:, 1]
-    return mesh
-
-
-def smooth(x, k):
-    return np.sin(3 * x[0] + k) * np.cos(2 * x[1] - k) + x[0] * x[-1]
-
-
-def smooth_function(V):
-    """A function of V, which is not a mixed space, that is not in a
-    smaller polynomial space"""
-    f = dolfinx.fem.Function(V, dtype=V.mesh.geometry.x.dtype)
-    size = V.value_size
-    if size == 1:
-        f.interpolate(lambda x: smooth(x, 0))
-    else:
-        f.interpolate(lambda x: np.stack(
-            [smooth(x, k) for k in range(size)]))
-    f.x.scatter_forward()
-    return f
 
 
 def assert_gradient(f, p, X, expression=None):
@@ -88,7 +56,7 @@ def test_gradient_of_scalar_basis(element, cell_type, dtype, deform):
             mesh, (family, degree,
                    *([(gdim,)] if shape == ["vector"] else shape)))
     p, X = quadrature_particles(mesh, 3)
-    f = smooth_function(V)
+    f = smooth_function(V, 0)
     gradient = assert_gradient(f, p, X)
 
     if shape == ["symmetric"]:
@@ -106,7 +74,7 @@ def test_gradient_of_mapped_basis_on_affine_cells(element, cell_type, dtype):
     mesh = create_mesh(cell_type, dtype, 3, deform=True)
     V = dolfinx.fem.functionspace(mesh, element)
     p, X = quadrature_particles(mesh, 3)
-    f = smooth_function(V)
+    f = smooth_function(V, 0)
     gradient = assert_gradient(f, p, X)
 
     # The divergence, which the degrees of freedom of RT and BDM control
@@ -128,11 +96,7 @@ def test_gradient_of_subfunctions(cell_type):
     W = dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element([
         basix.ufl.element("Lagrange", cell, 2, shape=(gdim,)),
         basix.ufl.element("Lagrange", cell, 1)]))
-    w = dolfinx.fem.Function(W)
-    w.sub(0).interpolate(lambda x: np.stack(
-        [smooth(x, k) for k in range(gdim)]))
-    w.sub(1).interpolate(lambda x: smooth(x, 5))
-    w.x.scatter_forward()
+    w = smooth_function(W, 0)
     p, X = quadrature_particles(mesh, 3)
     for i, part in enumerate(ufl.split(w)):
         assert_gradient(w.sub(i), p, X, part)
@@ -146,7 +110,7 @@ def test_gradient_of_subfunctions(cell_type):
 def test_transfer_gradient_to_particles():
     mesh = create_mesh(CellType.quadrilateral, np.float64, 3, deform=True)
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2, (2,)))
-    f = smooth_function(V)
+    f = smooth_function(V, 0)
     p, _X = quadrature_particles(mesh, 3)
     p.add_field("grad", [2, 2])
     p.field("grad").data()[:] = -1
@@ -171,3 +135,33 @@ def test_gradient_of_mapped_basis_needs_affine_cells(family):
     with pytest.raises(RuntimeError, match="affine"):
         pyleopart.evaluate_gradient_at_particles(
             p, dolfinx.fem.Function(V)._cpp_object)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize(("cell_type", "element"), [
+    (CellType.triangle, ("Lagrange", 2)),
+    (CellType.hexahedron, ("Lagrange", 2, (3,))),
+    (CellType.quadrilateral, ("DG", 1, "symmetric")),
+    (CellType.triangle, ("RT", 2)),
+    (CellType.tetrahedron, ("N1curl", 1))])
+def test_value_and_gradient_in_one_pass(element, cell_type, dtype):
+    # The same as each on its own, to the bit
+    mesh = create_mesh(cell_type, dtype, 3, deform=True)
+    gdim = mesh.geometry.dim
+    family, degree, *shape = element
+    if shape == ["symmetric"]:
+        V = dolfinx.fem.functionspace(mesh, basix.ufl.element(
+            family, mesh.basix_cell(), degree, shape=(gdim, gdim),
+            symmetry=True, dtype=dtype))
+    else:
+        V = dolfinx.fem.functionspace(mesh, (family, degree, *shape))
+    p, _X = quadrature_particles(mesh, 3)
+    f = smooth_function(V, 0)
+    value, gradient = pyleopart.evaluate_value_and_gradient_at_particles(
+        p, f._cpp_object)
+    assert value.dtype == dtype
+    assert gradient.dtype == dtype
+    assert np.array_equal(
+        value, pyleopart.evaluate_at_particles(p, f._cpp_object))
+    assert np.array_equal(
+        gradient, pyleopart.evaluate_gradient_at_particles(p, f._cpp_object))

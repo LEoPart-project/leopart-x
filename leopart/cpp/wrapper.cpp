@@ -891,6 +891,34 @@ void declare_particles(nb::module_& m)
         "transfer_gradient_to_particles gives it, in a new array of "
         "shape (number of particles, value size * geometric dimension).");
 
+  m.def("evaluate_value_and_gradient_at_particles",
+        [](const Particles<T>& pax,
+           std::shared_ptr<const dolfinx::fem::Function<T>> f)
+        {
+          const std::size_t num_particles = pax.num_particles();
+          std::span<const std::size_t> value_shape
+            = f->function_space()->element()->value_shape();
+          std::vector<std::size_t> shape(value_shape.begin(),
+                                         value_shape.end());
+          Field<T> values("", shape, num_particles);
+          shape.push_back(f->function_space()->mesh()->geometry().dim());
+          Field<T> gradients("", shape, num_particles);
+          leopart::transfer::transfer_value_and_gradient_to_particles<T, T>(
+            pax, values, gradients, f);
+          std::span<const T> u = values.data();
+          std::span<const T> g = gradients.data();
+          return std::pair(
+            as_nbarray(std::vector<T>(u.begin(), u.end()),
+                       {num_particles, values.value_size()}),
+            as_nbarray(std::vector<T>(g.begin(), g.end()),
+                       {num_particles, gradients.value_size()}));
+        },
+        nb::arg("particles"), nb::arg("f"),
+        "The function and its gradient at the particles, as "
+        "evaluate_at_particles and evaluate_gradient_at_particles give "
+        "them, with the particles pulled back to their cells once for "
+        "both.");
+
   // Static condensation of the PDE-constrained projection
   using StaticCondensation = leopart::projection::StaticCondensation<T, T>;
   const std::string condensation_name = "StaticCondensation_" + type_name;
