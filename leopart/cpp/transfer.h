@@ -331,6 +331,21 @@ public:
     }
   }
 
+  /// As above, with the default tolerance and iterations of the
+  /// pull-back
+  TabulatedBatch(
+      const dolfinx::mesh::Mesh<U>& mesh,
+      const std::vector<
+          std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>&
+          elements,
+      std::span<const std::int32_t> offsets, const Field<U>& x,
+      const std::string& timer_name, std::vector<Derivatives> derivatives)
+      : TabulatedBatch(mesh, elements, offsets, x, timer_name,
+                       leopart::utils::newton_tol<U>(), 15,
+                       std::move(derivatives))
+  {
+  }
+
   /// Load the batch that starts at a cell: pull its particles back and
   /// tabulate the basis at them. The batch loaded before is lost.
   ///
@@ -838,51 +853,17 @@ void accumulate_to_particles(
     tol, maxit);
 }
 
-/// The gradient of a finite element function at the particles,
-///
-/// \f[
-///    g_p = \nabla u(x_p), \quad p = 1,\ldots,n_p,
-/// \f]
-///
-/// stored as the function's value has its components, each followed by
-/// its derivative in each direction of the mesh's geometry: for a
-/// value of shape s the datum has shape (s, gdim), row major.
-///
-/// The cells are visited as in transfer_to_particles(), with the first
-/// derivatives of the basis tabulated in the reference coordinates.
-/// The derivative in each reference direction is pushed forward as the
-/// basis is, and the directions are then mapped by the inverse
-/// Jacobian, which is the cell's on an affine cell and is computed at
-/// each particle otherwise.
-///
-/// The function's space is as for transfer_to_particles(), except that
-/// a basis that is not mapped from the reference cell by the identity,
-/// such as Raviart-Thomas or Nedelec, is supported on affine cells
-/// only: elsewhere its push-forward varies over the cell, and the
-/// derivative of that is not accounted for.
-///
-/// The values of ghost DoFs are read, so the function must have been
-/// scattered forward.
-///
-/// @tparam T The function scalar type, and the field's value type
-/// @tparam U The geometry type of the mesh and of the particles'
-/// positions
-/// @param particles Particles collection
-/// @param field Field data into which to store the gradient, of value
-/// size the function's times the geometric dimension
-/// @param f The finite element function
-/// @param tol Tolerance of the Newton solver used in non-affine
-/// pull-backs (see utils::newton_tol())
-/// @param maxit Maximum Newton iterations used in non-affine pull-backs
-/// @throws std::runtime_error if the space is mixed, the field's value
-/// size is not the gradient's, the basis is not mapped by the identity
-/// and the cells are not affine, or the pull-back of a particle does
-/// not converge
-template <std::floating_point T, std::floating_point U = T>
-void transfer_gradient_to_particles(
-  const Particles<U>& particles, Field<T>& field,
+namespace impl
+{
+/// The loop of transfer_gradient_to_particles() and
+/// transfer_value_and_gradient_to_particles(): the gradient of the
+/// function at the particles, and with \p value its value there too,
+/// from the one pull-back and tabulation.
+template <std::floating_point T, std::floating_point U>
+void gradient_at_particles(
+  const Particles<U>& particles, Field<T>* value, Field<T>& field,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
-  const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
+  const double tol, const int maxit)
 {
   const std::string timer_name
       = "leopart::transfer::transfer_gradient_to_particles";
@@ -914,6 +895,15 @@ void transfer_gradient_to_particles(
         + std::to_string(field_value_size)
         + ", and the function's gradient has "
         + std::to_string(value_size * gdim) + ".");
+  }
+  const std::size_t u_value_size = value ? value->value_size() : 0;
+  if (value and u_value_size < value_size)
+  {
+    throw std::runtime_error(
+        "Particle field \"" + value->name + "\" has value size "
+        + std::to_string(u_value_size)
+        + ", which is less than the function's value size "
+        + std::to_string(value_size) + ".");
   }
   const bool identity_map
       = element->map_type() == basix::maps::type::identity;
@@ -962,12 +952,16 @@ void transfer_gradient_to_particles(
   // and a particle's derivative in one reference direction on the
   // reference cell, shape (bs, reference_value_size), and in each
   // reference direction pushed forward to the cell, shape (tdim, bs,
-  // basis_value_size).
+  // basis_value_size). The value has the first two shapes too, on the
+  // reference cell and on the cell.
   std::vector<T> cell_coefficients(space_dimension * bs);
   std::vector<T> reference_value_b(bs * reference_value_size);
   std::vector<T> value_b(tdim * bs * basis_value_size);
+  std::vector<T> u_b(bs * basis_value_size);
+  mdspan_t<T, 2> u_value(u_b.data(), bs, basis_value_size);
   const mdspan_t<const T, 2> reference_value(reference_value_b.data(), bs,
                                              reference_value_size);
+  const std::span<T> u = value ? value->data() : std::span<T>();
   std::array<const U*, 3> dphi_c{};
 
   for (std::int32_t c0 = 0; c0 < ncells;)
@@ -997,12 +991,46 @@ void transfer_gradient_to_particles(
         pull.compute_jacobian_at(X_c.first(tdim));
       for (std::size_t k = 0; k < tdim; ++k)
         dphi_c[k] = batch.basis_derivative(c, k).data();
+      const U* phi_c = batch.basis(c).data();
 
       for (std::size_t p = 0; p < cell_np; ++p)
       {
         if (!pull.affine())
           pull.compute_jacobian_at(X_c.subspan(p * tdim, tdim));
         const mdspan_t<const U, 2> K = pull.jacobian_inverse();
+
+        // The value, as in impl::interpolate_at_particles
+        if (value)
+        {
+          const U* phi = phi_c + p * space_dimension * reference_value_size;
+          std::ranges::fill(reference_value_b, 0);
+          for (std::size_t i = 0; i < space_dimension; ++i)
+            for (std::size_t r = 0; r < reference_value_size; ++r)
+              for (std::size_t b = 0; b < bs; ++b)
+                reference_value_b[b * reference_value_size + r]
+                    += cell_coefficients[i * bs + b]
+                       * phi[i * reference_value_size + r];
+
+          const T* values = reference_value_b.data();
+          if (!identity_map)
+          {
+            push_forward(u_value, reference_value, pull.jacobian(),
+                         pull.jacobian_determinant(), K);
+            values = u_b.data();
+          }
+          T* u_p = u.data() + (q0 + p) * u_value_size;
+          for (std::size_t b = 0; b < bs; ++b)
+          {
+            for (std::size_t j = 0; j < basis_value_size; ++j)
+            {
+              u_p[j * bs + components[b][0]]
+                  = values[b * basis_value_size + j];
+              u_p[j * bs + components[b][1]]
+                  = values[b * basis_value_size + j];
+            }
+          }
+          std::fill(u_p + value_size, u_p + u_value_size, T(0));
+        }
 
         for (std::size_t k = 0; k < tdim; ++k)
         {
@@ -1048,6 +1076,85 @@ void transfer_gradient_to_particles(
 
     c0 = c1;
   }
+}
+} // namespace impl
+
+/// The gradient of a finite element function at the particles,
+///
+/// \f[
+///    g_p = \nabla u(x_p), \quad p = 1,\ldots,n_p,
+/// \f]
+///
+/// stored as the function's value has its components, each followed by
+/// its derivative in each direction of the mesh's geometry: for a
+/// value of shape s the datum has shape (s, gdim), row major.
+///
+/// The cells are visited as in transfer_to_particles(), with the first
+/// derivatives of the basis tabulated in the reference coordinates.
+/// The derivative in each reference direction is pushed forward as the
+/// basis is, and the directions are then mapped by the inverse
+/// Jacobian, which is the cell's on an affine cell and is computed at
+/// each particle otherwise.
+///
+/// The function's space is as for transfer_to_particles(), except that
+/// a basis that is not mapped from the reference cell by the identity,
+/// such as Raviart-Thomas or Nedelec, is supported on affine cells
+/// only: elsewhere its push-forward varies over the cell, and the
+/// derivative of that is not accounted for.
+///
+/// The values of ghost DoFs are read, so the function must have been
+/// scattered forward.
+///
+/// @tparam T The function scalar type, and the field's value type
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
+/// @param particles Particles collection
+/// @param field Field data into which to store the gradient, of value
+/// size the function's times the geometric dimension
+/// @param f The finite element function
+/// @param tol Tolerance of the Newton solver used in non-affine
+/// pull-backs (see utils::newton_tol())
+/// @param maxit Maximum Newton iterations used in non-affine pull-backs
+/// @throws std::runtime_error if the space is mixed, the field's value
+/// size is not the gradient's, the basis is not mapped by the identity
+/// and the cells are not affine, or the pull-back of a particle does
+/// not converge
+template <std::floating_point T, std::floating_point U = T>
+void transfer_gradient_to_particles(
+  const Particles<U>& particles, Field<T>& field,
+  std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+  const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
+{
+  impl::gradient_at_particles<T, U>(particles, nullptr, field, f, tol, maxit);
+}
+
+/// The value and the gradient of a finite element function at the
+/// particles, as transfer_to_particles() and
+/// transfer_gradient_to_particles() give them, with the particles
+/// pulled back and the basis tabulated once for both.
+///
+/// @tparam T The function scalar type, and the fields' value type
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
+/// @param particles Particles collection
+/// @param value Field data into which to store the value, as for
+/// transfer_to_particles()
+/// @param gradient Field data into which to store the gradient, as for
+/// transfer_gradient_to_particles()
+/// @param f The finite element function
+/// @param tol Tolerance of the Newton solver used in non-affine
+/// pull-backs (see utils::newton_tol())
+/// @param maxit Maximum Newton iterations used in non-affine pull-backs
+/// @throws std::runtime_error as transfer_gradient_to_particles(), or
+/// if the value field's value size is less than the function's
+template <std::floating_point T, std::floating_point U = T>
+void transfer_value_and_gradient_to_particles(
+  const Particles<U>& particles, Field<T>& value, Field<T>& gradient,
+  std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+  const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
+{
+  impl::gradient_at_particles<T, U>(particles, &value, gradient, f, tol,
+                                    maxit);
 }
 
 /// Transfer the provided particle field data to the finite element

@@ -185,11 +185,27 @@ class Form:
         DOLFINx form holds views of the arrays returned last."""
         gdim = self._mesh.geometry.dim
 
+        # A function whose value and gradient are both coefficients is
+        # evaluated once for the two
+        valued = {
+            id(f) for c in self._coefficients
+            for f in ((c,) if isinstance(c, dolfinx.fem.Function)
+                      else c if isinstance(c, tuple) else ())}
+        both = {
+            id(f): leopart.cpp.evaluate_value_and_gradient_at_particles(
+                self._particles, f._cpp_object)
+            for c in self._coefficients if isinstance(c, _Gradient)
+            for f in c.functions if id(f) in valued}
+
         def evaluate(f: dolfinx.fem.Function) -> npt.NDArray:
+            if id(f) in both:
+                return both[id(f)][0]
             return leopart.cpp.evaluate_at_particles(
                 self._particles, f._cpp_object)
 
         def gradient(f: dolfinx.fem.Function) -> npt.NDArray:
+            if id(f) in both:
+                return both[id(f)][1]
             return leopart.cpp.evaluate_gradient_at_particles(
                 self._particles, f._cpp_object)
 
@@ -453,10 +469,11 @@ def form(
         # A function of a mixed space is evaluated part by part, and
         # its values are those of its parts, one part after another
         element = coefficient.ufl_element()
+        parts = _parts(coefficient)
         if element.is_mixed:
             replacement[coefficient] = ufl.Coefficient(ufl.FunctionSpace(
                 affine, _constant_parts(affine, element, False)))
-            sources[replacement[coefficient]] = _parts(coefficient)
+            sources[replacement[coefficient]] = parts
         else:
             replacement[coefficient] = ufl.Coefficient(
                 _constant_on_cell(affine, coefficient.ufl_shape))
@@ -466,7 +483,8 @@ def form(
         if coefficient in differentiated:
             gradient[coefficient] = ufl.Coefficient(_constant_on_cell(
                 affine, (*coefficient.ufl_shape, gdim)))
-            sources[gradient[coefficient]] = _Gradient(_parts(coefficient))
+            # Of the same parts, which are then evaluated once for both
+            sources[gradient[coefficient]] = _Gradient(parts)
     for x in nodes:
         if isinstance(x, ufl.SpatialCoordinate):
             if ufl.domain.extract_unique_domain(x) != domain:

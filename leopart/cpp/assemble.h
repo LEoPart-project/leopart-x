@@ -140,7 +140,7 @@ struct KernelState
       std::size_t work_size,
       const std::vector<transfer::Derivatives>& derivatives = {})
       : batch(mesh, elements, pax.cell_offsets(), pax.x(), timer_name,
-              leopart::utils::newton_tol<U>(), 15, derivatives),
+              derivatives),
         cells_end(
             mesh.topology()->index_map(mesh.topology()->dim())->size_local()),
         work(work_size), phi(elements.size())
