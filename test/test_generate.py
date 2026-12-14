@@ -7,7 +7,7 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
-from containment import reference_coordinates, reference_distance
+from helpers.containment import reference_coordinates, reference_distance
 
 import dolfinx
 import leopart

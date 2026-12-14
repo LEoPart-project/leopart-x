@@ -25,7 +25,7 @@ def import_monolithic():
         pytest.skip("PETSc scalar type is not float64")
     if not PETSc.Sys.hasExternalPackage("mumps"):
         pytest.skip("PETSc has no MUMPS")
-    import monolithic
+    from helpers import monolithic
     return monolithic
 
 

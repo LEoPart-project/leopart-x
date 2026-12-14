@@ -7,8 +7,8 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
-from common import create_mesh, parts, smooth_function
-from quadrature import quadrature_particles
+from helpers.common import create_mesh, parts, smooth_function
+from helpers.quadrature import quadrature_particles
 
 import basix.ufl
 import dolfinx
