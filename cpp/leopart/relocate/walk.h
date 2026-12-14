@@ -16,7 +16,7 @@
 #include <span>
 #include <stdexcept>
 
-namespace leopart::walk
+namespace leopart::relocate
 {
 /// Largest number of cells a walk visits before giving up. A time step
 /// within the CFL limit moves a particle about a cell at most, which a
@@ -212,4 +212,4 @@ private:
   std::shared_ptr<const dolfinx::graph::AdjacencyList<std::int32_t>> _f_to_c;
 };
 
-} // namespace leopart::walk
+} // namespace leopart::relocate

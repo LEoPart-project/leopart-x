@@ -30,12 +30,12 @@ namespace mesh
 }
 } // namespace dolfinx
 
-namespace leopart::walk
+namespace leopart::relocate
 {
 /// Periodic boundaries for Particles::relocate: pairs exterior facets
 /// of a mesh with a translation. A particle whose walk leaves an owned
 /// cell through a paired facet is moved by the facet's translation, and
-/// walks on, within the same limit of walk::max_walk_steps, from the
+/// walks on, within the same limit of relocate::max_walk_steps, from the
 /// cell containing the translated facet: the cell beyond the facet's
 /// partner on the other side of the domain, on any process. A particle
 /// leaving through a corner crosses one facet after another.
@@ -172,4 +172,4 @@ private:
   std::optional<dolfinx::MPI::Comm> _comm;
 };
 
-} // namespace leopart::walk
+} // namespace leopart::relocate

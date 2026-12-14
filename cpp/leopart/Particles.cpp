@@ -17,10 +17,19 @@
 #include "generation.h"
 #include "Particles.h"
 #include <leopart/relocate/periodic.h>
+#include <leopart/relocate/records.h>
 #include <leopart/relocate/search.h>
+#include <leopart/relocate/stopper.h>
 #include <leopart/relocate/walk.h>
 
 using namespace leopart;
+using relocate::impl::exchange_records;
+using relocate::impl::Handover;
+using relocate::impl::RecordLayout;
+using relocate::impl::Stopper;
+using relocate::impl::translate;
+using relocate::impl::translate_packed;
+using relocate::impl::UnpackedRecords;
 
 namespace
 {
@@ -31,266 +40,6 @@ void check_num_particles(std::size_t n)
     throw std::overflow_error(
       "Number of particles on a process would exceed the largest "
       "std::int32_t");
-}
-
-/// The start of the record of a particle that Particles::relocate hands
-/// over to another process. The particle's position, global ID and
-/// fields follow in the same record.
-struct Handover
-{
-  /// Global index of the cell containing the particle, if found, or
-  /// else the cell to continue its walk from
-  std::int64_t cell;
-
-  /// Number of cells the particle's walk may still visit
-  std::int32_t steps;
-
-  /// Whether the particle is in cell (1) or not (0)
-  std::int32_t found;
-};
-
-/// Add \p dx to the leading values of a particle's entry of a field
-template <typename T>
-void translate(std::span<T> values, std::span<const T> dx)
-{
-  for (std::size_t j = 0; j < dx.size(); ++j)
-    values[j] += dx[j];
-}
-
-/// As translate, for a field's values packed in a record, unaligned, at
-/// \p values
-template <typename T>
-void translate_packed(std::byte* values, std::span<const T> dx)
-{
-  for (std::size_t j = 0; j < dx.size(); ++j)
-  {
-    T v;
-    std::memcpy(&v, values + j * sizeof(T), sizeof(T));
-    v += dx[j];
-    std::memcpy(values + j * sizeof(T), &v, sizeof(T));
-  }
-}
-
-/// Stops particles that no process found in the mesh in the cells their
-/// walks left it from (see Particles::relocate)
-template <std::floating_point T>
-class Stopper
-{
-public:
-  /// @param mesh A mesh walk::ReferenceContainment supports, unless
-  /// \p stop_cells is empty
-  /// @param x The particles' positions
-  /// @param stop_cells Empty, or for each particle being relocated the
-  /// cell to stop it in, or INVALID_CELL for none
-  Stopper(const dolfinx::mesh::Mesh<T>& mesh, Field<T>& x,
-          std::span<const std::int32_t> stop_cells)
-      : _x(x), _gdim(mesh.geometry().dim()), _stop_cells(stop_cells)
-  {
-    if (!stop_cells.empty())
-      _containment.emplace(mesh);
-  }
-
-  /// Move particle \p p, the i-th being relocated, into its stop cell
-  /// @return The cell, or INVALID_CELL if it has none, or cannot be
-  /// moved into it
-  std::int32_t stop(std::size_t i, std::int32_t p)
-  {
-    if (_stop_cells.empty() or _stop_cells[i] == INVALID_CELL)
-      return INVALID_CELL;
-    std::span<T> xp = _x.data(p);
-    const std::size_t ncopy = std::min(xp.size(), _gdim);
-    std::array<T, 3> x{};
-    std::copy_n(xp.begin(), ncopy, x.begin());
-    if (!_containment->move_into(std::span<T>(x.data(), _gdim),
-                                 _stop_cells[i]))
-      return INVALID_CELL;
-    std::copy_n(x.begin(), ncopy, xp.begin());
-    return _stop_cells[i];
-  }
-
-private:
-  Field<T>& _x;
-  std::size_t _gdim;
-  std::span<const std::int32_t> _stop_cells;
-  std::optional<walk::ReferenceContainment<T>> _containment;
-};
-
-/// Particles unpacked from records (see RecordLayout::unpack), as the
-/// arrays of Particles::NewRows
-template <std::floating_point T>
-struct UnpackedRecords
-{
-  /// Positions, all of their components
-  std::vector<T> x;
-
-  /// Global IDs
-  std::vector<std::int64_t> global_ids;
-
-  /// The fields' values, indexed by handle, and views of them
-  std::vector<AnyField> fields;
-  std::vector<AnyValues> values;
-};
-
-/// Layout of the record in which a particle is sent to another process:
-/// a header, then the particle's position (all of its components),
-/// global ID and the values of each field, in order of handle. Values
-/// are copied with std::memcpy, so need no alignment.
-template <std::floating_point T>
-class RecordLayout
-{
-public:
-  /// @param header_size Bytes before the position
-  /// @param xdim Number of components of a position
-  /// @param fields The particles' fields, indexed by handle
-  RecordLayout(std::size_t header_size, std::size_t xdim,
-               const std::deque<AnyField>& fields)
-      : _xdim(xdim), _x_offset(header_size),
-        _id_offset(header_size + xdim * sizeof(T)),
-        _size(_id_offset + sizeof(std::int64_t))
-  {
-    for (const AnyField& f : fields)
-    {
-      _field_offsets.push_back(_size);
-      _field_bytes.push_back(std::visit(
-        []<class U>(const Field<U>& g) { return g.value_size() * sizeof(U); },
-        f));
-      _size += _field_bytes.back();
-    }
-  }
-
-  /// Bytes in a record
-  std::size_t size() const { return _size; }
-
-  /// Offset of the position, the first value after the header
-  std::size_t x_offset() const { return _x_offset; }
-
-  /// Offset of the values of the field with handle \p h
-  std::size_t field_offset(std::int32_t h) const { return _field_offsets[h]; }
-
-  /// Write particle \p p's position, global ID and field values into
-  /// \p record, after its header
-  void write(std::byte* record, const Field<T>& x,
-             const Field<std::int64_t>& global_ids,
-             const std::deque<AnyField>& fields, std::int32_t p) const
-  {
-    std::memcpy(record + _x_offset, x.data(p).data(), _xdim * sizeof(T));
-    std::memcpy(record + _id_offset, global_ids.data(p).data(),
-                sizeof(std::int64_t));
-    for (std::size_t h = 0; h < fields.size(); ++h)
-    {
-      std::visit(
-        [&](const auto& f)
-        {
-          std::memcpy(record + _field_offsets[h], f.data(p).data(),
-                      _field_bytes[h]);
-        },
-        fields[h]);
-    }
-  }
-
-  /// Unpack the particles of contiguous records
-  /// @param fields The particles' fields, whose names, shapes and value
-  /// types the unpacked fields take
-  UnpackedRecords<T> unpack(std::span<const std::byte> records,
-                            const std::deque<AnyField>& fields) const
-  {
-    const std::size_t n = records.size() / _size;
-    UnpackedRecords<T> rows;
-    rows.x.resize(n * _xdim);
-    rows.global_ids.resize(n);
-    for (std::size_t i = 0; i < n; ++i)
-    {
-      const std::byte* record = records.data() + i * _size;
-      std::memcpy(rows.x.data() + i * _xdim, record + _x_offset,
-                  _xdim * sizeof(T));
-      std::memcpy(&rows.global_ids[i], record + _id_offset,
-                  sizeof(std::int64_t));
-    }
-    rows.fields.reserve(fields.size());
-    for (std::size_t h = 0; h < fields.size(); ++h)
-    {
-      std::visit(
-        [&]<class U>(const Field<U>& f)
-        {
-          Field<U> g(f.name, f.value_shape(), n);
-          for (std::size_t i = 0; i < n; ++i)
-          {
-            std::memcpy(g.data(i).data(),
-                        records.data() + i * _size + _field_offsets[h],
-                        _field_bytes[h]);
-          }
-          rows.fields.push_back(std::move(g));
-        },
-        fields[h]);
-    }
-    rows.values.reserve(rows.fields.size());
-    for (const AnyField& f : rows.fields)
-    {
-      rows.values.push_back(std::visit(
-        []<class U>(const Field<U>& g) -> AnyValues { return g.data(); }, f));
-    }
-    return rows;
-  }
-
-private:
-  std::size_t _xdim;
-  std::size_t _x_offset;
-  std::size_t _id_offset;
-  std::size_t _size;
-  std::vector<std::size_t> _field_offsets;
-  std::vector<std::size_t> _field_bytes;
-};
-
-/// Send records over a neighbourhood communicator, each to one
-/// destination, and receive those sent to this process: a count per
-/// destination, then the records, each one element of an MPI type.
-/// @param records Contiguous records of record_size bytes
-/// @param dest Index among the destinations of \p comm of each record's
-/// destination
-/// @return The records received, in order of source, and from each
-/// source in the order it sent them
-std::vector<std::byte> exchange_records(MPI_Comm comm,
-                                        std::span<const std::byte> records,
-                                        std::span<const int> dest,
-                                        std::size_t record_size)
-{
-  int num_src = 0, num_dest = 0, weighted = 0;
-  MPI_Dist_graph_neighbors_count(comm, &num_src, &num_dest, &weighted);
-
-  std::vector<int> send_counts(num_dest, 0);
-  for (const int d : dest)
-    ++send_counts[d];
-  std::vector<int> send_displs(num_dest + 1, 0);
-  std::partial_sum(send_counts.begin(), send_counts.end(),
-                   send_displs.begin() + 1);
-  std::vector<std::byte> send(records.size());
-  {
-    std::vector<int> next(send_displs.begin(), send_displs.end() - 1);
-    for (std::size_t i = 0; i < dest.size(); ++i)
-    {
-      std::memcpy(send.data() + next[dest[i]]++ * record_size,
-                  records.data() + i * record_size, record_size);
-    }
-  }
-
-  std::vector<int> recv_counts(num_src);
-  send_counts.reserve(1);
-  recv_counts.reserve(1);
-  MPI_Neighbor_alltoall(send_counts.data(), 1, MPI_INT, recv_counts.data(), 1,
-                        MPI_INT, comm);
-  std::vector<int> recv_displs(num_src + 1, 0);
-  std::partial_sum(recv_counts.begin(), recv_counts.end(),
-                   recv_displs.begin() + 1);
-  std::vector<std::byte> received(recv_displs.back() * record_size);
-
-  MPI_Datatype record_type;
-  MPI_Type_contiguous(static_cast<int>(record_size), MPI_BYTE, &record_type);
-  MPI_Type_commit(&record_type);
-  MPI_Neighbor_alltoallv(send.data(), send_counts.data(), send_displs.data(),
-                         record_type, received.data(), recv_counts.data(),
-                         recv_displs.data(), record_type, comm);
-  MPI_Type_free(&record_type);
-  return received;
 }
 } // namespace
 
@@ -553,12 +302,12 @@ void Particles<T>::relocate_bbox_on_proc_or_stop(
   // by the sort.
   dolfinx::common::Timer timer1("leopart::Particles::relocate_bbox_on_proc collisions");
   const std::vector<std::int32_t> found
-    = walk::locate_in_tree(mesh, tree, std::span<const T>(xp));
+    = relocate::locate_in_tree(mesh, tree, std::span<const T>(xp));
   Stopper<T> stopper(mesh, _x, stop_cells);
   for (std::size_t l = 0; l < pidxs.size(); ++l)
   {
     _particle_to_cell[pidxs[l]]
-      = walk::exists(found[l]) ? found[l] : stopper.stop(l, pidxs[l]);
+      = relocate::exists(found[l]) ? found[l] : stopper.stop(l, pidxs[l]);
   }
   timer1.stop();
   timer1.flush();
@@ -608,7 +357,7 @@ void Particles<T>::relocate_bbox_or_stop(
   const std::int32_t total_cells
     = mesh.topology()->index_map(mesh.topology()->dim())->size_local();
 
-  const walk::ProcessCells own = find_owners(mesh, tree, global_tree, pidxs);
+  const relocate::ProcessCells own = find_owners(mesh, tree, global_tree, pidxs);
 
   // Particles this process owns are assigned their cell. Those another
   // process owns are sent to it, as records whose header is the cell,
@@ -626,9 +375,9 @@ void Particles<T>::relocate_bbox_or_stop(
     const std::int32_t p = pidxs[i];
     const std::int32_t n = own.neighbour[i];
     const std::int32_t cell = static_cast<std::int32_t>(own.cell[i]);
-    if (walk::exists(n) and _search_neighbours[n] == rank)
+    if (relocate::exists(n) and _search_neighbours[n] == rank)
       _particle_to_cell[p] = cell;
-    else if (walk::exists(n))
+    else if (relocate::exists(n))
     {
       const std::size_t pos = outgoing.size();
       outgoing.resize(pos + layout.size());
@@ -692,7 +441,7 @@ std::int32_t Particles<T>::relocate(
   const dolfinx::mesh::Mesh<T>& mesh,
   const dolfinx::geometry::BoundingBoxTree<T>& tree,
   const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-  const walk::PeriodicFacetPairing<T>& periodic,
+  const relocate::PeriodicFacetPairing<T>& periodic,
   std::span<const std::int32_t> translated_fields)
 {
   std::vector<std::int32_t> pidxs(num_particles());
@@ -706,7 +455,7 @@ std::int32_t Particles<T>::relocate(
   const dolfinx::mesh::Mesh<T>& mesh,
   const dolfinx::geometry::BoundingBoxTree<T>& tree,
   const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-  const walk::PeriodicFacetPairing<T>& periodic,
+  const relocate::PeriodicFacetPairing<T>& periodic,
   std::span<const std::int32_t> translated_fields,
   std::span<const std::int32_t> pidxs,
   std::span<const std::int32_t> stop_facets)
@@ -740,7 +489,7 @@ std::int32_t Particles<T>::relocate_walk(
   const dolfinx::mesh::Mesh<T>& mesh,
   const dolfinx::geometry::BoundingBoxTree<T>& tree,
   const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-  const walk::PeriodicFacetPairing<T>* periodic,
+  const relocate::PeriodicFacetPairing<T>* periodic,
   std::span<const std::int32_t> translated_fields,
   std::span<const std::int32_t> pidxs,
   std::span<const std::int32_t> stop_facets)
@@ -750,15 +499,15 @@ std::int32_t Particles<T>::relocate_walk(
   check_comm(mesh.comm());
 
   // The same on every process, so all throw
-  if (!walk::CellWalker<T>::supported(mesh))
+  if (!relocate::CellWalker<T>::supported(mesh))
     throw std::invalid_argument(
       "Particles::relocate walks between cells, which needs a mesh of one "
-      "cell type with gdim equal to tdim (see walk::CellWalker::supported). "
+      "cell type with gdim equal to tdim (see relocate::CellWalker::supported). "
       "With gdim above tdim, use relocate_bbox.");
 
   // A process may have no stop facets, so processes agree whether any
   // has, for all to throw
-  if (!walk::ReferenceContainment<T>::can_move_into(
+  if (!relocate::ReferenceContainment<T>::can_move_into(
         mesh.topology()->cell_type()))
   {
     int stopping = !stop_facets.empty();
@@ -823,10 +572,10 @@ std::int32_t Particles<T>::relocate_walk(
   // with `steps` cells left to visit, with its Handover written, and
   // return it for the caller to write the rest: the owner of the ghost
   // cell it ended in, or of the cell beyond the periodic facet it crossed
-  auto queue = [&](const walk::Walk& w, std::int32_t steps)
+  auto queue = [&](const relocate::Walk& w, std::int32_t steps)
   {
-    Handover h{.cell = walk::NO_CELL, .steps = steps, .found = w.found};
-    if (walk::exists(w.pair))
+    Handover h{.cell = relocate::NO_CELL, .steps = steps, .found = w.found};
+    if (relocate::exists(w.pair))
     {
       h.cell = periodic->global_cell(w.pair);
       outgoing_dest.push_back(periodic->destination_index(w.pair));
@@ -848,9 +597,9 @@ std::int32_t Particles<T>::relocate_walk(
   // Whether a walk that ended as w, with `steps` cells left to visit,
   // ends in a ghost cell, or crossed a periodic facet to a cell of
   // another process, from which that cell's owner can go on
-  auto hand_over = [num_owned_cells](const walk::Walk& w, std::int32_t steps)
+  auto hand_over = [num_owned_cells](const relocate::Walk& w, std::int32_t steps)
   {
-    return walk::exists(w.pair)
+    return relocate::exists(w.pair)
              ? steps > 0
              : w.cell >= num_owned_cells and (w.found or steps > 0);
   };
@@ -861,9 +610,9 @@ std::int32_t Particles<T>::relocate_walk(
   const bool stopping = !stop_facets.empty();
   const std::shared_ptr<const dolfinx::graph::AdjacencyList<std::int32_t>>
     f_to_c = mesh.topology()->connectivity(tdim - 1, tdim);
-  auto stop_cell = [&](const walk::Walk& w) -> std::int32_t
+  auto stop_cell = [&](const relocate::Walk& w) -> std::int32_t
   {
-    return walk::exists(w.exit_facet)
+    return relocate::exists(w.exit_facet)
                and std::ranges::binary_search(stop_facets, w.exit_facet)
              ? f_to_c->links(w.exit_facet).front()
              : INVALID_CELL;
@@ -889,7 +638,7 @@ std::int32_t Particles<T>::relocate_walk(
   // components are zero.
   dolfinx::common::Timer timer_walk("leopart::Particles::relocate walk");
   std::span<T> x = _x.data();
-  walk::CellWalker<T> walker(mesh, periodic);
+  relocate::CellWalker<T> walker(mesh, periodic);
   std::vector<std::int32_t> lost;
   std::vector<std::int32_t> lost_stop_cells;
   std::int32_t num_sent = 0;
@@ -917,10 +666,10 @@ std::int32_t Particles<T>::relocate_walk(
   {
     std::span<T> xp_all = x.subspan(p * xdim, xdim);
     std::copy_n(xp_all.begin(), ncopy, xp.begin());
-    const walk::Walk w
-      = walk::in_gdim(std::span<const T>(xp_all), gdim)
-          ? locate(_particle_to_cell[p], walk::max_walk_steps)
-          : walk::Walk{};
+    const relocate::Walk w
+      = relocate::in_gdim(std::span<const T>(xp_all), gdim)
+          ? locate(_particle_to_cell[p], relocate::max_walk_steps)
+          : relocate::Walk{};
     if (w.translated)
     {
       for (std::span<T> f : moved)
@@ -929,7 +678,7 @@ std::int32_t Particles<T>::relocate_walk(
       std::fill(xp.begin() + ncopy, xp.end(), T(0));
       shift.fill(T(0));
     }
-    const std::int32_t steps = walk::max_walk_steps - w.steps;
+    const std::int32_t steps = relocate::max_walk_steps - w.steps;
     if (w.found and w.cell < num_owned_cells)
       _particle_to_cell[p] = w.cell;
     else if (hand_over(w, steps))
@@ -953,7 +702,7 @@ std::int32_t Particles<T>::relocate_walk(
   // with their cell: an owned cell, or if their walk failed the cell
   // they are parked in (see `park`).
   // Each round's walks visit at least one cell, out of each particle's
-  // budget, so there are at most walk::max_walk_steps rounds.
+  // budget, so there are at most relocate::max_walk_steps rounds.
   dolfinx::common::Timer timer_handover(
     "leopart::Particles::relocate hand-over");
   std::vector<std::byte> staged;
@@ -1007,8 +756,8 @@ std::int32_t Particles<T>::relocate_walk(
       Handover h;
       std::memcpy(&h, record, sizeof(Handover));
       const std::int64_t cell = h.cell - first_cell;
-      walk::Walk w;
-      if (!walk::exists(h.cell) or cell < 0 or cell >= num_owned_cells)
+      relocate::Walk w;
+      if (!relocate::exists(h.cell) or cell < 0 or cell >= num_owned_cells)
         w = {};
       else if (h.found)
         w = {.cell = static_cast<std::int32_t>(cell), .found = true};
@@ -1096,7 +845,7 @@ std::int32_t Particles<T>::relocate_walk(
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
-walk::ProcessCells Particles<T>::find_owners(
+relocate::ProcessCells Particles<T>::find_owners(
   const dolfinx::mesh::Mesh<T>& mesh,
   const dolfinx::geometry::BoundingBoxTree<T>& tree,
   const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
@@ -1167,7 +916,7 @@ walk::ProcessCells Particles<T>::find_owners(
 
   // Locate the points on their candidate processes, which reply with
   // local cells
-  return walk::locate_on_processes(
+  return relocate::locate_on_processes(
     mesh, tree, _search_comm->comm(), std::span<const int>(_search_neighbours),
     candidates, std::span<const T>(points), 0,
     "leopart::Particles::relocate_bbox");
@@ -1224,12 +973,12 @@ void Particles<T>::relocate_refined(const dolfinx::mesh::Mesh<T>& mesh,
   const std::size_t xdim = _x.value_size();
   const std::size_t ncopy = std::min<std::size_t>(xdim, 3);
   std::span<const T> x_all = _x.data();
-  const bool reference = walk::ReferenceContainment<T>::supported(mesh);
-  std::optional<walk::ReferenceContainment<T>> containment;
+  const bool reference = relocate::ReferenceContainment<T>::supported(mesh);
+  std::optional<relocate::ReferenceContainment<T>> containment;
   if (reference)
     containment.emplace(mesh);
   const double tol
-    = reference ? walk::reference_tol : walk::gjk_tol * walk::gjk_tol;
+    = reference ? relocate::reference_tol : relocate::gjk_tol * relocate::gjk_tol;
   auto distance = [&](std::int32_t p, std::int32_t cell) -> double
   {
     std::array<T, 3> x{};

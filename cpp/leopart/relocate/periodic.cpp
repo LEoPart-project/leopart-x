@@ -12,7 +12,7 @@
 #include "periodic.h"
 #include "search.h"
 
-using namespace leopart::walk;
+using namespace leopart::relocate;
 
 //------------------------------------------------------------------------
 template <std::floating_point T>
@@ -23,7 +23,7 @@ PeriodicFacetPairing<T>::PeriodicFacetPairing(
   std::span<const std::int32_t> facets, std::span<const T> translations)
     : _gdim(mesh.geometry().dim())
 {
-  dolfinx::common::Timer timer("leopart::walk::PeriodicFacetPairing");
+  dolfinx::common::Timer timer("leopart::relocate::PeriodicFacetPairing");
   if (translations.size() != facets.size() * _gdim)
     throw std::invalid_argument(
       "Number of periodic facets and translations differ");
@@ -131,7 +131,7 @@ std::vector<int> PeriodicFacetPairing<T>::locate_midpoints(
     const ProcessCells found = locate_on_processes(
       mesh, tree, search_comm.comm(), std::span<const int>(neighbours),
       candidates, std::span<const T>(points), first_cell,
-      "leopart::walk::PeriodicFacetPairing");
+      "leopart::relocate::PeriodicFacetPairing");
     for (std::size_t k = 0; k < _facets.size(); ++k)
     {
       if (exists(found.neighbour[k]))
@@ -209,6 +209,6 @@ void PeriodicFacetPairing<T>::create_handover(
   }
 }
 //------------------------------------------------------------------------
-template class leopart::walk::PeriodicFacetPairing<float>;
-template class leopart::walk::PeriodicFacetPairing<double>;
+template class leopart::relocate::PeriodicFacetPairing<float>;
+template class leopart::relocate::PeriodicFacetPairing<double>;
 //------------------------------------------------------------------------

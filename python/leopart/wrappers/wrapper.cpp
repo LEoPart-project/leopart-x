@@ -47,7 +47,7 @@ namespace nb = nanobind;
 
 using leopart::Field;
 using leopart::Particles;
-using leopart::walk::PeriodicFacetPairing;
+using leopart::relocate::PeriodicFacetPairing;
 
 namespace
 {
@@ -1096,7 +1096,7 @@ void declare_particles(nb::module_& m)
       "Read-only int32 view of the periodic facets of owned cells, "
       "sorted: those a walk can cross.");
 
-  m.def("containment_padding", &leopart::walk::containment_padding<T>,
+  m.def("containment_padding", &leopart::relocate::containment_padding<T>,
         nb::arg("mesh"),
         "The least padding of the boxes of a bounding-box tree of mesh's "
         "cells for relocate_bbox and relocate: the distance from a cell "
@@ -1105,7 +1105,7 @@ void declare_particles(nb::module_& m)
         "otherwise. Not collective.");
 
   m.def("create_relocation_trees",
-        &leopart::walk::create_relocation_trees<T>, nb::arg("mesh"),
+        &leopart::relocate::create_relocation_trees<T>, nb::arg("mesh"),
         "Create the bounding-box trees relocate_bbox, relocate and rk "
         "search, and return them as (tree, global_tree), DOLFINx C++ "
         "BoundingBoxTrees to pass to them as they are.\n\n"
