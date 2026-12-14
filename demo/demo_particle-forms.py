@@ -179,3 +179,34 @@ pprint("Centre of mass:                     "
 
 for obj in (ksp, b, A):
     obj.destroy()
+
+# Optionally, with PyVista and on one process, plot the particles and
+# the projection, coloured by the field, and the error of the
+# projection, which is greatest in the disc that has no particles
+if mesh.comm.size == 1:
+    try:
+        import pyvista
+    except ModuleNotFoundError:
+        pprint("PyVista is needed to plot the projection")
+    else:
+        points = pyvista.PolyData(np.array(ptcls.x().data()))
+        points["phi"] = np.array(ptcls.field("phi").data()[:, 0])
+        grid = pyvista.UnstructuredGrid(*dolfinx.plot.vtk_mesh(V))
+        grid.point_data["phi"] = phi.x.array
+        grid.point_data["error"] = np.abs(phi.x.array - phi_exact.x.array)
+
+        plotter = pyvista.Plotter(shape=(1, 3), window_size=(1800, 600))
+        for i, (title, data, scalars) in enumerate((
+                ("Particles", points, "phi"), ("Projection", grid, "phi"),
+                ("Error", grid, "error"))):
+            plotter.subplot(0, i)
+            plotter.add_text(title, font_size=12)
+            plotter.add_mesh(
+                data, scalars=scalars, point_size=2,
+                scalar_bar_args={"title": f"{title}: {scalars}",
+                                 "n_labels": 2, "fmt": "%.2g"})
+            plotter.view_xy()
+        if pyvista.OFF_SCREEN:
+            plotter.screenshot("particle-forms.png")
+        else:
+            plotter.show()
