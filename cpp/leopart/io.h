@@ -5,8 +5,8 @@
 
 #pragma once
 
-#include "Field.h"
-#include "Particles.h"
+#include <leopart/Field.h>
+#include <leopart/Particles.h>
 
 #include <array>
 #include <concepts>

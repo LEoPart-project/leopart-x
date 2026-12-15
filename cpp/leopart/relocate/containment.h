@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "sentinels.h"
+#include <leopart/relocate/sentinels.h>
 #include <leopart/common/utils.h>
 
 #include <algorithm>
