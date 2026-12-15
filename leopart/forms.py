@@ -1,0 +1,371 @@
+# Copyright (c) 2026 Nathan Sime
+# This file is part of LEoPart-X, a particle-in-cell package for DOLFIN-X
+# License: GNU Lesser GPL version 3 or any later version
+# SPDX-License-Identifier:    LGPL-3.0-or-later
+
+"""Sums over particles written in UFL.
+
+With `dp = particle_measure(mesh, particles)`, the integral of an
+expression against `dp` is the sum of the expression over the particles,
+
+    f * dp = sum_p f(x_p),
+
+for particles at x_p. Test and trial functions and functions of the mesh
+are evaluated at the particles, and a `ParticleCoefficient` is a field
+of the particles, which has a value at each particle and nowhere else.
+So the mass matrix of the particles on a space, weighted by a particle
+field, and the load vector of another field are
+
+    m_p = ParticleCoefficient(mesh, particles, "mass")
+    phi_p = ParticleCoefficient(mesh, particles, "phi")
+    a = form(m_p * u * v * dp)
+    L = form(m_p * phi_p * v * dp)
+
+`form` compiles such a form, and `assemble_matrix`, `assemble_vector`
+and `assemble_scalar` assemble it into the matrices and vectors that
+DOLFINx assembles into, where other forms can be assembled too.
+
+How a form is compiled: at a particle, the integrand is an expression
+in the values there of the test and trial functions and of the
+coefficients. FFCx generates that expression as a kernel, from the
+integrand with each of them replaced by a constant on the cell, and for
+each particle the kernel's small tensor, over the components of the
+test and trial functions, is multiplied by the basis functions at the
+particle. The basis functions are not differentiated, so a form has no
+derivatives of its arguments or coefficients.
+"""
+
+import numpy as np
+
+import basix.ufl
+import dolfinx
+import leopart.cpp
+import ufl
+import ufl.classes
+from ufl.corealg.traversal import unique_pre_traversal
+
+
+def particle_measure(mesh, particles):
+    """The measure of a sum over particles.
+
+    Args:
+        mesh: The mesh that the particles are in.
+        particles: The particles.
+
+    Returns:
+        A UFL measure of the `custom` integral type, with the particles
+        as its subdomain data.
+    """
+    return ufl.Measure("dc", domain=mesh, subdomain_data=particles)
+
+
+class ParticleCoefficient(ufl.Coefficient):
+    """A field of particles as a coefficient of a form.
+
+    It has a value at each particle only, so it belongs in integrals
+    against a `particle_measure` of the same particles, and it has no
+    derivatives.
+
+    The field is looked up by its name when a form is assembled, and
+    read as it is then.
+    """
+
+    def __init__(self, mesh, particles, name):
+        """
+        Args:
+            mesh: The mesh that the particles are in.
+            particles: The particles.
+            name: The name of the field. A field of one component is a
+                scalar, and any other has the field's value shape.
+        """
+        field = particles.field(name)
+        shape = tuple(field.value_shape)
+        element = basix.ufl.element(
+            "DG", mesh.basix_cell(), 0,
+            shape=None if field.value_size == 1 and len(shape) < 2 else shape,
+            dtype=mesh.geometry.x.dtype)
+        super().__init__(ufl.FunctionSpace(mesh.ufl_domain(), element))
+        self.particles = particles
+        self.name = name
+
+
+class Form:
+    """A compiled form of sums over particles, which `form` creates.
+
+    It is assembled by `assemble_matrix`, `assemble_vector` or
+    `assemble_scalar`, each of which reads the particles, their fields,
+    the functions and the constants of the form as they are then.
+    """
+
+    def __init__(self, function_spaces, mesh, particles, integrand, module,
+                 coefficients, constants):
+        self._function_spaces = function_spaces
+        self._mesh = mesh
+        self._particles = particles
+        self._integrand = integrand
+        self._module = module
+        self._coefficients = coefficients
+        self._constants = constants
+
+    @property
+    def rank(self):
+        """The number of arguments: 2 for a bilinear form, 1 for a
+        linear form and 0 for a functional"""
+        return len(self._function_spaces)
+
+    @property
+    def function_spaces(self):
+        """The function spaces of the test and trial functions, in that
+        order"""
+        return self._function_spaces
+
+    @property
+    def dtype(self):
+        """The scalar type, which is that of the mesh's geometry"""
+        return self._mesh.geometry.x.dtype
+
+    def _assembly(self):
+        """What DOLFINx assembles the form from, as the particles are
+        now: a DOLFINx form, its constants and its coefficients. The
+        DOLFINx form holds views of the arrays returned last."""
+        arrays = [
+            self._particles.field(c.name).data()
+            if isinstance(c, ParticleCoefficient)
+            else leopart.cpp.evaluate_at_particles(
+                self._particles, c._cpp_object)
+            for c in self._coefficients]
+        cpp_form = leopart.cpp.particle_form(
+            [V._cpp_object for V in self._function_spaces], self._mesh,
+            self._particles, self._integrand, arrays)
+        constants = np.concatenate(
+            [np.ravel(c.value) for c in self._constants]
+            + [np.zeros(0)]).astype(self.dtype)
+        coeffs = {(dolfinx.fem.IntegralType.cell, 0):
+                  leopart.cpp.cell_coefficients(self._mesh)}
+        return dolfinx.fem.Form(cpp_form), constants, coeffs, arrays
+
+
+def _constant_on_cell(domain, shape, symmetry=None):
+    """The space of functions of a value shape that are constant on a
+    cell, whose degrees of freedom are the value's components"""
+    return ufl.FunctionSpace(domain, basix.ufl.element(
+        "DG", domain.ufl_cell().cellname, 0, shape=shape or None,
+        symmetry=symmetry or None, dtype=domain.ufl_coordinate_element().dtype))
+
+
+def form(form, form_compiler_options=None, jit_options=None):
+    """Compile a form of sums over particles.
+
+    Every integral of the form is against the `particle_measure` of the
+    same particles. Its integrand is an expression in
+
+    - test and trial functions, of spaces whose basis is scalar-valued,
+      possibly blocked, and mapped from the reference cell by the
+      identity, as for Lagrange elements. The test and the trial space
+      have the same scalar basis: they may differ in their blocks;
+    - `ParticleCoefficient`s of the particles;
+    - `dolfinx.fem.Function`s on the mesh, of any space that
+      `leopart.cpp.transfer_to_particles` takes, which are evaluated at
+      the particles at each assembly;
+    - `dolfinx.fem.Constant`s,
+
+    without derivatives of any of them, and without geometric
+    quantities, such as the coordinate or the cell's volume. The form
+    may be a functional, linear or bilinear, and the derivative of a
+    form (`ufl.derivative`) with respect to a `dolfinx.fem.Function` is
+    a form too. A derivative with respect to a `ParticleCoefficient` is
+    not: its argument has a value for each particle, and not a function
+    space.
+
+    The scalar type is that of the mesh's geometry, which is the type
+    of the particles' positions, and of the fields, the functions and
+    the constants in the form.
+
+    Args:
+        form: The UFL form.
+        form_compiler_options: Options of FFCx, which generates the
+            integrand's kernel. See `dolfinx.jit.ffcx_jit`.
+        jit_options: Options of the just-in-time compilation. See
+            `dolfinx.jit.ffcx_jit`.
+
+    Returns:
+        The compiled form.
+
+    Raises:
+        ValueError: If the form has an integral that is not over
+            particles, integrals over different particles, a
+            derivative or a geometric quantity.
+        TypeError: If the form has a coefficient or a constant of
+            another kind.
+    """
+    form = ufl.algorithms.expand_derivatives(form)
+    integrals = form.integrals()
+    particles = integrals[0].subdomain_data() if integrals else None
+    if particles is None or any(
+            integral.integral_type() != "custom"
+            or integral.subdomain_id() != "everywhere"
+            or integral.subdomain_data() is not particles
+            for integral in integrals):
+        msg = ("Every integral of a particle form is against the "
+               "particle_measure of the same particles.")
+        raise ValueError(msg)
+    integrand = sum(integral.integrand() for integral in integrals)
+    unsupported = [
+        node for node in unique_pre_traversal(integrand)
+        if isinstance(node, (ufl.classes.Derivative,
+                             ufl.classes.GeometricQuantity))]
+    if unsupported:
+        msg = ("A particle form has no derivatives and no geometric "
+               f"quantities: {unsupported[0]}")
+        raise ValueError(msg)
+
+    # The integrand with every argument, coefficient and constant
+    # replaced by a constant on a cell with affine geometry
+    domain = form.ufl_domain()
+    mesh = domain.ufl_cargo()
+    dtype = mesh.geometry.x.dtype
+    cellname = domain.ufl_cell().cellname
+    affine = ufl.Mesh(basix.ufl.element(
+        "Lagrange", cellname, 1, shape=(mesh.geometry.dim,), dtype=dtype))
+    replacement = {}
+    arguments = form.arguments()
+    for argument in arguments:
+        element = argument.ufl_function_space().ufl_element()
+        replacement[argument] = ufl.Argument(
+            _constant_on_cell(affine, argument.ufl_shape,
+                              getattr(element, "_has_symmetry", None)),
+            argument.number(), argument.part())
+    sources = {}
+    for coefficient in form.coefficients():
+        if (not isinstance(coefficient, (ParticleCoefficient,
+                                         dolfinx.fem.Function))
+                or getattr(coefficient, "particles", particles)
+                is not particles):
+            msg = ("A coefficient of a particle form is a "
+                   "ParticleCoefficient of its particles or a "
+                   f"dolfinx.fem.Function, not {coefficient!r}.")
+            raise TypeError(msg)
+        replacement[coefficient] = ufl.Coefficient(
+            _constant_on_cell(affine, coefficient.ufl_shape))
+        sources[replacement[coefficient]] = coefficient
+    constants = form.constants()
+    for constant in constants:
+        if not isinstance(constant, dolfinx.fem.Constant):
+            msg = ("A constant of a particle form is a "
+                   f"dolfinx.fem.Constant, not {constant!r}.")
+            raise TypeError(msg)
+        replacement[constant] = ufl.Constant(affine, constant.ufl_shape)
+
+    # One point of weight one: on the reference cell, the integral is
+    # the integrand
+    tdim = mesh.topology.dim
+    dx = ufl.dx(domain=affine, metadata={
+        "quadrature_rule": "custom",
+        "quadrature_points": np.full((1, tdim), 0.25),
+        "quadrature_weights": np.ones(1)})
+    pointwise = ufl.replace(integrand, replacement) * dx
+    options = {**(form_compiler_options or {}), "scalar_type": dtype}
+    ufcx_form, module, _ = dolfinx.jit.ffcx_jit(
+        mesh.comm, pointwise, form_compiler_options=options,
+        jit_options=jit_options)
+    kernel = getattr(ufcx_form.form_integrals[0],
+                     f"tabulate_tensor_{np.dtype(dtype).name}")
+
+    # The kernel reads the coefficients that it uses, in this order
+    used = pointwise.coefficients()
+    coefficients = [
+        sources[used[ufcx_form.original_coefficient_positions[i]]]
+        for i in range(ufcx_form.num_coefficients)]
+    return Form(
+        [argument.ufl_function_space() for argument in arguments], mesh,
+        particles, int(module.ffi.cast("intptr_t", kernel)), module,
+        coefficients, constants)
+
+
+def assemble_matrix(A, a, bcs=None, diag=1.0):
+    """Add the matrix of a bilinear form of sums over particles to a
+    matrix.
+
+    As `dolfinx.fem.assemble_matrix` and
+    `dolfinx.fem.petsc.assemble_matrix` into a given matrix: the matrix
+    is neither zeroed nor finalised, so that other forms can be
+    assembled into it too. Rows and columns of DoFs with a boundary
+    condition are left out, and `diag` is added to their diagonal: pass
+    zero if another form's assembly sets it.
+
+    Args:
+        A: The matrix, a `dolfinx.la.MatrixCSR` or a
+            `petsc4py.PETSc.Mat`, with a sparsity pattern that couples
+            the DoFs of each cell, as the matrix of a mass form on the
+            form's spaces has.
+        a: The bilinear form, from `form`.
+        bcs: Boundary conditions.
+        diag: The value added to the diagonal of DoFs with a boundary
+            condition.
+
+    Returns:
+        `A`.
+
+    Raises:
+        RuntimeError: If a space's basis does not qualify, a field is
+            not of the form's scalar type, or the pull-back of a
+            particle to its cell does not converge.
+    """
+    cpp_form, constants, coeffs, _arrays = a._assembly()
+    if isinstance(A, dolfinx.la.MatrixCSR):
+        return dolfinx.fem.assemble_matrix(
+            A, cpp_form, bcs, diag, constants=constants, coeffs=coeffs)
+    from dolfinx.fem import petsc
+    return petsc.assemble_matrix(
+        A, cpp_form, bcs, diag, constants=constants, coeffs=coeffs)
+
+
+def assemble_vector(b, L):
+    """Add the vector of a linear form of sums over particles to a
+    vector.
+
+    As `dolfinx.fem.assemble_vector` and
+    `dolfinx.fem.petsc.assemble_vector` into a given vector: the vector
+    is not zeroed, and the values added to ghost DoFs are left for the
+    caller to send to their owners.
+
+    Args:
+        b: The vector: a NumPy array of the owned and ghost DoFs, such
+            as the `array` of a `dolfinx.la.Vector`, or a
+            `petsc4py.PETSc.Vec`.
+        L: The linear form, from `form`.
+
+    Returns:
+        `b`.
+
+    Raises:
+        RuntimeError: As `assemble_matrix`.
+    """
+    cpp_form, constants, coeffs, _arrays = L._assembly()
+    if isinstance(b, np.ndarray):
+        dolfinx.fem.assemble_vector(
+            b, cpp_form, constants=constants, coeffs=coeffs)
+        return b
+    from dolfinx.fem import petsc
+    return petsc.assemble_vector(
+        b, cpp_form, constants=constants, coeffs=coeffs)
+
+
+def assemble_scalar(M):
+    """The value of a functional of sums over particles.
+
+    As `dolfinx.fem.assemble_scalar`, the sum is over the particles of
+    this process, and is not summed over the processes.
+
+    Args:
+        M: The functional, from `form`.
+
+    Returns:
+        The sum over the particles of this process.
+
+    Raises:
+        RuntimeError: If a field is not of the form's scalar type.
+    """
+    cpp_form, constants, coeffs, _arrays = M._assembly()
+    return dolfinx.fem.assemble_scalar(
+        cpp_form, constants=constants, coeffs=coeffs)

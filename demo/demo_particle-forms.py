@@ -1,0 +1,113 @@
+# Copyright (c) 2026 Nathan Sime
+# This file is part of LEoPart-X, a particle-in-cell package for DOLFIN-X
+# License: GNU Lesser GPL version 3 or any later version
+# SPDX-License-Identifier:    LGPL-3.0-or-later
+
+# Sums over particles written in UFL (leopart.forms): a field carried by
+# particles is projected onto a continuous space, where the particles
+# leave part of the mesh empty.
+#
+# The cell by cell l_2 projection needs particles in every cell. Here
+# the projection minimises, over a continuous space,
+#
+#   sum_p m_p (u(x_p) - phi_p)^2 + alpha h^2 |grad u|^2 dx,
+#
+# whose second term, an ordinary integral, decides the function where
+# there are no particles. Its matrix is the sum of a matrix assembled
+# from the particles and one assembled by DOLFINx.
+
+from mpi4py import MPI
+from petsc4py import PETSc
+
+import numpy as np
+
+import dolfinx
+import dolfinx.fem.petsc
+import leopart.cpp as pyleopart
+import leopart.forms
+import ufl
+
+
+def pprint(*msg, rank=None):
+    if rank is not None and MPI.COMM_WORLD.rank != rank:
+        return
+    print(f"[{MPI.COMM_WORLD.rank}]: {' '.join(map(str, msg))}", flush=True)
+
+
+mesh = dolfinx.mesh.create_unit_square(
+    MPI.COMM_WORLD, 32, 32, cell_type=dolfinx.mesh.CellType.triangle)
+
+
+def phi_f(x):
+    return np.sin(np.pi * x[0]) * np.sin(np.pi * x[1])
+
+
+# Particles filling the mesh, but for a disc at its centre
+xp, p2cell = pyleopart.mesh_fill(mesh._cpp_object, 15, seed=1)
+outside = np.linalg.norm(xp - 0.5, axis=1) > 0.15
+xp = np.c_[xp[outside], np.zeros(np.count_nonzero(outside))]
+ptcls = pyleopart.Particles(mesh.comm, xp, p2cell[outside])
+num_particles = mesh.comm.allreduce(xp.shape[0], op=MPI.SUM)
+pprint(f"num particles: {xp.shape[0]}")
+
+# Each particle carries the field and a mass. With the masses summing
+# to the area that the particles cover, a sum over the particles
+# approximates the integral over it.
+ptcls.add_field("phi", [1])
+ptcls.add_field("mass", [1])
+ptcls.field("phi").data()[:, 0] = phi_f(ptcls.x().data().T)
+ptcls.field("mass").data()[:] = (1.0 - np.pi * 0.15**2) / num_particles
+
+# The measure of a sum over the particles, and the fields as
+# coefficients that have a value at each particle
+dp = leopart.forms.particle_measure(mesh, ptcls)
+phi_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "phi")
+m_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "mass")
+
+V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2))
+u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+alpha = dolfinx.fem.Constant(mesh, 1e-3)
+h = ufl.CellDiameter(mesh)
+
+# The particles' terms are compiled by LEoPart-x and the integral by
+# DOLFINx
+a_p = leopart.forms.form(m_p * u * v * dp)
+L_p = leopart.forms.form(m_p * phi_p * v * dp)
+a_dx = dolfinx.fem.form(
+    alpha * h**2 * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx)
+
+# Both matrices are assembled into one
+A = dolfinx.fem.petsc.create_matrix(a_dx)
+dolfinx.fem.petsc.assemble_matrix(A, a_dx)
+leopart.forms.assemble_matrix(A, a_p)
+A.assemble()
+b = dolfinx.fem.petsc.create_vector(V)
+with b.localForm() as b_local:
+    b_local.set(0)
+leopart.forms.assemble_vector(b, L_p)
+b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
+
+phi = dolfinx.fem.Function(V)
+ksp = PETSc.KSP().create(mesh.comm)
+ksp.setOperators(A)
+ksp.setType("preonly")
+ksp.getPC().setType("lu")
+ksp.getPC().setFactorSolverType("mumps")
+ksp.solve(b, phi.x.petsc_vec)
+phi.x.scatter_forward()
+
+# A functional of the particles: the misfit of the projection, which is
+# a function of the mesh evaluated at the particles
+misfit = mesh.comm.allreduce(leopart.forms.assemble_scalar(
+    leopart.forms.form(m_p * (phi - phi_p)**2 * dp)), op=MPI.SUM) ** 0.5
+
+phi_exact = dolfinx.fem.Function(V)
+phi_exact.interpolate(phi_f)
+l2_error = mesh.comm.allreduce(dolfinx.fem.assemble_scalar(
+    dolfinx.fem.form((phi - phi_exact)**2 * ufl.dx)), op=MPI.SUM) ** 0.5
+
+pprint(f"Misfit at the particles: {misfit:.3e}", rank=0)
+pprint(f"L2 error over the mesh:  {l2_error:.3e}", rank=0)
+
+for obj in (ksp, b, A):
+    obj.destroy()

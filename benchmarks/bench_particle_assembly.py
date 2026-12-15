@@ -4,7 +4,7 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
 """Assemble sums over particles into a DOLFINx matrix or vector
-(leopart.assemble).
+(leopart.assemble and leopart.forms).
 
 Terms:
   matrix: assemble_matrix, the particles' mass matrix.
@@ -12,6 +12,12 @@ Terms:
   dx:     DOLFINx's assembly of the mass matrix of a dx form on the same
           space into the same matrix: what the insertion alone costs,
           with a kernel that does no work per particle.
+
+Forms:
+  written:  the kernels written by hand, of leopart.assemble.
+  compiled: the same matrix and vector from the UFL forms u * v * dp and
+            v_p * v * dp, compiled by leopart.forms.form, which calls a
+            generated kernel for each particle. Compiling is not timed.
 
 The space is scalar, discontinuous by default, with the particles and
 the field of bench_project.py, so that the records compare with the
@@ -26,9 +32,11 @@ import numpy as np
 
 import dolfinx
 import leopart.assemble
+import leopart.forms
 import ufl
 
 TERMS = ["matrix", "vector", "dx"]
+FORMS = ["written", "compiled"]
 SPACES = {"DG": "DG", "CG": "Lagrange"}
 
 
@@ -38,6 +46,7 @@ class ParticleAssembly(common.Benchmark):
     def add_arguments(self, parser):
         parser.add_argument("--term", choices=TERMS, default="matrix")
         parser.add_argument("--space", choices=SPACES, default="DG")
+        parser.add_argument("--form", choices=FORMS, default="written")
 
     def setup(self, mesh, args, state):
         dtype = mesh.geometry.x.dtype
@@ -57,6 +66,13 @@ class ParticleAssembly(common.Benchmark):
         x = ptcls.x().data()
         ptcls.field("v").data()[:, 0] = (
             np.sin(2.0 * np.pi * x[:, 0]) * np.cos(2.0 * np.pi * x[:, 1]))
+        if args.form == "compiled":
+            V = state["V"]
+            u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+            dp = leopart.forms.particle_measure(mesh, ptcls)
+            v_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "v")
+            state["a_p"] = leopart.forms.form(u * v * dp)
+            state["L_p"] = leopart.forms.form(v_p * v * dp)
         return ptcls
 
     def prepare(self, mesh, args, state):
@@ -66,7 +82,11 @@ class ParticleAssembly(common.Benchmark):
 
     def run(self, mesh, args, state):
         V, ptcls = state["V"], state["ptcls"]
-        if args.term == "matrix":
+        if args.term == "matrix" and args.form == "compiled":
+            leopart.forms.assemble_matrix(state["A"], state["a_p"])
+        elif args.term == "vector" and args.form == "compiled":
+            leopart.forms.assemble_vector(state["b"].array, state["L_p"])
+        elif args.term == "matrix":
             leopart.assemble.assemble_matrix(state["A"], V, ptcls)
         elif args.term == "vector":
             leopart.assemble.assemble_vector(
@@ -76,7 +96,7 @@ class ParticleAssembly(common.Benchmark):
 
     def config(self, args, state):
         return {"ppc": state["ppc"], "space": args.space,
-                "term": args.term}
+                "term": args.term, "form": args.form}
 
 
 if __name__ == "__main__":

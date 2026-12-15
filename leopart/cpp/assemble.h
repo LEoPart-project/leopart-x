@@ -11,6 +11,8 @@
 #include "utils.h"
 
 #include <algorithm>
+#include <array>
+#include <basix/cell.h>
 #include <concepts>
 #include <cstdint>
 #include <dolfinx.h>
@@ -47,6 +49,9 @@
 /// continuous space too, and can be added to the matrices and vectors
 /// of other forms.
 ///
+/// particle_form() is the form of a sum over particles of any integrand
+/// that is given at a point, which these two are cases of.
+///
 /// Each is a dolfinx::fem::Form of one cell integral over the owned
 /// cells, whose kernel holds the particles. DOLFINx's assembler passes
 /// a kernel nothing that tells it which cell it is called for, so the
@@ -58,6 +63,21 @@ namespace leopart::assemble
 {
 using leopart::utils::mdspan_t;
 
+/// The integrand of a particle form at one point, as a kernel with the
+/// signature of UFCx's tabulate_tensor. With the arguments and the
+/// coefficients of the form constant on a cell, each with its value's
+/// components as its degrees of freedom, and the cell being the
+/// reference cell, it adds the integrand to a tensor with an index over
+/// the components of each argument. It is passed the coefficients'
+/// values at the point, the constants of the form and the vertices of
+/// the reference cell, and nothing else.
+///
+/// FFCx generates such a kernel from a form on a space of piecewise
+/// constants with a rule of one point of weight one.
+template <std::floating_point T, std::floating_point U>
+using integrand_fn = void (*)(T*, const T*, const T*, const U*, const int*,
+                              const std::uint8_t*, void*);
+
 namespace impl
 {
 /// What the kernel of a particle form holds: the basis at the particles
@@ -67,7 +87,10 @@ namespace impl
 /// The kernel is called for one cell at a time, and seek() loads the
 /// batch that starts at the cell when the cell is outside the batch
 /// that is loaded. The assembler visits the cells in increasing order,
-/// possibly skipping some, so each batch is loaded once.
+/// possibly skipping some, so each batch is loaded once in an assembly.
+/// A cell that is not after the last is the start of another assembly,
+/// which loads its batches again, the positions being read as they are
+/// then.
 template <std::floating_point U>
 struct KernelState
 {
@@ -88,14 +111,12 @@ struct KernelState
   }
 
   /// Load the batch that starts at a cell, unless the loaded batch
-  /// holds the cell
+  /// holds the cell and was loaded in this assembly
   void seek(std::int32_t c)
   {
-    if (c < c0 or c >= c1)
-    {
+    if (c <= last or c >= c1)
       c1 = batch.load(c, cells_end);
-      c0 = c;
-    }
+    last = c;
   }
 
   /// The basis at the particles of the loaded batch
@@ -104,21 +125,24 @@ struct KernelState
   /// The end of the owned cells, which no batch passes
   std::int32_t cells_end;
 
-  /// The cells [c0, c1) of the loaded batch
-  std::int32_t c0 = 0, c1 = 0;
+  /// The end of the cells of the loaded batch
+  std::int32_t c1 = 0;
+
+  /// The cell that seek() was last called for
+  std::int32_t last = -1;
 
   /// One cell's tensor, accumulated in double precision
   std::vector<double> work;
 };
 
-/// A form of one integral over the owned cells of the mesh of \p V
+/// A form of one integral over the owned cells of a mesh
 template <std::floating_point T, std::floating_point U, typename Kernel>
 dolfinx::fem::Form<T, U> cell_form(
+    std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh,
     const std::vector<std::shared_ptr<const dolfinx::fem::FunctionSpace<U>>>&
         spaces,
     Kernel&& kernel)
 {
-  std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh = spaces.front()->mesh();
   const int tdim = mesh->topology()->dim();
   std::vector<std::int32_t> cells(
       mesh->topology()->index_map(tdim)->size_local());
@@ -134,6 +158,90 @@ dolfinx::fem::Form<T, U> cell_form(
   return dolfinx::fem::Form<T, U>(spaces, std::move(integrals), mesh, {}, {},
                                   false, {});
 }
+
+/// The integrand of a particle form at one particle: integrand_fn with
+/// the particle's data of the coefficients, on the reference cell.
+template <std::floating_point T, std::floating_point U>
+struct Integrand
+{
+  /// @param mesh The mesh of the form
+  /// @param pax The particles
+  /// @param fn The integrand at a point
+  /// @param coefficients The particles' data of each coefficient that
+  /// \p fn reads, in its order, with its value size
+  /// @param size The size of the tensor that \p fn computes
+  /// @throws std::runtime_error if a coefficient does not have a datum
+  /// for each particle
+  Integrand(
+      const dolfinx::mesh::Mesh<U>& mesh, const Particles<U>& pax,
+      integrand_fn<T, U> fn,
+      const std::vector<std::pair<std::span<const T>, std::size_t>>&
+          coefficients,
+      std::size_t size)
+      : coefficients(coefficients), offsets(pax.cell_offsets()),
+        num_indexed_cells(pax.num_cells()), G(size), _fn(fn)
+  {
+    const std::size_t num_particles = pax.num_particles();
+    std::size_t w_size = 0;
+    for (auto [data, value_size] : coefficients)
+    {
+      if (data.size() != num_particles * value_size)
+      {
+        throw std::runtime_error(
+            "A coefficient of a particle form has "
+            + std::to_string(data.size()) + " values, and not "
+            + std::to_string(value_size) + " for each of "
+            + std::to_string(num_particles) + " particles.");
+      }
+      w_size += value_size;
+    }
+    _w.resize(w_size);
+
+    // The reference cell's vertices, which are the nodes of the affine
+    // cell that the integrand is compiled for
+    const auto [x, shape] = basix::cell::geometry<U>(
+        dolfinx::mesh::cell_type_to_basix_type(mesh.topology()->cell_type()));
+    _x.assign(shape[0] * 3, 0);
+    for (std::size_t i = 0; i < shape[0]; ++i)
+      std::copy_n(x.data() + i * shape[1], shape[1], _x.data() + i * 3);
+  }
+
+  /// The first particle of a cell. The cell's particles are [begin(c),
+  /// begin(c + 1)).
+  std::int32_t begin(std::int32_t c) const
+  {
+    return offsets[std::min(c, num_indexed_cells)];
+  }
+
+  /// Set G to the integrand at a particle
+  /// @param p The particle
+  /// @param c The constants of the form
+  void evaluate(std::size_t p, const T* c)
+  {
+    T* w = _w.data();
+    for (auto [data, value_size] : coefficients)
+      w = std::copy_n(data.data() + p * value_size, value_size, w);
+    std::ranges::fill(G, 0);
+    _fn(G.data(), _w.data(), c, _x.data(), nullptr, nullptr, nullptr);
+  }
+
+  /// The particles' data of the coefficients, with their value sizes
+  std::vector<std::pair<std::span<const T>, std::size_t>> coefficients;
+
+  /// The particles of cell c are [offsets[c], offsets[c + 1])
+  std::span<const std::int32_t> offsets;
+
+  /// The number of cells that the offsets cover
+  std::int32_t num_indexed_cells;
+
+  /// The integrand at the particle last evaluated
+  std::vector<T> G;
+
+private:
+  integrand_fn<T, U> _fn;
+  std::vector<T> _w;
+  std::vector<U> _x;
+};
 } // namespace impl
 
 /// The coefficients that a particle form is assembled with: each owned
@@ -230,7 +338,7 @@ mass_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
         for (std::size_t k = 0; k < bs; ++k)
           Ae[(i * bs + k) * ndim + j * bs + k] = static_cast<T>(A(i, j));
   };
-  return impl::cell_form<T, U>({V, V}, std::move(kernel));
+  return impl::cell_form<T, U>(V->mesh(), {V, V}, std::move(kernel));
 }
 
 /// The linear form of the load vector of a particle field on a function
@@ -300,7 +408,187 @@ load_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
     for (std::size_t i = 0; i < n * bs; ++i)
       be[i] = static_cast<T>(state->work[i]);
   };
-  return impl::cell_form<T, U>({V}, std::move(kernel));
+  return impl::cell_form<T, U>(V->mesh(), {V}, std::move(kernel));
+}
+
+/// The form of a sum over particles of an integrand that is given at a
+/// point (see integrand_fn): with \f(G\f) the integrand's tensor at a
+/// particle, test functions \f(\phi_i e_a\f) and trial functions
+/// \f(\psi_j e_b\f), where \f(e_a\f) is the \f(a\f)th unit vector of
+/// the components of a blocked space, the form's tensor is
+///
+/// \f[
+///    A_{(i, a), (j, b)} = \sum_p \phi_i(x_p) G_{ab}(p) \psi_j(x_p),
+/// \f]
+///
+/// for a bilinear form, without the trial function for a linear form,
+/// and \f(\sum_p G(p)\f) for a functional. So mass_form() has
+/// \f(G_{ab} = \delta_{ab}\f), and load_form() has the field's
+/// \f(a\f)th component for \f(G_a\f).
+///
+/// The spaces are as for mass_form(), and the test and trial spaces
+/// have the same scalar basis: they may differ in their blocks.
+///
+/// The form is assembled with cell_coefficients() (see
+/// leopart::assemble) and with the constants that the integrand reads.
+/// It holds views of the particles' cells, of their positions unless it
+/// is a functional, and of the coefficients' data, as they are now:
+/// create it again once particles have been relocated, added or
+/// deleted.
+///
+/// @tparam T The scalar type of the form
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
+/// @param spaces The function spaces of the test and trial functions,
+/// in that order: two for a bilinear form, one for a linear form and
+/// none for a functional
+/// @param mesh The mesh of the form
+/// @param pax The particles, sorted by cell, which must outlive the
+/// form
+/// @param integrand The integrand at a point
+/// @param coefficients The particles' data of each coefficient that
+/// the integrand reads, in its order: the values, shape (number of
+/// particles, value size) row major, which must outlive the form, and
+/// the value size
+/// @param timer_name As for mass_form()
+/// @throws std::runtime_error if there are more than two spaces, a
+/// space's basis does not qualify, the test and trial spaces differ in
+/// their scalar basis, or a coefficient does not have a datum for each
+/// particle
+template <std::floating_point T, std::floating_point U = T>
+dolfinx::fem::Form<T, U> particle_form(
+    const std::vector<std::shared_ptr<const dolfinx::fem::FunctionSpace<U>>>&
+        spaces,
+    std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh,
+    const Particles<U>& pax, integrand_fn<T, U> integrand,
+    const std::vector<std::pair<std::span<const T>, std::size_t>>&
+        coefficients,
+    const std::string& timer_name = "leopart::assemble::particle_form")
+{
+  if (spaces.size() > 2)
+  {
+    throw std::runtime_error(
+        "A particle form has at most a test and a trial function.");
+  }
+
+  // The number of blocks of each space
+  std::array<std::size_t, 2> bs = {1, 1};
+  for (std::size_t i = 0; i < spaces.size(); ++i)
+  {
+    transfer::check_scalar_basis(*spaces[i]->element(),
+                                 "Assembly of a particle form");
+    bs[i] = spaces[i]->element()->block_size();
+  }
+  if (spaces.size() == 2
+      and (spaces[0]->mesh() != spaces[1]->mesh()
+           or spaces[0]->element()->basix_element()
+                  != spaces[1]->element()->basix_element()))
+  {
+    throw std::runtime_error(
+        "The test and trial spaces of a particle form must have the same "
+        "scalar basis on the same mesh.");
+  }
+
+  auto point = std::make_shared<impl::Integrand<T, U>>(
+      *mesh, pax, integrand, coefficients, bs[0] * bs[1]);
+
+  if (spaces.empty())
+  {
+    auto kernel = [point](T* M, const T* w, const T* c, const U*, const int*,
+                          const std::uint8_t*, void*)
+    {
+      const std::int32_t cell = static_cast<std::int32_t>(w[0]);
+      double sum = 0;
+      for (std::int32_t p = point->begin(cell); p < point->begin(cell + 1);
+           ++p)
+      {
+        point->evaluate(p, c);
+        sum += point->G[0];
+      }
+      M[0] += static_cast<T>(sum);
+    };
+    return impl::cell_form<T, U>(mesh, spaces, std::move(kernel));
+  }
+
+  const std::size_t n = spaces[0]->element()->space_dimension() / bs[0];
+  const std::size_t bs0 = bs[0], bs1 = bs[1];
+  if (spaces.size() == 1)
+  {
+    auto state = std::make_shared<impl::KernelState<U>>(*spaces[0], pax,
+                                                        timer_name, n * bs0);
+    auto kernel = [state, point, n, bs0](T* be, const T* w, const T* c,
+                                         const U*, const int*,
+                                         const std::uint8_t*, void*)
+    {
+      const std::int32_t cell = static_cast<std::int32_t>(w[0]);
+      state->seek(cell);
+      const transfer::TabulatedBatch<U>& batch = state->batch;
+      const std::int32_t q0 = batch.begin(cell);
+      const std::size_t cell_np = batch.begin(cell + 1) - q0;
+      if (cell_np == 0)
+        return;
+
+      const mdspan_t<const U, 2> phi(batch.basis(cell).data(), cell_np, n);
+      const mdspan_t<double, 2> b(state->work.data(), n, bs0);
+      std::ranges::fill(state->work, 0.0);
+      for (std::size_t p = 0; p < cell_np; ++p)
+      {
+        point->evaluate(q0 + p, c);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+          const double phi_i = phi(p, i);
+          for (std::size_t k = 0; k < bs0; ++k)
+            b(i, k) += phi_i * point->G[k];
+        }
+      }
+      for (std::size_t i = 0; i < n * bs0; ++i)
+        be[i] = static_cast<T>(state->work[i]);
+    };
+    return impl::cell_form<T, U>(mesh, spaces, std::move(kernel));
+  }
+
+  // A cell's DoFs are ordered (basis function, block)
+  const std::size_t ndim0 = n * bs0, ndim1 = n * bs1;
+  auto state = std::make_shared<impl::KernelState<U>>(*spaces[0], pax,
+                                                      timer_name, ndim0 * ndim1);
+  auto kernel = [state, point, n, bs0, bs1, ndim0,
+                 ndim1](T* Ae, const T* w, const T* c, const U*, const int*,
+                        const std::uint8_t*, void*)
+  {
+    const std::int32_t cell = static_cast<std::int32_t>(w[0]);
+    state->seek(cell);
+    const transfer::TabulatedBatch<U>& batch = state->batch;
+    const std::int32_t q0 = batch.begin(cell);
+    const std::size_t cell_np = batch.begin(cell + 1) - q0;
+    if (cell_np == 0)
+      return;
+
+    const mdspan_t<const U, 2> phi(batch.basis(cell).data(), cell_np, n);
+    const mdspan_t<double, 2> A(state->work.data(), ndim0, ndim1);
+    std::ranges::fill(state->work, 0.0);
+    for (std::size_t p = 0; p < cell_np; ++p)
+    {
+      point->evaluate(q0 + p, c);
+      for (std::size_t a = 0; a < bs0; ++a)
+      {
+        for (std::size_t b = 0; b < bs1; ++b)
+        {
+          const double G_ab = point->G[a * bs1 + b];
+          if (G_ab == 0)
+            continue;
+          for (std::size_t i = 0; i < n; ++i)
+          {
+            const double G_phi_i = G_ab * phi(p, i);
+            for (std::size_t j = 0; j < n; ++j)
+              A(i * bs0 + a, j * bs1 + b) += G_phi_i * phi(p, j);
+          }
+        }
+      }
+    }
+    for (std::size_t i = 0; i < ndim0 * ndim1; ++i)
+      Ae[i] = static_cast<T>(state->work[i]);
+  };
+  return impl::cell_form<T, U>(mesh, spaces, std::move(kernel));
 }
 
 /// Add the particles' mass matrix on a function space (see mass_form())

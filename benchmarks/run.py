@@ -31,8 +31,10 @@ VARIANTS = {
                  for method in (["--method", "walk"], ["--method", "bbox"])],
     "rk": [[], ["--low-storage"]],
     "balance": [["--fraction", "0.1"], ["--fraction", "0"]],
-    "particle_assembly": [["--term", term]
-                          for term in ("matrix", "vector", "dx")],
+    "particle_assembly": [
+        ["--term", "matrix"], ["--term", "vector"], ["--term", "dx"],
+        ["--term", "matrix", "--form", "compiled"],
+        ["--term", "vector", "--form", "compiled"]],
 }
 
 
