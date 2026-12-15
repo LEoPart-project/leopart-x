@@ -5,6 +5,7 @@
 
 #include "common.h"
 
+#include <leopart/forms/expression.h>
 #include <leopart/forms/forms.h>
 #include <leopart/transfer/interpolate.h>
 
@@ -13,6 +14,54 @@ using namespace leopart_wrappers;
 
 namespace
 {
+/// The coefficients of a particle form from a list, each an array of
+/// the values at the particles or a function of the mesh with whether
+/// the coefficient is its gradient
+template <std::floating_point T>
+std::vector<leopart::forms::Coefficient<T, T>>
+as_coefficients(nb::list coefficients)
+{
+  // Views of the arrays, which a conversion would not give.
+  // The rows of an array may be the leading columns of a wider
+  // one's.
+  std::vector<leopart::forms::Coefficient<T, T>> data;
+  for (nb::handle array : coefficients)
+  {
+    // A function and whether it is its gradient
+    if (nb::isinstance<nb::tuple>(array))
+    {
+      const auto [f, gradient] = nb::cast<std::pair<
+          std::shared_ptr<const dolfinx::fem::Function<T>>, bool>>(
+        array, false);
+      data.push_back(
+        leopart::forms::FunctionValues<T, T>{f, gradient});
+      continue;
+    }
+    const auto values
+      = nb::cast<nb::ndarray<const T, nb::ndim<2>>>(array, false);
+    const std::size_t rows = values.shape(0);
+    const std::size_t value_size = values.shape(1);
+    // NumPy's strides mean nothing along an axis of one entry
+    // or in an array of none
+    const std::int64_t stride
+      = rows > 1 ? values.stride(0)
+                 : static_cast<std::int64_t>(value_size);
+    if ((rows > 0 and value_size > 1 and values.stride(1) != 1)
+        or stride < static_cast<std::int64_t>(value_size))
+    {
+      throw nb::type_error(
+        "A coefficient's values at the particles are an array "
+        "with contiguous rows, in the order of the particles.");
+    }
+    data.push_back(leopart::forms::ParticleValues<T>{
+      std::span<const T>(
+        values.data(),
+        rows > 0 ? (rows - 1) * stride + value_size : 0),
+      value_size, static_cast<std::size_t>(stride)});
+  }
+  return data;
+}
+
 /// Bind the forms of sums over particles in a mesh of geometry type T
 template <std::floating_point T>
 void declare_forms(nb::module_& m)
@@ -57,44 +106,8 @@ void declare_forms(nb::module_& m)
            const Particles<T>& pax, std::uintptr_t integrand,
            nb::list coefficients, std::array<bool, 2> gradients)
         {
-          // Views of the arrays, which a conversion would not give.
-          // The rows of an array may be the leading columns of a wider
-          // one's.
-          std::vector<leopart::forms::Coefficient<T, T>> data;
-          for (nb::handle array : coefficients)
-          {
-            // A function and whether it is its gradient
-            if (nb::isinstance<nb::tuple>(array))
-            {
-              const auto [f, gradient] = nb::cast<std::pair<
-                  std::shared_ptr<const dolfinx::fem::Function<T>>, bool>>(
-                array, false);
-              data.push_back(
-                leopart::forms::FunctionValues<T, T>{f, gradient});
-              continue;
-            }
-            const auto values
-              = nb::cast<nb::ndarray<const T, nb::ndim<2>>>(array, false);
-            const std::size_t rows = values.shape(0);
-            const std::size_t value_size = values.shape(1);
-            // NumPy's strides mean nothing along an axis of one entry
-            // or in an array of none
-            const std::int64_t stride
-              = rows > 1 ? values.stride(0)
-                         : static_cast<std::int64_t>(value_size);
-            if ((rows > 0 and value_size > 1 and values.stride(1) != 1)
-                or stride < static_cast<std::int64_t>(value_size))
-            {
-              throw nb::type_error(
-                "A coefficient's values at the particles are an array "
-                "with contiguous rows, in the order of the particles.");
-            }
-            data.push_back(leopart::forms::ParticleValues<T>{
-              std::span<const T>(
-                values.data(),
-                rows > 0 ? (rows - 1) * stride + value_size : 0),
-              value_size, static_cast<std::size_t>(stride)});
-          }
+          const std::vector<leopart::forms::Coefficient<T, T>> data
+            = as_coefficients<T>(coefficients);
           return leopart::forms::particle_form<T, T>(
             spaces, mesh, pax,
             reinterpret_cast<leopart::forms::integrand_fn<T, T>>(
@@ -105,6 +118,23 @@ void declare_forms(nb::module_& m)
         nb::arg("integrand"), nb::arg("coefficients"),
         nb::arg("gradients") = std::array<bool, 2>{false, false},
         nb::keep_alive<0, 3>(), nb::keep_alive<0, 5>());
+  m.def("evaluate_expression",
+        [](const dolfinx::mesh::Mesh<T>& mesh, const Particles<T>& pax,
+           std::uintptr_t integrand, nb::list coefficients,
+           nb::ndarray<const T, nb::ndim<1>, nb::c_contig> constants,
+           std::size_t value_size, Field<T>& field)
+        {
+          leopart::forms::evaluate_expression<T, T>(
+            mesh, pax,
+            reinterpret_cast<leopart::forms::integrand_fn<T, T>>(
+              integrand),
+            as_coefficients<T>(coefficients),
+            std::span<const T>(constants.data(), constants.size()),
+            value_size, field);
+        },
+        nb::arg("mesh"), nb::arg("particles"), nb::arg("integrand"),
+        nb::arg("coefficients"), nb::arg("constants").noconvert(),
+        nb::arg("value_size"), nb::arg("field"));
   m.def("evaluate_at_particles",
         [](const Particles<T>& pax,
            std::shared_ptr<const dolfinx::fem::Function<T>> f)

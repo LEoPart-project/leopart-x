@@ -46,6 +46,11 @@ of them.
 The other way, `leopart.transfer.transfer_to_particles` evaluates a
 function of the mesh at the particles, and
 `leopart.transfer.transfer_gradient_to_particles` its gradient.
+`leopart.transfer.accumulate_to_particles` adds a multiple of a function
+to a field. For any other update of a field, `leopart.forms.expression`
+evaluates an expression written in UFL at each particle, in fields of
+the particles, functions of the mesh and their gradients, positions and
+constants, such as a constitutive law.
 
 ## Documentation
 
