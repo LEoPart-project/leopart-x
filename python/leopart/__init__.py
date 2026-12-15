@@ -6,3 +6,27 @@
 # DOLFINx must be imported before the LEoPart-x C++ module so that
 # DOLFINx's nanobind types (Mesh, Function, ...) are registered.
 import dolfinx  # ruff: ignore[unused-import]
+from leopart import (
+    advect,
+    balance,
+    forms,
+    generation,
+    io,
+    projection,
+    relocate,
+    transfer,
+)
+from leopart.particles import Field, Particles
+
+__all__ = [
+    "Field",
+    "Particles",
+    "advect",
+    "balance",
+    "forms",
+    "generation",
+    "io",
+    "projection",
+    "relocate",
+    "transfer",
+]

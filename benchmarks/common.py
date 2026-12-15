@@ -43,7 +43,7 @@ from mpi4py import MPI
 import numpy as np
 
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 
 CELL_TYPES = {
     "triangle": dolfinx.mesh.CellType.triangle,
@@ -182,8 +182,8 @@ def default_np_per_cell(args, default):
 
 def fill_mesh(mesh, np_per_cell):
     """Particles filling the mesh, with gdim position components."""
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
-    return pyleopart.Particles(mesh.comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
+    return leopart.Particles(mesh.comm, x, cells)
 
 
 def cellular_flow(x, gdim):

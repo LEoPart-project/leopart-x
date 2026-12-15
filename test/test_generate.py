@@ -10,7 +10,7 @@ import pytest
 from containment import reference_coordinates, reference_distance
 
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 
 cell_types = [dolfinx.mesh.CellType.triangle,
               dolfinx.mesh.CellType.tetrahedron,
@@ -51,8 +51,8 @@ def num_owned_cells(mesh):
 def test_simple_mesh_fill(dtype, cell_type):
     num_p = 10
     mesh = create_mesh(cell_type, dtype, n=2)
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p)
-    p = pyleopart.Particles(mesh.comm, x, c)
+    x, c = leopart.generation.mesh_fill(mesh, num_p)
+    p = leopart.Particles(mesh.comm, x, c)
     assert p.x().data().shape[1] == mesh.geometry.dim
     assert np.all(p.x().data() == x)
 
@@ -63,7 +63,7 @@ def test_mesh_fill_points_are_in_their_cells(dtype, cell_type):
     mesh = create_mesh(cell_type, dtype, n=3)
     deform(mesh)
     num_p = 20
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=3)
+    x, c = leopart.generation.mesh_fill(mesh, num_p, seed=3)
 
     assert x.dtype == dtype
     assert c.dtype == np.int32
@@ -78,7 +78,7 @@ def test_mesh_fill_points_are_in_their_cells(dtype, cell_type):
 def test_mesh_fill_gives_every_cell_its_own_points(cell_type):
     mesh = create_mesh(cell_type, np.float64, n=3)
     num_p = 4
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=1)
+    x, c = leopart.generation.mesh_fill(mesh, num_p, seed=1)
     X = reference_coordinates(mesh, c, x).reshape(-1, num_p * x.shape[1])
     # No two cells have the same layout in reference coordinates
     assert np.unique(np.round(X, 8), axis=0).shape[0] == X.shape[0]
@@ -89,14 +89,14 @@ def test_mesh_fill_gives_every_cell_its_own_points(cell_type):
 def test_mesh_fill_depends_on_the_seed_only(dtype, cell_type):
     mesh = create_mesh(cell_type, dtype, n=3)
     num_p = 5
-    x, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=7)
-    x_again, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=7)
+    x, _ = leopart.generation.mesh_fill(mesh, num_p, seed=7)
+    x_again, _ = leopart.generation.mesh_fill(mesh, num_p, seed=7)
     assert np.array_equal(x, x_again)
 
     if x.shape[0] > 0:
-        x_other, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=8)
+        x_other, _ = leopart.generation.mesh_fill(mesh, num_p, seed=8)
         assert not np.any(np.all(x == x_other, axis=1))
-        x_unseeded, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p)
+        x_unseeded, _ = leopart.generation.mesh_fill(mesh, num_p)
         assert not np.any(np.all(x == x_unseeded, axis=1))
 
 
@@ -110,13 +110,13 @@ def test_mesh_fill_of_chosen_cells(dtype, cell_type):
     deform(mesh)
     num_cells = num_owned_cells(mesh)
     max_p = 600
-    x_all, _ = pyleopart.mesh_fill(mesh._cpp_object, max_p, seed=5)
+    x_all, _ = leopart.generation.mesh_fill(mesh, max_p, seed=5)
     x_all = x_all.reshape(num_cells, max_p, -1)
 
     rng = np.random.default_rng(seed=2)
     cells = rng.permutation(num_cells).astype(np.int32)[:(num_cells + 1) // 2]
     num_p = rng.choice([0, 1, 3, 40, max_p], cells.shape[0]).astype(np.int32)
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, cells, seed=5)
+    x, c = leopart.generation.mesh_fill(mesh, num_p, cells, seed=5)
 
     assert np.array_equal(c, np.repeat(cells, num_p))
     assert x.shape == (np.sum(num_p), mesh.geometry.dim)
@@ -135,10 +135,10 @@ def test_mesh_fill_does_not_depend_on_the_partition(dtype, cell_type):
     same cells of the same mesh held whole by one process."""
     num_p = 6
     mesh = create_mesh(cell_type, dtype, n=4)
-    x, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=4)
+    x, _ = leopart.generation.mesh_fill(mesh, num_p, seed=4)
 
     mesh_self = create_mesh(cell_type, dtype, n=4, comm=MPI.COMM_SELF)
-    x_self, _ = pyleopart.mesh_fill(mesh_self._cpp_object, num_p, seed=4)
+    x_self, _ = leopart.generation.mesh_fill(mesh_self, num_p, seed=4)
 
     # Cells of the whole mesh by their index in the mesh as created
     original_self = mesh_self.topology.original_cell_index
@@ -155,8 +155,8 @@ def test_mesh_fill_does_not_depend_on_the_partition(dtype, cell_type):
 def test_mesh_fill_float32_points_are_float64_points_rounded():
     # Each process holds both meshes whole, so that their cells match
     cell_type = dolfinx.mesh.CellType.tetrahedron
-    x = [pyleopart.mesh_fill(
-        create_mesh(cell_type, dtype, n=2, comm=MPI.COMM_SELF)._cpp_object,
+    x = [leopart.generation.mesh_fill(
+        create_mesh(cell_type, dtype, n=2, comm=MPI.COMM_SELF),
         10, seed=1)[0]
         for dtype in (np.float32, np.float64)]
     np.testing.assert_allclose(x[0], x[1], rtol=0.0,
@@ -177,10 +177,10 @@ def test_mesh_fill_by_global_index(dtype, cell_type):
     mesh = create_mesh(cell_type, dtype, n=3)
     deform(mesh)
     num_p = 5
-    key = pyleopart.CellKey.global_index
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=3, key=key)
+    key = leopart.generation.CellKey.global_index
+    x, c = leopart.generation.mesh_fill(mesh, num_p, seed=3, key=key)
     assert np.all(reference_distance(mesh, c, x) <= 16 * np.finfo(dtype).eps)
-    x_again, _ = pyleopart.mesh_fill(mesh._cpp_object, num_p, seed=3, key=key)
+    x_again, _ = leopart.generation.mesh_fill(mesh, num_p, seed=3, key=key)
     assert np.array_equal(x, x_again)
 
     # A cell's points are those of its global index, on a process that
@@ -188,8 +188,8 @@ def test_mesh_fill_by_global_index(dtype, cell_type):
     tdim = mesh.topology.dim
     imap = mesh.topology.index_map(tdim)
     cells = np.arange(imap.size_local + imap.num_ghosts, dtype=np.int32)
-    x, c = pyleopart.mesh_fill(
-        mesh._cpp_object, np.full_like(cells, num_p), cells, seed=3, key=key)
+    x, c = leopart.generation.mesh_fill(
+        mesh, np.full_like(cells, num_p), cells, seed=3, key=key)
     X = reference_coordinates(mesh, c, x).reshape(cells.shape[0], -1)
     global_cells = imap.local_to_global(cells)
     all_cells = np.concatenate(mesh.comm.allgather(global_cells))
@@ -213,15 +213,15 @@ def test_mesh_fill_of_a_submesh(dtype, cell_type):
     submesh = create_submesh(mesh)
     num_p = 5
     with pytest.raises(RuntimeError, match="original indices"):
-        pyleopart.mesh_fill(submesh._cpp_object, num_p, seed=3)
+        leopart.generation.mesh_fill(submesh, num_p, seed=3)
 
-    key = pyleopart.CellKey.global_index
-    x, c = pyleopart.mesh_fill(submesh._cpp_object, num_p, seed=3, key=key)
+    key = leopart.generation.CellKey.global_index
+    x, c = leopart.generation.mesh_fill(submesh, num_p, seed=3, key=key)
     assert x.shape == (num_p * num_owned_cells(submesh), mesh.geometry.dim)
     assert np.all(reference_distance(submesh, c, x)
                   <= 16 * np.finfo(dtype).eps)
-    x_again, _ = pyleopart.mesh_fill(
-        submesh._cpp_object, num_p, seed=3, key=key)
+    x_again, _ = leopart.generation.mesh_fill(
+        submesh, num_p, seed=3, key=key)
     assert np.array_equal(x, x_again)
 
 
@@ -231,15 +231,15 @@ def test_minimum_particles_per_cell_of_a_submesh(dtype):
     submesh = create_submesh(mesh)
     num_cells = num_owned_cells(submesh)
     num_p = 3
-    ptcls = pyleopart.Particles(
+    ptcls = leopart.Particles(
         submesh.comm, np.empty((0, mesh.geometry.dim), dtype=dtype),
         np.empty(0, dtype=np.int32))
     with pytest.raises(RuntimeError, match="original indices"):
-        pyleopart.balance_particles_per_cell(
-            ptcls, submesh._cpp_object, num_p, num_p)
-    pyleopart.balance_particles_per_cell(
-        ptcls, submesh._cpp_object, num_p, num_p,
-        key=pyleopart.CellKey.global_index)
+        leopart.balance.particles_per_cell(
+            ptcls, submesh, num_p, num_p)
+    leopart.balance.particles_per_cell(
+        ptcls, submesh, num_p, num_p,
+        key=leopart.generation.CellKey.global_index)
     assert ptcls.x().data().shape[0] == num_p * num_cells
 
 
@@ -248,12 +248,12 @@ def test_mesh_fill_of_no_cells_of_an_unsupported_cell_type_raises(dtype):
     mesh = dolfinx.mesh.create_unit_interval(MPI.COMM_WORLD, 4, dtype=dtype)
     none = np.empty(0, dtype=np.int32)
     with pytest.raises(RuntimeError, match="Unsupported cell type"):
-        pyleopart.mesh_fill(mesh._cpp_object, none, none, seed=1)
+        leopart.generation.mesh_fill(mesh, none, none, seed=1)
 
 
 @pytest.mark.parametrize(("generate", "tdim"), [
-    (pyleopart.random_reference_triangle, 2),
-    (pyleopart.random_reference_tetrahedron, 3)])
+    (leopart.generation.random_reference_triangle, 2),
+    (leopart.generation.random_reference_tetrahedron, 3)])
 def test_random_reference_simplex_is_uniform(generate, tdim):
     n = 200000
     X = generate(n, 1)

@@ -8,7 +8,7 @@
 
 import common
 
-import leopart.cpp as pyleopart
+import leopart
 
 DEFAULT_PPC = 10
 
@@ -27,8 +27,8 @@ class Interpolate(common.Benchmark):
 
     def run(self, mesh, args, state):
         ptcls = state["ptcls"]
-        pyleopart.transfer_to_particles(
-            ptcls, ptcls.field("u"), state["u"]._cpp_object)
+        leopart.transfer.transfer_to_particles(
+            ptcls, ptcls.field("u"), state["u"])
 
     def config(self, args, state):
         return {"ppc": common.default_np_per_cell(args, DEFAULT_PPC),

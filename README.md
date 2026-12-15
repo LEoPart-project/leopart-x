@@ -17,14 +17,15 @@ A field of the particles becomes a function of the mesh by a projection.
 LEoPart-x has four routes to one, and the demos in `demo/` show three
 of them.
 
-- **Local projection**: `leopart.cpp.transfer_to_function`. The least
+- **Local projection**: `leopart.transfer.transfer_to_function`. The least
   squares fit of the field in each cell, solved cell by cell, onto a
   discontinuous space. `transfer_to_function_constrained` bounds the
   result. The first to reach for: it needs no global solve. See
   `demo_advection-l2-projection.py`.
-- **The particles' mass matrix and load vector**: `leopart.assemble`.
-  The matrix and the right-hand side of the same fit, assembled into
-  DOLFINx matrices and vectors. For a continuous space, or to add the
+- **The particles' mass matrix and load vector**:
+  `leopart.forms.mass_form` and `leopart.forms.load_form`. The matrix
+  and the right-hand side of the same fit, assembled into DOLFINx
+  matrices and vectors. For a continuous space, or to add the
   particles' terms to the system of another problem, when those two
   terms are all that is needed.
 - **Forms of sums over particles**: `leopart.forms`. A sum over the
@@ -42,9 +43,9 @@ of them.
   one for a variable on the facets.
   See `demo_advection-pde-projection.py`.
 
-The other way, `leopart.cpp.transfer_to_particles` evaluates a function
-of the mesh at the particles, and
-`leopart.cpp.transfer_gradient_to_particles` its gradient.
+The other way, `leopart.transfer.transfer_to_particles` evaluates a
+function of the mesh at the particles, and
+`leopart.transfer.transfer_gradient_to_particles` its gradient.
 
 ## Documentation
 

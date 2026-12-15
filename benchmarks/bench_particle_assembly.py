@@ -4,7 +4,7 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
 """Assemble sums over particles into a DOLFINx matrix or vector
-(leopart.assemble and leopart.forms).
+(leopart.forms).
 
 Terms:
   matrix: assemble_matrix, the particles' mass matrix.
@@ -14,7 +14,8 @@ Terms:
           with a kernel that does no work per particle.
 
 Forms:
-  written:  the kernels written by hand, of leopart.assemble.
+  written:  the kernels written by hand, of leopart.forms.mass_form and
+            leopart.forms.load_form.
   compiled: the same matrix and vector from the UFL forms u * v * dp and
             v_p * v * dp, compiled by leopart.forms.form, which calls a
             generated kernel for each particle. Compiling is not timed.
@@ -31,8 +32,7 @@ import common
 import numpy as np
 
 import dolfinx
-import leopart.assemble
-import leopart.forms
+import leopart
 import ufl
 
 TERMS = ["matrix", "vector", "dx"]
@@ -87,10 +87,12 @@ class ParticleAssembly(common.Benchmark):
         elif args.term == "vector" and args.form == "compiled":
             leopart.forms.assemble_vector(state["b"].array, state["L_p"])
         elif args.term == "matrix":
-            leopart.assemble.assemble_matrix(state["A"], V, ptcls)
+            leopart.forms.assemble_matrix(
+                state["A"], leopart.forms.mass_form(V, ptcls))
         elif args.term == "vector":
-            leopart.assemble.assemble_vector(
-                state["b"].array, V, ptcls, ptcls.field("v"))
+            leopart.forms.assemble_vector(
+                state["b"].array,
+                leopart.forms.load_form(V, ptcls, ptcls.field("v")))
         else:
             dolfinx.fem.assemble_matrix(state["A"], state["a"])
 

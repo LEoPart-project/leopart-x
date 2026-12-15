@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 
 
 def i32(values):
@@ -39,7 +39,7 @@ def tagged_particles(cells, comm=MPI.COMM_SELF):
     recording the order in which they were given."""
     cells = np.asarray(cells, dtype=np.int32)
     x = np.arange(cells.size * 3, dtype=np.float64).reshape((-1, 3))
-    p = pyleopart.Particles(comm, x, cells)
+    p = leopart.Particles(comm, x, cells)
     p.add_field("tag", [1])
     p.field("tag").data()[:, 0] = p.x().data()[:, 0] / 3
     return p
@@ -51,7 +51,7 @@ def tags(p):
 
 def test_empty_create():
     x = np.zeros((0, 3), dtype=np.float64)
-    p = pyleopart.Particles(MPI.COMM_SELF, x, i32([]))
+    p = leopart.Particles(MPI.COMM_SELF, x, i32([]))
     assert p.num_particles() == 0
     assert p.num_cells() == 0
     assert np.array_equal(p.cell_offsets(), [0])
@@ -61,7 +61,7 @@ def test_empty_create():
 
 def test_simple_create():
     x = np.array([[1, 2, 3]], dtype=np.float64)
-    p = pyleopart.Particles(MPI.COMM_SELF, x, i32([0]))
+    p = leopart.Particles(MPI.COMM_SELF, x, i32([0]))
     assert np.array_equal(p.cell_offsets(), [0, 1])
     assert np.all(p.x().data(0) == [1, 2, 3])
 
@@ -71,7 +71,7 @@ def test_create_sorts_by_cell():
     # with a negative cell are dropped.
     cells = np.array([2, 0, 1, -1, 0, 2, 1], dtype=np.int32)
     x = np.arange(cells.size * 3, dtype=np.float64).reshape((-1, 3))
-    p = pyleopart.Particles(MPI.COMM_SELF, x, cells)
+    p = leopart.Particles(MPI.COMM_SELF, x, cells)
     check_sorted_and_compact(p)
     assert np.array_equal(p.cell_offsets(), [0, 2, 4, 6])
     assert np.array_equal(p.x().data(), x[[1, 4, 2, 6, 0, 5]])
@@ -80,7 +80,7 @@ def test_create_sorts_by_cell():
 def test_add_field():
     n = 20
     x = np.random.default_rng().random((n, 3))
-    p = pyleopart.Particles(MPI.COMM_SELF, x, i32([0] * n))
+    p = leopart.Particles(MPI.COMM_SELF, x, i32([0] * n))
     assert np.array_equal(p.cell_offsets(), [0, n])
     p.add_field("w", [3])
     assert p.field("w").value_shape == [3]
@@ -101,7 +101,7 @@ def test_add_field():
 def test_add_field_with_dtype(dtype):
     n = 5
     x = np.random.default_rng().random((n, 3))
-    p = pyleopart.Particles(MPI.COMM_SELF, x, i32([0] * n))
+    p = leopart.Particles(MPI.COMM_SELF, x, i32([0] * n))
     p.add_field("f", [2], dtype)
     f = p.field("f")
     assert type(f).__name__ == f"Field_{np.dtype(dtype).name}"
@@ -112,7 +112,7 @@ def test_add_field_with_dtype(dtype):
 
 
 def test_add_field_rejects_unsupported_dtype():
-    p = pyleopart.Particles(MPI.COMM_SELF, np.zeros((1, 3)), i32([0]))
+    p = leopart.Particles(MPI.COMM_SELF, np.zeros((1, 3)), i32([0]))
     for dtype in [np.uint8, np.complex128, bool]:
         with pytest.raises(TypeError, match="Unsupported field dtype"):
             p.add_field("f", [1], dtype)
@@ -150,7 +150,7 @@ def test_typed_fields_follow_their_particles():
 def test_field_survives_adding_fields():
     n = 20
     x = np.random.default_rng().random((n, 3))
-    p = pyleopart.Particles(MPI.COMM_SELF, x, i32([0] * n))
+    p = leopart.Particles(MPI.COMM_SELF, x, i32([0] * n))
     p.add_field("a", [2])
     a = p.field("a")
     for i in range(50):
@@ -335,14 +335,14 @@ def test_relocation_sorts_by_cell(cell_type):
     else:
         mesh = dolfinx.mesh.create_unit_cube(comm, 3, 3, 3, cell_type)
 
-    x, _ = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
+    x, _ = leopart.generation.mesh_fill(mesh, 3, seed=1)
     x = np.c_[x, np.zeros((x.shape[0], 3 - x.shape[1]))]
 
     # Store the particles in reverse order, all in cell 0, so relocation
     # moves nearly all of them, and tag each with its position to check
     # its data follows it
     x = np.ascontiguousarray(x[::-1])
-    p = pyleopart.Particles(comm, x, np.zeros(x.shape[0], dtype=np.int32))
+    p = leopart.Particles(comm, x, np.zeros(x.shape[0], dtype=np.int32))
     p.add_field("tag", [3])
     p.field("tag").data()[:] = p.x().data()
     p.add_field("id", [1], np.int64)
@@ -354,8 +354,8 @@ def test_relocation_sorts_by_cell(cell_type):
     n_global = comm.allreduce(p.num_particles(), op=MPI.SUM)
     ids_before = np.sort(np.concatenate(comm.allgather(p.global_ids())))
 
-    trees = pyleopart.create_relocation_trees(mesh._cpp_object)
-    p.relocate_bbox(mesh._cpp_object, *trees)
+    trees = leopart.relocate.create_relocation_trees(mesh)
+    p.relocate_bbox(mesh, *trees)
 
     check_sorted_and_compact(p)
     num_cells = mesh.topology.index_map(mesh.topology.dim).size_local
@@ -372,18 +372,18 @@ def test_relocation_sorts_by_cell(cell_type):
 def test_relocate_rejects_invalid_indices():
     comm = MPI.COMM_WORLD
     mesh = dolfinx.mesh.create_unit_square(comm, 4, 4)
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
+    x, c = leopart.generation.mesh_fill(mesh, 2, seed=1)
     x = np.c_[x, np.zeros_like(x[:, 0])]
-    p = pyleopart.Particles(comm, x, c)
+    p = leopart.Particles(comm, x, c)
     n = p.num_particles()
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 
     # Every rank throws before any communication, so none is left waiting
     for pidxs in (i32([n]), i32([-1])):
         with pytest.raises(IndexError):
-            p.relocate_bbox(mesh._cpp_object, tree, global_tree, pidxs)
+            p.relocate_bbox(mesh, tree, global_tree, pidxs)
         with pytest.raises(IndexError):
-            p.relocate_bbox_on_proc(mesh._cpp_object, tree, pidxs)
+            p.relocate_bbox_on_proc(mesh, tree, pidxs)
     assert p.num_particles() == n
     check_sorted_and_compact(p)
 
@@ -444,33 +444,33 @@ def test_relocate_rejects_other_communicator():
     if comm.size == 1:
         pytest.skip("Every communicator of one process is congruent")
     mesh = dolfinx.mesh.create_unit_square(comm, 4, 4)
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
+    x, c = leopart.generation.mesh_fill(mesh, 2, seed=1)
     x = np.c_[x, np.zeros_like(x[:, 0])]
-    p = pyleopart.Particles(MPI.COMM_SELF, x, c)
-    trees = pyleopart.create_relocation_trees(mesh._cpp_object)
+    p = leopart.Particles(MPI.COMM_SELF, x, c)
+    trees = leopart.relocate.create_relocation_trees(mesh)
 
     # Every rank throws before any communication
     with pytest.raises(ValueError, match="communicator"):
-        p.relocate_bbox(mesh._cpp_object, *trees)
+        p.relocate_bbox(mesh, *trees)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_position_dtype_selects_class(dtype):
-    # Particles() returns the class for the dtype of the positions. Its
+    # Particles() holds the class for the dtype of the positions. Its
     # fields default to that dtype.
     x = np.arange(6, dtype=dtype).reshape((2, 3))
-    p = pyleopart.Particles(MPI.COMM_SELF, x, i32([0, 0]))
+    p = leopart.Particles(MPI.COMM_SELF, x, i32([0, 0]))
     name = np.dtype(dtype).name
-    assert type(p).__name__ == f"Particles_{name}"
+    assert type(p._cpp_object).__name__ == f"Particles_{name}"
     assert p.x().data().dtype == dtype
     assert np.array_equal(p.x().data(), x)
     p.add_field("f", [1])
     assert type(p.field("f")).__name__ == f"Field_{name}"
 
     # By keyword, and with no particles
-    p = pyleopart.Particles(comm=MPI.COMM_SELF, x=np.zeros((0, 3), dtype),
-                            cells=i32([]))
-    assert type(p).__name__ == f"Particles_{name}"
+    p = leopart.Particles(comm=MPI.COMM_SELF, x=np.zeros((0, 3), dtype),
+                          cells=i32([]))
+    assert type(p._cpp_object).__name__ == f"Particles_{name}"
 
 
 def test_bindings_reject_conversion():
@@ -485,13 +485,13 @@ def test_bindings_reject_conversion():
                   np.zeros((3, 2)).T,
                   np.zeros(6)):
         with pytest.raises(TypeError):
-            pyleopart.Particles(MPI.COMM_SELF, bad_x, cells)
+            leopart.Particles(MPI.COMM_SELF, bad_x, cells)
     for bad_cells in (cells.astype(np.int64), cells.tolist(),
                       i32([0, 0, 0, 0])[::2]):
         with pytest.raises(TypeError):
-            pyleopart.Particles(MPI.COMM_SELF, x, bad_cells)
+            leopart.Particles(MPI.COMM_SELF, x, bad_cells)
 
-    p = pyleopart.Particles(MPI.COMM_SELF, x, cells)
+    p = leopart.Particles(MPI.COMM_SELF, x, cells)
     with pytest.raises(TypeError):
         p.add_particles(x.astype(np.float32), cells)
     with pytest.raises(TypeError):
@@ -506,10 +506,10 @@ def test_bindings_reject_conversion():
 def test_relocate_rejects_mesh_of_other_dtype(dtype):
     other = np.float64 if dtype == np.float32 else np.float32
     mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 2, 2, dtype=other)
-    p = pyleopart.Particles(mesh.comm, np.zeros((0, 2), dtype=dtype), i32([]))
-    trees = pyleopart.create_relocation_trees(mesh._cpp_object)
+    p = leopart.Particles(mesh.comm, np.zeros((0, 2), dtype=dtype), i32([]))
+    trees = leopart.relocate.create_relocation_trees(mesh)
     with pytest.raises(TypeError):
-        p.relocate_bbox(mesh._cpp_object, *trees)
+        p.relocate_bbox(mesh, *trees)
 
 
 def test_transfer_rejects_field_of_other_dtype():
@@ -517,29 +517,29 @@ def test_transfer_rejects_field_of_other_dtype():
     # mesh and the positions
     mesh = dolfinx.mesh.create_unit_square(
         MPI.COMM_WORLD, 2, 2, dtype=np.float32)
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 3, seed=1)
-    p = pyleopart.Particles(mesh.comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, 3, seed=1)
+    p = leopart.Particles(mesh.comm, x, cells)
     p.add_field("v", [1], np.float64)
     V = dolfinx.fem.functionspace(mesh, ("DG", 0))
     u = dolfinx.fem.Function(V, dtype=np.float32)
     with pytest.raises(TypeError):
-        pyleopart.transfer_to_particles(p, p.field("v"), u._cpp_object)
+        leopart.transfer.transfer_to_particles(p, p.field("v"), u)
     with pytest.raises(TypeError):
-        pyleopart.transfer_to_function(u._cpp_object, p, p.field("v"))
+        leopart.transfer.transfer_to_function(u, p, p.field("v"))
 
 
 def test_float32_positions_kept_through_add_and_relocate():
     mesh = dolfinx.mesh.create_unit_square(
         MPI.COMM_WORLD, 4, 4, dtype=np.float32)
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
-    p = pyleopart.Particles(mesh.comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, 2, seed=1)
+    p = leopart.Particles(mesh.comm, x, cells)
 
     # Positions are stored, sorted and sent between processes as float32,
     # so they come back bit-identical
     x_new = np.array([[1 / 3, 2 / 3]], dtype=np.float32)
     p.add_particles(x_new, i32([0]))
-    trees = pyleopart.create_relocation_trees(mesh._cpp_object)
-    p.relocate_bbox(mesh._cpp_object, *trees)
+    trees = leopart.relocate.create_relocation_trees(mesh)
+    p.relocate_bbox(mesh, *trees)
     # Every process added the particle, and it is found exactly once
     # per process
     x_all = np.concatenate(mesh.comm.allgather(p.x().data()))

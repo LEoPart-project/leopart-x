@@ -10,7 +10,7 @@ against. It needs PETSc with MUMPS."""
 from petsc4py import PETSc
 
 import dolfinx.fem.petsc
-import leopart.assemble
+import leopart
 import ufl
 
 
@@ -49,7 +49,8 @@ def solve(forms, entity_map, particles, field):
     A = dolfinx.fem.petsc.create_matrix(a, kind="nest")
     A.zeroEntries()
     dolfinx.fem.petsc.assemble_matrix(A, a, bcs=[])
-    leopart.assemble.assemble_matrix(A.getNestSubMatrix(0, 0), W, particles)
+    leopart.forms.assemble_matrix(
+        A.getNestSubMatrix(0, 0), leopart.forms.mass_form(W, particles))
     A.assemble()
 
     b = dolfinx.fem.petsc.create_vector(spaces, kind="nest")
@@ -59,7 +60,8 @@ def solve(forms, entity_map, particles, field):
             b_local.set(0)
         if form is not None:
             dolfinx.fem.petsc.assemble_vector(b_block, form)
-    leopart.assemble.assemble_vector(b_blocks[0], W, particles, field)
+    leopart.forms.assemble_vector(
+        b_blocks[0], leopart.forms.load_form(W, particles, field))
     for b_block in b_blocks:
         b_block.ghostUpdate(addv=PETSc.InsertMode.ADD,
                             mode=PETSc.ScatterMode.REVERSE)

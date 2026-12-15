@@ -12,9 +12,7 @@ from quadrature import quadrature_particles
 
 import basix.ufl
 import dolfinx
-import leopart.assemble
-import leopart.cpp as pyleopart
-import leopart.forms
+import leopart
 import ufl
 
 CellType = dolfinx.mesh.CellType
@@ -25,10 +23,10 @@ cell_types = [CellType.triangle, CellType.tetrahedron,
 def create_particles(mesh, np_per_cell, fields):
     """Particles filling a mesh, with fields of the given value shapes
     and of the dtype of the mesh's geometry, holding random values"""
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
+    x, c = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     if mesh.geometry.dim == 2:
         x = np.c_[x, np.zeros_like(x[:, 0])]
-    p = pyleopart.Particles(mesh.comm, x, c)
+    p = leopart.Particles(mesh.comm, x, c)
     rng = np.random.default_rng(7 + mesh.comm.rank)
     for name, shape in fields.items():
         p.add_field(name, list(shape))
@@ -193,11 +191,12 @@ def test_matches_mass_matrix_and_load_vector(element, cell_type, dtype,
     b = assemble_vector(leopart.forms.form(ufl.inner(v_p, v) * dp))
 
     A_ref = create_matrix(V, V)
-    leopart.assemble.assemble_matrix(A_ref, V, p)
+    leopart.forms.assemble_matrix(A_ref, leopart.forms.mass_form(V, p))
     A_ref.scatter_reverse()
     b_ref = dolfinx.fem.create_vector(V, dtype)
     b_ref.array[:] = 0
-    leopart.assemble.assemble_vector(b_ref.array, V, p, p.field("v"))
+    leopart.forms.assemble_vector(
+        b_ref.array, leopart.forms.load_form(V, p, p.field("v")))
     b_ref.scatter_reverse(dolfinx.la.InsertMode.add)
 
     eps = np.finfo(dtype).eps
@@ -610,7 +609,8 @@ def test_lifting_petsc_and_mass_matrix():
         return leopart.forms.apply_lifting(b, a, [bc], x0, 0.5)
 
     def mass_lifting(b, x0):
-        return leopart.assemble.apply_lifting(b, V, p, [bc], x0, 0.5)
+        return leopart.forms.apply_lifting(
+            b, leopart.forms.mass_form(V, p), [bc], x0, 0.5)
 
     reference = lift(forms_lifting)
     assert mesh.comm.allreduce(np.abs(reference).max(), op=MPI.MAX) > 0.01
@@ -940,9 +940,9 @@ def test_layout_of_coefficient_arrays(num_particles):
     # An array of one row or of none has contiguous rows whatever its
     # strides, which NumPy leaves as those of the array it is a view of
     mesh = create_mesh(CellType.triangle, np.float64, 2)
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
+    x, c = leopart.generation.mesh_fill(mesh, 1, seed=1)
     n = min(x.shape[0], num_particles) if mesh.comm.rank == 0 else 0
-    p = pyleopart.Particles(
+    p = leopart.Particles(
         mesh.comm, np.c_[x, np.zeros_like(x[:, 0])][:n], c[:n])
     p.add_field("v", [3])
     dp = leopart.forms.particle_measure(mesh, p)
@@ -951,7 +951,7 @@ def test_layout_of_coefficient_arrays(num_particles):
 
     def cpp_form(array):
         return leopart.cpp.particle_form(
-            [], M._mesh, p, M._integrand, [array])
+            [], M._mesh, p._cpp_object, M._integrand, [array])
 
     values = np.arange(3 * n, dtype=np.float64).reshape(3, n).T
     assert values.shape == (n, 3)

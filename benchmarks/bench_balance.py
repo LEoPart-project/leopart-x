@@ -4,7 +4,7 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
 """Bounding the number of particles in each cell
-(leopart.cpp.balance_particles_per_cell). Of the cells, a fraction hold
+(leopart.balance.particles_per_cell). Of the cells, a fraction hold
 half the particles of the others and are filled, the new particles
 taking a vector CG function's value, and the same fraction hold twice
 as many and are cut down. With ``--fraction 0`` every cell is within
@@ -13,7 +13,7 @@ the bounds, which is the cost of a call that finds nothing to do."""
 import common
 import numpy as np
 
-import leopart.cpp as pyleopart
+import leopart
 
 DEFAULT_PPC = 10
 
@@ -42,9 +42,9 @@ class Balance(common.Benchmark):
         state["cells"] = np.arange(num_cells, dtype=np.int32)
 
     def create_particles(self, mesh, args, state):
-        x, cells = pyleopart.mesh_fill(
-            mesh._cpp_object, state["np_per_cell"], state["cells"], seed=1)
-        ptcls = pyleopart.Particles(mesh.comm, x, cells)
+        x, cells = leopart.generation.mesh_fill(
+            mesh, state["np_per_cell"], state["cells"], seed=1)
+        ptcls = leopart.Particles(mesh.comm, x, cells)
         ptcls.add_field("u", [mesh.geometry.dim])
         return ptcls
 
@@ -55,9 +55,9 @@ class Balance(common.Benchmark):
 
     def run(self, mesh, args, state):
         ppc = state["ppc"]
-        pyleopart.balance_particles_per_cell(
-            state["ptcls"], mesh._cpp_object, ppc - ppc // 4,
-            ppc + ppc // 4, [("u", state["u"]._cpp_object)])
+        leopart.balance.particles_per_cell(
+            state["ptcls"], mesh, ppc - ppc // 4,
+            ppc + ppc // 4, [("u", state["u"])])
 
     def config(self, args, state):
         return {"ppc": state["ppc"], "fraction": args.fraction,

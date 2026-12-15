@@ -25,7 +25,7 @@ communicates along with the positions."""
 import common
 import numpy as np
 
-import leopart.cpp as pyleopart
+import leopart
 
 DEFAULT_PPC = 10
 
@@ -60,7 +60,7 @@ class Relocate(common.Benchmark):
                             help="Scalar fields carried by each particle")
 
     def setup(self, mesh, args, state):
-        state["trees"] = pyleopart.create_relocation_trees(mesh._cpp_object)
+        state["trees"] = leopart.relocate.create_relocation_trees(mesh)
 
     def create_particles(self, mesh, args, state):
         ptcls = common.fill_mesh(
@@ -77,7 +77,7 @@ class Relocate(common.Benchmark):
 
     def run(self, mesh, args, state):
         ptcls = state["ptcls"]
-        getattr(ptcls, METHODS[args.method])(mesh._cpp_object,
+        getattr(ptcls, METHODS[args.method])(mesh,
                                              *state["trees"])
 
     def config(self, args, state):

@@ -9,8 +9,7 @@ import numpy as np
 import pytest
 
 import dolfinx
-import leopart.assemble
-import leopart.cpp as pyleopart
+import leopart
 import ufl
 
 CellType = dolfinx.mesh.CellType
@@ -38,10 +37,10 @@ def create_particles(V):
     scalar DoFs per cell, with a field "v" of V's value shape."""
     mesh = V.mesh
     np_per_cell = 2 * V.dofmap.dof_layout.num_dofs
-    x, c = pyleopart.mesh_fill(mesh._cpp_object, np_per_cell, seed=1)
+    x, c = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     if mesh.geometry.dim == 2:
         x = np.c_[x, np.zeros_like(x[:, 0])]
-    p = pyleopart.Particles(mesh.comm, x, c)
+    p = leopart.Particles(mesh.comm, x, c)
     p.add_field("v", list(V.value_shape or (1,)))
     return p
 
@@ -79,13 +78,14 @@ def assemble(V, p, dtype, bcs=None, diag=1.0):
     """The particles' mass matrix and the load vector of the field "v",
     with ghost contributions sent to their owners"""
     A = dolfinx.fem.create_matrix(mass_form(V, dtype))
-    assert leopart.assemble.assemble_matrix(A, V, p, bcs, diag) is A
+    assert leopart.forms.assemble_matrix(
+        A, leopart.forms.mass_form(V, p), bcs, diag) is A
     A.scatter_reverse()
     b = dolfinx.fem.create_vector(V, dtype)
     array = b.array
     array[:] = 0
-    assert leopart.assemble.assemble_vector(
-        array, V, p, p.field("v")) is array
+    assert leopart.forms.assemble_vector(
+        array, leopart.forms.load_form(V, p, p.field("v"))) is array
     b.scatter_reverse(dolfinx.la.InsertMode.add)
     return A, b
 
@@ -152,7 +152,7 @@ def test_discontinuous_space_matches_local_projection(element, cell_type,
     A, b = assemble(V, p, dtype)
 
     f = dolfinx.fem.Function(V, dtype=dtype)
-    pyleopart.transfer_to_function(f._cpp_object, p, p.field("v"))
+    leopart.transfer.transfer_to_function(f, p, p.field("v"))
 
     # No DoF is shared, so the owned DoFs' block is the whole system,
     # and it couples the DoFs of a cell only, block by block
@@ -190,12 +190,13 @@ def test_continuous_space_reproduces_function(k, cell_type):
     p.field("v").data()[:] = eval_at_particles(w, p)
 
     A = dolfinx.fem.petsc.create_matrix(mass_form(V, np.float64))
-    assert leopart.assemble.assemble_matrix(A, V, p) is A
+    assert leopart.forms.assemble_matrix(A, leopart.forms.mass_form(V, p)) is A
     A.assemble()
     b = dolfinx.fem.petsc.create_vector(V)
     with b.localForm() as b_local:
         b_local.set(0)
-    assert leopart.assemble.assemble_vector(b, V, p, p.field("v")) is b
+    assert leopart.forms.assemble_vector(
+        b, leopart.forms.load_form(V, p, p.field("v"))) is b
     b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
 
     ksp = PETSc.KSP().create(mesh.comm)
@@ -230,12 +231,13 @@ def test_petsc_matches_matrix_csr(element):
     n = num_owned(V)
 
     A_petsc = dolfinx.fem.petsc.create_matrix(mass_form(V, np.float64))
-    leopart.assemble.assemble_matrix(A_petsc, V, p)
+    leopart.forms.assemble_matrix(A_petsc, leopart.forms.mass_form(V, p))
     A_petsc.assemble()
     b_petsc = dolfinx.fem.petsc.create_vector(V)
     with b_petsc.localForm() as b_local:
         b_local.set(0)
-    leopart.assemble.assemble_vector(b_petsc, V, p, p.field("v"))
+    leopart.forms.assemble_vector(
+        b_petsc, leopart.forms.load_form(V, p, p.field("v")))
     b_petsc.ghostUpdate(addv=PETSc.InsertMode.ADD,
                         mode=PETSc.ScatterMode.REVERSE)
     assert np.allclose(b_petsc.array_r, b.array[:n], rtol=1e-13, atol=1e-14)
@@ -295,7 +297,7 @@ def test_boundary_conditions_and_other_forms(dtype):
     A_dx.scatter_reverse()
     A_sum = dolfinx.fem.create_matrix(a)
     dolfinx.fem.assemble_matrix(A_sum, a)
-    leopart.assemble.assemble_matrix(A_sum, V, p)
+    leopart.forms.assemble_matrix(A_sum, leopart.forms.mass_form(V, p))
     A_sum.scatter_reverse()
     assert np.allclose(A_sum.to_scipy().toarray()[:n],
                        (A_dx.to_scipy().toarray() + M)[:n], rtol=rtol, atol=0)
@@ -337,9 +339,10 @@ def test_form_reads_positions_at_each_assembly():
     mesh = create_mesh(CellType.triangle, np.float64, 2)
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
     p = create_particles(V)
-    form = dolfinx.fem.Form(pyleopart.mass_form(V._cpp_object, p))
+    form = dolfinx.fem.Form(leopart.cpp.mass_form(
+        V._cpp_object, p._cpp_object))
     coeffs = {(dolfinx.fem.IntegralType.cell, 0):
-              pyleopart.cell_coefficients(V._cpp_object)}
+              leopart.cpp.cell_coefficients(V._cpp_object)}
 
     def assemble_form():
         A = dolfinx.fem.create_matrix(mass_form(V, np.float64))
@@ -347,14 +350,14 @@ def test_form_reads_positions_at_each_assembly():
         return A.data.copy()
 
     first = assemble_form()
-    x, _ = pyleopart.mesh_fill(mesh._cpp_object,
-                               2 * V.dofmap.dof_layout.num_dofs, seed=2)
+    x, _ = leopart.generation.mesh_fill(
+        mesh, 2 * V.dofmap.dof_layout.num_dofs, seed=2)
     p.x().data()[:, :2] = x
     moved = assemble_form()
     if x.shape[0] > 0:
         assert not np.allclose(moved, first)
     A_fresh = dolfinx.fem.create_matrix(mass_form(V, np.float64))
-    leopart.assemble.assemble_matrix(A_fresh, V, p)
+    leopart.forms.assemble_matrix(A_fresh, leopart.forms.mass_form(V, p))
     assert np.array_equal(moved, A_fresh.data)
 
 
@@ -366,9 +369,10 @@ def test_rejects_vector_valued_basis(family):
     A = dolfinx.fem.create_matrix(mass_form(V, np.float64))
     b = dolfinx.fem.create_vector(V, np.float64)
     with pytest.raises(RuntimeError, match="scalar-valued basis"):
-        leopart.assemble.assemble_matrix(A, V, p)
+        leopart.forms.assemble_matrix(A, leopart.forms.mass_form(V, p))
     with pytest.raises(RuntimeError, match="scalar-valued basis"):
-        leopart.assemble.assemble_vector(b.array, V, p, p.field("v"))
+        leopart.forms.assemble_vector(
+            b.array, leopart.forms.load_form(V, p, p.field("v")))
 
 
 def test_rejects_field_of_another_value_size():
@@ -378,4 +382,5 @@ def test_rejects_field_of_another_value_size():
                                                           (2,))))
     b = dolfinx.fem.create_vector(V, np.float64)
     with pytest.raises(RuntimeError, match="value size"):
-        leopart.assemble.assemble_vector(b.array, V, p, p.field("v"))
+        leopart.forms.assemble_vector(
+            b.array, leopart.forms.load_form(V, p, p.field("v")))
