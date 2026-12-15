@@ -7,9 +7,11 @@
 
 #include "utils.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <utility>
 
 
 namespace leopart::math
@@ -72,6 +74,73 @@ inline bool cholesky_solve(mdspan_t<double, 2> A, mdspan_t<double, 2> B)
       for (std::size_t k = i + 1; k < n; ++k)
         s -= A(k, i) * B(k, c);
       B(i, c) = s / A(i, i);
+    }
+  }
+  return true;
+}
+
+/// Solve A X = B by LU factorisation with partial pivoting, in place and
+/// without allocating.
+///
+/// @param[in,out] A The matrix, shape (n, n), overwritten with its
+/// factors
+/// @param[in,out] B The right-hand sides, shape (n, m), one per column,
+/// overwritten with the solutions
+/// @return false if a pivot is zero to the rounding of the
+/// factorisation, so that A is numerically singular. A and B are then
+/// partly overwritten.
+inline bool lu_solve(mdspan_t<double, 2> A, mdspan_t<double, 2> B)
+{
+  const std::size_t n = A.extent(0);
+  const std::size_t m = B.extent(1);
+
+  double scale = 0.0;
+  for (std::size_t i = 0; i < n; ++i)
+    for (std::size_t j = 0; j < n; ++j)
+      scale = std::max(scale, std::abs(A(i, j)));
+  const double tol = n * std::numeric_limits<double>::epsilon() * scale;
+
+  for (std::size_t j = 0; j < n; ++j)
+  {
+    // The largest entry of the column, at or below the diagonal
+    std::size_t pivot = j;
+    for (std::size_t i = j + 1; i < n; ++i)
+      if (std::abs(A(i, j)) > std::abs(A(pivot, j)))
+        pivot = i;
+    if (!(std::abs(A(pivot, j)) > tol))
+      return false;
+    if (pivot != j)
+    {
+      for (std::size_t k = 0; k < n; ++k)
+        std::swap(A(j, k), A(pivot, k));
+      for (std::size_t k = 0; k < m; ++k)
+        std::swap(B(j, k), B(pivot, k));
+    }
+
+    // Eliminate the column below the diagonal, in A and in B
+    const double d = 1.0 / A(j, j);
+    for (std::size_t i = j + 1; i < n; ++i)
+    {
+      const double l = A(i, j) * d;
+      if (l == 0.0)
+        continue;
+      for (std::size_t k = j + 1; k < n; ++k)
+        A(i, k) -= l * A(j, k);
+      for (std::size_t k = 0; k < m; ++k)
+        B(i, k) -= l * B(j, k);
+    }
+  }
+
+  // U X = Y
+  for (std::size_t i = n; i-- > 0;)
+  {
+    const double d = 1.0 / A(i, i);
+    for (std::size_t k = 0; k < m; ++k)
+    {
+      double s = B(i, k);
+      for (std::size_t j = i + 1; j < n; ++j)
+        s -= A(i, j) * B(j, k);
+      B(i, k) = s * d;
     }
   }
   return true;

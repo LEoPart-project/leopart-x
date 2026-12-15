@@ -13,6 +13,7 @@
 #include "transfer.h"
 #include "containment.h"
 #include "periodic.h"
+#include "projection.h"
 #include "search.h"
 
 #include <array>
@@ -755,6 +756,66 @@ void declare_particles(nb::module_& m)
         "type, shape (number of cells, 1). Raises RuntimeError if the "
         "scalar type does not hold every index exactly (float32 past "
         "2^24 cells).");
+
+  // Static condensation of the PDE-constrained projection
+  using StaticCondensation = leopart::projection::StaticCondensation<T, T>;
+  const std::string condensation_name = "StaticCondensation_" + type_name;
+  nb::class_<StaticCondensation>(
+    m, condensation_name.c_str(),
+    "The static condensation of the PDE-constrained projection of a "
+    "particle field onto W, with Lagrange multiplier in T, for matrices "
+    "and vectors of this dtype. L and H are matrices with the sparsity "
+    "patterns of the blocks that couple W and T to the flux variable. "
+    "See leopart.projection.PDEStaticCondensation, which creates it.")
+    .def(nb::init<std::shared_ptr<const dolfinx::fem::FunctionSpace<T>>,
+                  std::shared_ptr<const dolfinx::fem::FunctionSpace<T>>,
+                  const dolfinx::la::MatrixCSR<T>&,
+                  const dolfinx::la::MatrixCSR<T>&>(),
+         nb::arg("W"), nb::arg("T"), nb::arg("L"), nb::arg("H"))
+    .def("insert_sparsity", &StaticCondensation::insert_sparsity,
+         nb::arg("pattern"),
+         "Insert the nonzeros of the condensed matrix into a sparsity "
+         "pattern on the space of the flux variable.")
+    .def(
+      "assemble",
+      [](StaticCondensation& self, dolfinx::la::MatrixCSR<T>& A,
+         nb::ndarray<T, nb::ndim<1>, nb::c_contig> b, const Particles<T>& pax,
+         const Field<T>& field, const dolfinx::la::MatrixCSR<T>& N,
+         const dolfinx::la::MatrixCSR<T>& G,
+         const dolfinx::la::MatrixCSR<T>& L,
+         const dolfinx::la::MatrixCSR<T>& H,
+         std::optional<array_view<T>> Q, array_view<T> R)
+      {
+        self.assemble(A.mat_add_values(), std::span<T>(b.data(), b.size()),
+                      pax, field, N, G, L, H, as_span(Q), as_span(R));
+      },
+      nb::arg("A"), nb::arg("b").noconvert(), nb::arg("particles"),
+      nb::arg("field"), nb::arg("N"), nb::arg("G"), nb::arg("L"),
+      nb::arg("H"), nb::arg("Q").noconvert().none(),
+      nb::arg("R").noconvert(),
+      "Add what eliminating the cells' unknowns contributes to the system "
+      "of the flux variable, -C^T K^-1 C to the matrix A and -C^T K^-1 f "
+      "to the array b, from the assembled blocks N, G, L and H, the "
+      "arrays of the vectors Q (or None) and R, and the particles' mass "
+      "matrix and the load vector of their scalar field. Neither A nor b "
+      "is zeroed or finalised. Raises RuntimeError if a cell's system is "
+      "singular.")
+    .def(
+      "backsubstitute",
+      [](const StaticCondensation& self, array_view<T> psibar,
+         nb::ndarray<T, nb::ndim<1>, nb::c_contig> psi,
+         nb::ndarray<T, nb::ndim<1>, nb::c_contig> lambda)
+      {
+        self.backsubstitute(as_span(psibar),
+                            std::span<T>(psi.data(), psi.size()),
+                            std::span<T>(lambda.data(), lambda.size()));
+      },
+      nb::arg("psibar").noconvert(), nb::arg("psi").noconvert(),
+      nb::arg("lam").noconvert(),
+      "Set the DoFs of the owned cells in the arrays of the projection "
+      "and of the Lagrange multiplier, from the array of the flux "
+      "variable that solves the system of the last assemble, with its "
+      "ghosts up to date.");
 
   // Advection functions
   declare_rk_callback<T, leopart::advect::Tableau<double>>(

@@ -147,13 +147,16 @@ dolfinx::fem::Form<T, U> cell_form(
 template <std::floating_point T>
 std::vector<T> cell_coefficients(std::int32_t num_cells)
 {
-  if (std::numeric_limits<T>::digits < 31
-      and num_cells > (std::int32_t(1) << std::numeric_limits<T>::digits))
+  if constexpr ((std::numeric_limits<T>::digits) < 31)
   {
-    throw std::runtime_error(
-        "A particle form in this scalar type supports at most "
-        + std::to_string(std::int32_t(1) << std::numeric_limits<T>::digits)
-        + " cells on a process.");
+    const std::int32_t max_cells = std::int32_t(1)
+                                   << std::numeric_limits<T>::digits;
+    if (num_cells > max_cells)
+    {
+      throw std::runtime_error(
+          "A particle form in this scalar type supports at most "
+          + std::to_string(max_cells) + " cells on a process.");
+    }
   }
   std::vector<T> cells(num_cells);
   std::iota(cells.begin(), cells.end(), T(0));
