@@ -22,7 +22,7 @@
 
 #include <dolfinx.h>
 
-#include "Particles.h"
+#include <leopart/Particles.h>
 #include <leopart/common/utils.h>
 
 

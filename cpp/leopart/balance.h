@@ -5,9 +5,9 @@
 
 #pragma once
 
-#include "Field.h"
-#include "Particles.h"
-#include "generation.h"
+#include <leopart/Field.h>
+#include <leopart/Particles.h>
+#include <leopart/generation.h>
 #include <leopart/transfer/interpolate.h>
 #include <leopart/common/utils.h>
 

@@ -5,8 +5,8 @@
 
 #pragma once
 
-#include "containment.h"
-#include "sentinels.h"
+#include <leopart/relocate/containment.h>
+#include <leopart/relocate/sentinels.h>
 
 #include <algorithm>
 #include <array>

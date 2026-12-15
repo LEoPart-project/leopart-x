@@ -240,7 +240,7 @@ def rk(particles: Particles, tableau: ButcherTableau | LowStorageTableau,
        t: float, dt: float) -> None: ...
 
 
-def rk(*args, periodic=None, stop_facets=None):
+def rk(*args, **kwargs):
     """Advance particles one step of a Runge-Kutta method.
 
     Called in one of two ways. With the mesh and its relocation trees,
@@ -284,22 +284,31 @@ def rk(*args, periodic=None, stop_facets=None):
             `leopart.Particles.relocate`). With a `ButcherTableau`
             only.
     """
-    def velocity(callback: Callable[[float], dolfinx.fem.Function]):
-        return lambda t: callback(t)._cpp_object
+    # The call with a relocation callback has six arguments, and that
+    # with the mesh and its trees eight, besides the two optional ones
+    num_args = len(args) + len(kwargs.keys() - {"periodic", "stop_facets"})
+    if "relocation_callback" in kwargs or num_args == 6:
+        _rk_callback(*args, **kwargs)
+    else:
+        _rk_mesh(*args, **kwargs)
 
-    if len(args) == 6:
-        particles, tableau, velocity_callback, relocation_callback, t, dt \
-            = args
-        _cpp.rk(particles._cpp_object, tableau._cpp_object,
-                velocity(velocity_callback),
-                lambda _: relocation_callback(particles), t, dt)
-        return
 
-    (mesh, tree, global_tree, particles, tableau, velocity_callback, t,
-     dt) = args
+def _velocity(callback: Callable[[float], dolfinx.fem.Function]) -> Callable:
+    return lambda t: callback(t)._cpp_object
+
+
+def _rk_callback(particles, tableau, velocity_callback, relocation_callback,
+                 t, dt) -> None:
+    _cpp.rk(particles._cpp_object, tableau._cpp_object,
+            _velocity(velocity_callback),
+            lambda _: relocation_callback(particles), t, dt)
+
+
+def _rk_mesh(mesh, tree, global_tree, particles, tableau, velocity_callback,
+             t, dt, *, periodic=None, stop_facets=None) -> None:
     kwargs = {"periodic": None if periodic is None else periodic._cpp_object}
     if stop_facets is not None:
         kwargs["stop_facets"] = stop_facets
     _cpp.rk(mesh._cpp_object, tree._cpp_object, global_tree._cpp_object,
             particles._cpp_object, tableau._cpp_object,
-            velocity(velocity_callback), t, dt, **kwargs)
+            _velocity(velocity_callback), t, dt, **kwargs)

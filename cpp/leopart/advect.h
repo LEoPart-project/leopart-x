@@ -10,7 +10,7 @@
 #include <ranges>
 #include <dolfinx.h>
 
-#include "Particles.h"
+#include <leopart/Particles.h>
 #include <leopart/transfer/interpolate.h>
 #include <leopart/common/utils.h>
 #include <leopart/relocate/periodic.h>

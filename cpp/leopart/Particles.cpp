@@ -14,8 +14,8 @@
 #include <ranges>
 #include <spdlog/spdlog.h>
 
-#include "generation.h"
-#include "Particles.h"
+#include <leopart/generation.h>
+#include <leopart/Particles.h>
 #include <leopart/relocate/periodic.h>
 #include <leopart/relocate/records.h>
 #include <leopart/relocate/search.h>

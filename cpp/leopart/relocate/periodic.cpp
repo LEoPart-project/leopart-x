@@ -9,8 +9,8 @@
 #include <memory>
 #include <stdexcept>
 
-#include "periodic.h"
-#include "search.h"
+#include <leopart/relocate/periodic.h>
+#include <leopart/relocate/search.h>
 
 using namespace leopart::relocate;
 

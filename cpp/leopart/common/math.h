@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "utils.h"
+#include <leopart/common/utils.h>
 
 #include <algorithm>
 #include <cmath>

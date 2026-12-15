@@ -5,9 +5,9 @@
 
 #pragma once
 
-#include "containment.h"
-#include "periodic.h"
-#include "sentinels.h"
+#include <leopart/relocate/containment.h>
+#include <leopart/relocate/periodic.h>
+#include <leopart/relocate/sentinels.h>
 
 #include <concepts>
 #include <cstdint>

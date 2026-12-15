@@ -223,6 +223,23 @@ def test_low_storage_rk_does_not_take_stop_facets():
                           stop_facets=np.array([0], dtype=np.int32))
 
 
+def test_rk_takes_its_arguments_by_keyword():
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (2,)))
+    u = dolfinx.fem.Function(V)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
+    xp, p2c = leopart.generation.mesh_fill(mesh, 1, seed=1)
+    ptcls = leopart.Particles(mesh.comm, xp, p2c)
+    tableau = leopart.advect.tableaus.order1.forward_euler()
+    tableau.check_and_create_fields(ptcls)
+    leopart.advect.rk(
+        mesh=mesh, tree=tree, global_tree=global_tree, particles=ptcls,
+        tableau=tableau, velocity_callback=lambda t: u, t=0.0, dt=0.5)
+    leopart.advect.rk(
+        ptcls, tableau, lambda t: u, t=0.0, dt=0.5,
+        relocation_callback=lambda p: p.relocate(mesh, tree, global_tree))
+
+
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_low_storage_step_does_not_read_the_register(dtype):
     # The first stage scales the register by zero, so what an earlier
