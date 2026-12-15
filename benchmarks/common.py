@@ -63,6 +63,7 @@ SIZES = {
 # Timer sections recorded by the C++ code (dolfinx::common::Timer)
 _BBOX = "leopart::Particles::relocate_bbox"
 _INTERPOLATE = "leopart::transfer::transfer_to_particles"
+_GRADIENT = "leopart::transfer::transfer_gradient_to_particles"
 _PROJECT = "leopart::transfer::transfer_to_function"
 _MASS_FORM = "leopart::forms::mass_form"
 _LOAD_FORM = "leopart::forms::load_form"
@@ -88,6 +89,10 @@ LEOPART_TIMERS = [
     f"{_INTERPOLATE} pull back",
     f"{_INTERPOLATE} tabulate",
     f"{_INTERPOLATE} evaluate",
+    _GRADIENT,
+    f"{_GRADIENT} pull back",
+    f"{_GRADIENT} tabulate",
+    f"{_GRADIENT} evaluate",
     _PROJECT,
     f"{_PROJECT} pull back",
     f"{_PROJECT} tabulate",
