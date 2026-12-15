@@ -14,7 +14,7 @@
 #include <iostream>
 #include <limits>
 #include <span>
-#include "Particles.h"
+#include <leopart/Particles.h>
 
 
 namespace leopart::utils

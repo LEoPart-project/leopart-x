@@ -3,18 +3,18 @@
 // License: GNU Lesser GPL version 3 or any later version
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
-#include "Field.h"
-#include "Particles.h"
-#include "advect.h"
-#include "assemble.h"
-#include "balance.h"
-#include "generation.h"
-#include "io.h"
-#include "transfer.h"
-#include "containment.h"
-#include "periodic.h"
-#include "projection.h"
-#include "search.h"
+#include <leopart/Field.h>
+#include <leopart/Particles.h>
+#include <leopart/advect.h>
+#include <leopart/forms/assemble.h>
+#include <leopart/balance.h>
+#include <leopart/generation.h>
+#include <leopart/io.h>
+#include <leopart/transfer/transfer.h>
+#include <leopart/relocate/containment.h>
+#include <leopart/relocate/periodic.h>
+#include <leopart/transfer/pde_projection.h>
+#include <leopart/relocate/search.h>
 
 #include <array>
 #include <concepts>

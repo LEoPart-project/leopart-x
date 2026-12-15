@@ -16,9 +16,9 @@
 
 #include "generation.h"
 #include "Particles.h"
-#include "periodic.h"
-#include "search.h"
-#include "walk.h"
+#include <leopart/relocate/periodic.h>
+#include <leopart/relocate/search.h>
+#include <leopart/relocate/walk.h>
 
 using namespace leopart;
 

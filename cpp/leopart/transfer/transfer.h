@@ -5,11 +5,11 @@
 
 #pragma once
 
-#include "Field.h"
-#include "Particles.h"
-#include "external/quadprog_mdspan/QuadProg++.hh"
-#include "math.h"
-#include "utils.h"
+#include <leopart/Field.h>
+#include <leopart/Particles.h>
+#include <leopart/external/quadprog_mdspan/QuadProg++.hh>
+#include <leopart/common/math.h>
+#include <leopart/common/utils.h>
 
 #include <algorithm>
 #include <array>

@@ -61,10 +61,10 @@ nanobind_add_module(
   cpp
   NB_SUPPRESS_WARNINGS
   NOMINSIZE
-  leopart/cpp/wrapper.cpp
-  leopart/cpp/Particles.cpp
-  leopart/cpp/periodic.cpp
-  leopart/cpp/external/quadprog_mdspan/QuadProg++.cc)
+  python/leopart/wrappers/wrapper.cpp
+  cpp/leopart/Particles.cpp
+  cpp/leopart/relocate/periodic.cpp
+  cpp/leopart/external/quadprog_mdspan/QuadProg++.cc)
 
 if(DOLFINX_VERSION VERSION_GREATER_EQUAL "0.12.0.0")
   target_link_libraries(cpp PRIVATE dolfinx::dolfinx)
@@ -75,9 +75,8 @@ endif()
 target_include_directories(
   cpp SYSTEM PRIVATE ${DOLFINX_WRAPPERS_INCLUDE_DIR} ${MPI4PY_INCLUDE_DIR})
 
-# Note: leopart/cpp is deliberately *not* added as an include directory.
-# Its headers are included with quotes relative to each other, and adding it
-# would let leopart/cpp/math.h shadow the system <math.h>.
+# The headers are included as <leopart/...>
+target_include_directories(cpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cpp)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(cpp PRIVATE -Wall -Wextra -pedantic -Wno-comment)

@@ -11,9 +11,9 @@
 #include <dolfinx.h>
 
 #include "Particles.h"
-#include "transfer.h"
-#include "utils.h"
-#include "periodic.h"
+#include <leopart/transfer/transfer.h>
+#include <leopart/common/utils.h>
+#include <leopart/relocate/periodic.h>
 
 
 namespace leopart
