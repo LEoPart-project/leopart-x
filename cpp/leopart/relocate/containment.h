@@ -21,7 +21,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace leopart::walk
+namespace leopart::relocate
 {
 namespace md = dolfinx::md;
 
@@ -444,4 +444,4 @@ T containment_padding(const dolfinx::mesh::Mesh<T>& mesh)
            : static_cast<T>(gjk_tol);
 }
 
-} // namespace leopart::walk
+} // namespace leopart::relocate

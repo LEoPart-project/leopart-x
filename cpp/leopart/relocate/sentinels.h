@@ -8,7 +8,7 @@
 #include <concepts>
 #include <cstdint>
 
-namespace leopart::walk
+namespace leopart::relocate
 {
 /// In place of the index of a cell, local or global: no cell, e.g. of a
 /// point a search or a walk found in none. Not INVALID_CELL, which marks
@@ -31,4 +31,4 @@ inline constexpr int NO_PROCESS = -1;
 /// code, and CellWalker's walk is measurably slower with the latter.
 constexpr bool exists(std::signed_integral auto index) { return index >= 0; }
 
-} // namespace leopart::walk
+} // namespace leopart::relocate

@@ -517,7 +517,7 @@ void rk(
 /// velocity where it stopped, and the step still ends at the start
 /// position plus the step's increment, stopped again if that is outside.
 ///
-/// @pre walk::CellWalker<T>::supported(mesh), as for
+/// @pre relocate::CellWalker<T>::supported(mesh), as for
 /// Particles::relocate(). On a mesh with gdim above tdim, use the rk()
 /// taking a relocation callback, with Particles::relocate_bbox().
 /// @param stop_facets As for Particles::relocate()
@@ -548,7 +548,7 @@ void rk(
 /// positions, so that the step ends on the side of the domain the
 /// particles crossed to
 ///
-/// @pre walk::CellWalker<T>::supported(mesh), as for
+/// @pre relocate::CellWalker<T>::supported(mesh), as for
 /// Particles::relocate()
 /// @param stop_facets As for the rk() without periodic facets
 template <std::floating_point T, std::floating_point S>
@@ -560,7 +560,7 @@ void rk(
   const Tableau<S>& tableau,
   std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
   const S t, const S dt,
-  const leopart::walk::PeriodicFacetPairing<T>& periodic,
+  const leopart::relocate::PeriodicFacetPairing<T>& periodic,
   std::span<const std::int32_t> stop_facets = {})
 {
   const std::array<std::int32_t, 1> xn{
@@ -628,7 +628,7 @@ void rk(
 /// \p global_tree for particles whose walk fails. Particles are not
 /// stopped at facets (see LowStorageTableau).
 ///
-/// @pre walk::CellWalker<T>::supported(mesh), as for
+/// @pre relocate::CellWalker<T>::supported(mesh), as for
 /// Particles::relocate(). On a mesh with gdim above tdim, use the rk()
 /// taking a relocation callback, with Particles::relocate_bbox().
 template <std::floating_point T, std::floating_point S>
@@ -652,7 +652,7 @@ void rk(
 /// \p periodic. The register is a displacement, so no field is
 /// translated with the positions.
 ///
-/// @pre walk::CellWalker<T>::supported(mesh), as for
+/// @pre relocate::CellWalker<T>::supported(mesh), as for
 /// Particles::relocate()
 template <std::floating_point T, std::floating_point S>
 void rk(
@@ -663,7 +663,7 @@ void rk(
   const LowStorageTableau<S>& tableau,
   std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
   const S t, const S dt,
-  const leopart::walk::PeriodicFacetPairing<T>& periodic)
+  const leopart::relocate::PeriodicFacetPairing<T>& periodic)
 {
   std::function<void(leopart::Particles<T>&)> relocation_callback
     = [&mesh, &tree, &global_tree, &periodic](leopart::Particles<T>& p)

@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 
-namespace leopart::walk
+namespace leopart::relocate
 {
 /// Create the bounding-box trees that Particles::relocate_bbox searches,
 /// and Particles::relocate (and advect::rk) for particles whose walk
@@ -64,7 +64,7 @@ std::pair<dolfinx::geometry::BoundingBoxTree<T>,
           dolfinx::geometry::BoundingBoxTree<T>>
 create_relocation_trees(const dolfinx::mesh::Mesh<T>& mesh)
 {
-  dolfinx::common::Timer timer("leopart::walk::create_relocation_trees");
+  dolfinx::common::Timer timer("leopart::relocate::create_relocation_trees");
   const int tdim = mesh.topology()->dim();
   std::vector<std::int32_t> owned(
     mesh.topology()->index_map(tdim)->size_local());
@@ -307,4 +307,4 @@ ProcessCells locate_on_processes(
   return own;
 }
 
-} // namespace leopart::walk
+} // namespace leopart::relocate

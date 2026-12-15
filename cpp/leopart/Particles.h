@@ -42,7 +42,7 @@ namespace mesh
 
 namespace leopart
 {
-namespace walk
+namespace relocate
 {
   template <std::floating_point T>
   class PeriodicFacetPairing;
@@ -348,9 +348,9 @@ public:
   /// outside the mesh are deleted.
   ///
   /// A particle is in a cell if its reference coordinates are within
-  /// walk::reference_tol (1e-6) of the reference cell, as in relocate(),
+  /// relocate::reference_tol (1e-6) of the reference cell, as in relocate(),
   /// so within a distance relative to the cell's size. On meshes this
-  /// test does not apply to (see walk::ReferenceContainment::supported:
+  /// test does not apply to (see relocate::ReferenceContainment::supported:
   /// with more than one cell type, or gdim above tdim) it is within an
   /// absolute distance of 1e-6 instead. On a mesh of lower gdim than
   /// the particles' positions, a particle with a non-zero component
@@ -372,7 +372,7 @@ public:
   ///
   /// The trees are the caller's to build, once per mesh, and to build
   /// again after the mesh changes, usually with
-  /// walk::create_relocation_trees(); relocation never builds them, and
+  /// relocate::create_relocation_trees(); relocation never builds them, and
   /// nothing checks that they are of \p mesh as it is now. Trees of
   /// another mesh, or of other cells, give wrong results.
   ///
@@ -384,10 +384,10 @@ public:
   ///
   /// @param mesh The mesh
   /// @param tree Tree of the owned cells of \p mesh, and of no others,
-  /// each box padded by at least walk::containment_padding(mesh), as
-  /// walk::create_relocation_trees(mesh) creates it
+  /// each box padded by at least relocate::containment_padding(mesh), as
+  /// relocate::create_relocation_trees(mesh) creates it
   /// @param global_tree tree.create_global_tree(mesh.comm()), as
-  /// walk::create_relocation_trees(mesh) creates it
+  /// relocate::create_relocation_trees(mesh) creates it
   /// @param pidxs Particles to relocate
   /// @note Changes particle indices (see the class description).
   void relocate_bbox(
@@ -430,14 +430,14 @@ public:
   /// positions have changed, searching locally first: each particle
   /// walks from its current cell to neighbouring cells, through the
   /// facet it lies beyond, until a cell contains it (see
-  /// walk::CellWalker).
+  /// relocate::CellWalker).
   ///
   /// The walk passes through ghost cells. A particle whose walk ends in
   /// a ghost cell is handed over to the process owning that cell, with
   /// all its data, and that process continues the walk if the ghost
   /// cell did not contain it. Hand-over goes to neighbouring processes
   /// only, in rounds until no particle is left to hand over. A
-  /// particle's walk visits at most walk::max_walk_steps cells in all,
+  /// particle's walk visits at most relocate::max_walk_steps cells in all,
   /// across processes.
   ///
   /// Particles whose walk fails, for example because they moved further
@@ -472,7 +472,7 @@ public:
   /// reference coordinates, which is on the cell's boundary, keeping
   /// its global ID and data. On a skewed cell that point is not the
   /// nearest in space, nor is it where the particle's path crossed the
-  /// facet (see walk::ReferenceContainment::move_into). The walk leaves
+  /// facet (see relocate::ReferenceContainment::move_into). The walk leaves
   /// through the facet the particle is furthest beyond, and the global
   /// search comes first: a particle it finds in the mesh, e.g. round a
   /// re-entrant corner, goes to the cell found and does not stop. So
@@ -491,7 +491,7 @@ public:
   /// fewer components than the mesh's gdim keeps only those components
   /// of the point.
   ///
-  /// @pre walk::CellWalker<T>::supported(mesh). On a mesh with gdim
+  /// @pre relocate::CellWalker<T>::supported(mesh). On a mesh with gdim
   /// above tdim, use relocate_bbox(); no relocation supports more than
   /// one cell type.
   /// @param stop_facets Facets of \p mesh, local indices, sorted, at
@@ -520,8 +520,8 @@ public:
   /// an owned cell through a facet of \p periodic is translated by the
   /// facet's translation, and walks on from the cell beyond the paired
   /// facet, handed over to the process owning it if another does (see
-  /// walk::PeriodicFacetPairing). Each crossing counts towards the
-  /// walk's limit of walk::max_walk_steps cells.
+  /// relocate::PeriodicFacetPairing). Each crossing counts towards the
+  /// walk's limit of relocate::max_walk_steps cells.
   ///
   /// Only walks cross periodic facets. A particle that falls back to
   /// relocate_bbox, e.g. because it moved further than a walk is
@@ -552,7 +552,7 @@ public:
     const dolfinx::mesh::Mesh<T>& mesh,
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-    const walk::PeriodicFacetPairing<T>& periodic,
+    const relocate::PeriodicFacetPairing<T>& periodic,
     std::span<const std::int32_t> translated_fields,
     std::span<const std::int32_t> pidxs,
     std::span<const std::int32_t> stop_facets = {});
@@ -563,7 +563,7 @@ public:
     const dolfinx::mesh::Mesh<T>& mesh,
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-    const walk::PeriodicFacetPairing<T>& periodic,
+    const relocate::PeriodicFacetPairing<T>& periodic,
     std::span<const std::int32_t> translated_fields);
 
   /// Relocate every particle into the cells of a mesh refined from the
@@ -571,7 +571,7 @@ public:
   /// tested only against the children of its cell, and assigned to the
   /// first that contains it, with the tolerance of relocate_bbox (on
   /// meshes ReferenceContainment does not support, a squared distance of
-  /// at most walk::gjk_tol squared, where relocate_bbox requires less).
+  /// at most relocate::gjk_tol squared, where relocate_bbox requires less).
   /// A particle in no child, e.g. one within tolerance of its cell but
   /// outside it, is assigned to the child it is least far outside,
   /// measured in each child's reference coordinates (or as a physical
@@ -592,7 +592,7 @@ public:
   ///
   /// Afterwards the particles are indexed over the cells of \p mesh.
   /// The relocation trees of the coarse mesh do not apply to \p mesh:
-  /// create those of \p mesh (walk::create_relocation_trees) before
+  /// create those of \p mesh (relocate::create_relocation_trees) before
   /// relocating on it.
   ///
   /// The tolerance is relative to the cell's size, so it is smaller in a
@@ -661,7 +661,7 @@ private:
   /// that process, as described for relocate_bbox(). Afterwards
   /// _search_comm reaches every owner. Collective over the communicator
   /// of \p mesh.
-  walk::ProcessCells
+  relocate::ProcessCells
   find_owners(const dolfinx::mesh::Mesh<T>& mesh,
               const dolfinx::geometry::BoundingBoxTree<T>& tree,
               const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
@@ -669,9 +669,9 @@ private:
 
   /// relocate_bbox_on_proc(), except that a particle in no cell stays
   /// if its entry of \p stop_cells is a cell, an owned cell of a mesh
-  /// walk::ReferenceContainment supports: it moves to the point of that
+  /// relocate::ReferenceContainment supports: it moves to the point of that
   /// cell nearest to it in reference coordinates (see
-  /// walk::ReferenceContainment::move_into), and is assigned to it.
+  /// relocate::ReferenceContainment::move_into), and is assigned to it.
   ///
   /// @param stop_cells Empty, or for each particle of \p pidxs a cell,
   /// or INVALID_CELL to delete it
@@ -697,7 +697,7 @@ private:
     const dolfinx::mesh::Mesh<T>& mesh,
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-    const walk::PeriodicFacetPairing<T>* periodic,
+    const relocate::PeriodicFacetPairing<T>* periodic,
     std::span<const std::int32_t> translated_fields,
     std::span<const std::int32_t> pidxs,
     std::span<const std::int32_t> stop_facets);
