@@ -7,12 +7,15 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
-from common import create_mesh, smooth_function
-from quadrature import evaluate_at_quadrature_particles, quadrature_particles
+from helpers.common import create_mesh, smooth_function
+from helpers.quadrature import (
+    evaluate_at_quadrature_particles,
+    quadrature_particles,
+)
 
 import basix.ufl
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 import ufl
 
 CellType = dolfinx.mesh.CellType
@@ -27,7 +30,7 @@ def assert_gradient(f, p, X, expression=None):
     dtype = mesh.geometry.x.dtype
     exact = evaluate_at_quadrature_particles(
         ufl.grad(f if expression is None else expression), mesh, X)
-    gradient = pyleopart.evaluate_gradient_at_particles(p, f._cpp_object)
+    gradient = leopart.transfer.evaluate_gradient_at_particles(p, f)
     assert gradient.dtype == dtype
     assert gradient.shape == exact.shape
     scale = mesh.comm.allreduce(np.abs(exact).max(initial=0), op=MPI.MAX)
@@ -103,8 +106,8 @@ def test_gradient_of_subfunctions(cell_type):
 
     p.add_field("grad", [gdim + 1, gdim])
     with pytest.raises(RuntimeError, match="mixed"):
-        pyleopart.transfer_gradient_to_particles(
-            p, p.field("grad"), w._cpp_object)
+        leopart.transfer.transfer_gradient_to_particles(
+            p, p.field("grad"), w)
 
 
 def test_transfer_gradient_to_particles():
@@ -114,17 +117,17 @@ def test_transfer_gradient_to_particles():
     p, _X = quadrature_particles(mesh, 3)
     p.add_field("grad", [2, 2])
     p.field("grad").data()[:] = -1
-    pyleopart.transfer_gradient_to_particles(
-        p, p.field("grad"), f._cpp_object)
+    leopart.transfer.transfer_gradient_to_particles(
+        p, p.field("grad"), f)
     assert np.array_equal(
         p.field("grad").data(),
-        pyleopart.evaluate_gradient_at_particles(p, f._cpp_object))
+        leopart.transfer.evaluate_gradient_at_particles(p, f))
 
     # The field holds the gradient and nothing else
     p.add_field("wide", [5])
     with pytest.raises(RuntimeError, match="value size"):
-        pyleopart.transfer_gradient_to_particles(
-            p, p.field("wide"), f._cpp_object)
+        leopart.transfer.transfer_gradient_to_particles(
+            p, p.field("wide"), f)
 
 
 @pytest.mark.parametrize("family", ["RTCF", "RTCE"])
@@ -133,8 +136,8 @@ def test_gradient_of_mapped_basis_needs_affine_cells(family):
     V = dolfinx.fem.functionspace(mesh, (family, 1))
     p, _X = quadrature_particles(mesh, 3)
     with pytest.raises(RuntimeError, match="affine"):
-        pyleopart.evaluate_gradient_at_particles(
-            p, dolfinx.fem.Function(V)._cpp_object)
+        leopart.transfer.evaluate_gradient_at_particles(
+            p, dolfinx.fem.Function(V))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -157,11 +160,11 @@ def test_value_and_gradient_in_one_pass(element, cell_type, dtype):
         V = dolfinx.fem.functionspace(mesh, (family, degree, *shape))
     p, _X = quadrature_particles(mesh, 3)
     f = smooth_function(V, 0)
-    value, gradient = pyleopart.evaluate_value_and_gradient_at_particles(
-        p, f._cpp_object)
+    value, gradient = leopart.transfer.evaluate_value_and_gradient_at_particles(
+        p, f)
     assert value.dtype == dtype
     assert gradient.dtype == dtype
     assert np.array_equal(
-        value, pyleopart.evaluate_at_particles(p, f._cpp_object))
+        value, leopart.transfer.evaluate_at_particles(p, f))
     assert np.array_equal(
-        gradient, pyleopart.evaluate_gradient_at_particles(p, f._cpp_object))
+        gradient, leopart.transfer.evaluate_gradient_at_particles(p, f))

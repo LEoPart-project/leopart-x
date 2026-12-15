@@ -1,4 +1,4 @@
-# Copyright (c) 2020-2023 Chris Richardson, Jakob Maljaars and Nathan Sime
+# Copyright (c) 2020-2026 Chris Richardson, Jakob Maljaars and Nathan Sime
 # This file is part of LEoPart-X, a particle-in-cell package for DOLFIN-X
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
@@ -61,10 +61,17 @@ nanobind_add_module(
   cpp
   NB_SUPPRESS_WARNINGS
   NOMINSIZE
-  leopart/cpp/wrapper.cpp
-  leopart/cpp/Particles.cpp
-  leopart/cpp/periodic.cpp
-  leopart/cpp/external/quadprog_mdspan/QuadProg++.cc)
+  python/leopart/wrappers/module.cpp
+  python/leopart/wrappers/particles.cpp
+  python/leopart/wrappers/generation.cpp
+  python/leopart/wrappers/io.cpp
+  python/leopart/wrappers/transfer.cpp
+  python/leopart/wrappers/forms.cpp
+  python/leopart/wrappers/advect.cpp
+  python/leopart/wrappers/relocate.cpp
+  cpp/leopart/Particles.cpp
+  cpp/leopart/relocate/periodic.cpp
+  cpp/leopart/external/quadprog_mdspan/QuadProg++.cc)
 
 if(DOLFINX_VERSION VERSION_GREATER_EQUAL "0.12.0.0")
   target_link_libraries(cpp PRIVATE dolfinx::dolfinx)
@@ -75,9 +82,8 @@ endif()
 target_include_directories(
   cpp SYSTEM PRIVATE ${DOLFINX_WRAPPERS_INCLUDE_DIR} ${MPI4PY_INCLUDE_DIR})
 
-# Note: leopart/cpp is deliberately *not* added as an include directory.
-# Its headers are included with quotes relative to each other, and adding it
-# would let leopart/cpp/math.h shadow the system <math.h>.
+# The headers are included as <leopart/...>
+target_include_directories(cpp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cpp)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(cpp PRIVATE -Wall -Wextra -pedantic -Wno-comment)

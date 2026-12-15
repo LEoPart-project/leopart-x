@@ -15,7 +15,7 @@ dependencies = ["fenics-dolfinx>=0.11.0,<0.12.0", "numpy"]
 test = ["pytest"]
 
 [tool.scikit-build]
-wheel.packages = ["leopart"]
+wheel.packages = ["python/leopart"]
 cmake.version = ">=3.21"
 logging.level = "INFO"
 build-dir = "build/{wheel_tag}"
@@ -69,7 +69,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["basix", "dolfinx", "ffcx", "ufl"]
+known-first-party = ["basix", "dolfinx", "ffcx", "leopart", "ufl"]
 known-third-party = ["gmsh", "numba", "numpy", "pytest", "pyvista"]
 section-order = [
   "future", "standard-library", "mpi", "third-party", "first-party",

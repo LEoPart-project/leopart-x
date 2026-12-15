@@ -1,4 +1,4 @@
-# Copyright (c) 2023 Nathan Sime
+# Copyright (c) 2023-2026 Nathan Sime
 # This file is part of LEoPart-X, a particle-in-cell package for DOLFIN-X
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
@@ -14,8 +14,7 @@ import numpy as np
 import pytest
 
 import dolfinx
-import leopart.cpp as pyleopart
-import leopart.io
+import leopart
 
 # The files are read back with HDF5's h5dump
 pytestmark = pytest.mark.skipif(
@@ -73,11 +72,11 @@ def test_xdmf_output(tempdir, dtype, gdim):
     mesh = dolfinx.mesh.create_rectangle(
         comm, [[-1.0, -1.0], [1.0, 1.0]], [4, 4],
         cell_type=dolfinx.mesh.CellType.triangle, dtype=dtype)
-    x, p2c = pyleopart.mesh_fill(mesh._cpp_object, 5, seed=1)
+    x, p2c = leopart.generation.mesh_fill(mesh, 5, seed=1)
     if gdim == 3:
         x = np.c_[x, np.zeros_like(x[:, 0])]
     x = np.ascontiguousarray(x[:, :gdim])
-    ptcls = pyleopart.Particles(comm, x, p2c)
+    ptcls = leopart.Particles(comm, x, p2c)
     for name, (field_dtype, value_size) in field_types.items():
         ptcls.add_field(name, [value_size], field_dtype)
 
@@ -130,7 +129,7 @@ def test_xdmf_output_empty_processes(tempdir):
     comm = MPI.COMM_WORLD
     n = 7 if comm.rank == 0 else 0
     x = np.arange(3.0 * n).reshape((n, 3))
-    ptcls = pyleopart.Particles(comm, x, np.zeros(n, dtype=np.int32))
+    ptcls = leopart.Particles(comm, x, np.zeros(n, dtype=np.int32))
     ptcls.add_field("v", [3])
     ptcls.field("v").data()[:] = -x
 

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 
 CELL_TYPES = [dolfinx.mesh.CellType.triangle,
               dolfinx.mesh.CellType.quadrilateral,
@@ -82,10 +82,10 @@ def create_unbalanced_particles(mesh):
     np_per_cell[0:1] = 0
     np_per_cell[1:2] = 2
     np_per_cell[2:3] = 16
-    x, cells = pyleopart.mesh_fill(
-        mesh._cpp_object, np_per_cell, np.arange(num_cells, dtype=np.int32),
+    x, cells = leopart.generation.mesh_fill(
+        mesh, np_per_cell, np.arange(num_cells, dtype=np.int32),
         seed=1)
-    ptcls = pyleopart.Particles(mesh.comm, x, cells)
+    ptcls = leopart.Particles(mesh.comm, x, cells)
     ptcls.add_field("u", [gdim])
     ptcls.add_field("w", [1])
     ptcls.add_field("gid", [1], dtype=np.int64)
@@ -109,8 +109,8 @@ def test_balance_bounds_counts_and_interpolates(cell_type, dtype, deformed):
     offsets0 = ptcls.cell_offsets().copy()
     num_global0 = comm.allreduce(ptcls.num_particles())
 
-    num_deleted, num_added = pyleopart.balance_particles_per_cell(
-        ptcls, mesh._cpp_object, NP_MIN, NP_MAX, [("u", f._cpp_object)])
+    num_deleted, num_added = leopart.balance.particles_per_cell(
+        ptcls, mesh, NP_MIN, NP_MAX, [("u", f)])
 
     assert_on_all_ranks(
         comm, num_deleted == np.sum(np.maximum(n0 - NP_MAX, 0))
@@ -159,8 +159,8 @@ def test_balance_bounds_counts_and_interpolates(cell_type, dtype, deformed):
 
     # As interpolating at every particle gives them
     ptcls.add_field("u_all", [gdim])
-    pyleopart.transfer_to_particles(ptcls, ptcls.field("u_all"),
-                                    f._cpp_object)
+    leopart.transfer.transfer_to_particles(ptcls, ptcls.field("u_all"),
+                                           f)
     assert_on_all_ranks(
         comm, np.allclose(u[new], ptcls.field("u_all").data()[new],
                           rtol=tol, atol=tol),
@@ -171,12 +171,12 @@ def test_balance_bounds_counts_and_interpolates(cell_type, dtype, deformed):
 def test_balance_within_bounds_changes_nothing(dtype):
     mesh = create_mesh(dolfinx.mesh.CellType.triangle, dtype)
     comm = mesh.comm
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, NP_PER_CELL, seed=1)
-    ptcls = pyleopart.Particles(comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, NP_PER_CELL, seed=1)
+    ptcls = leopart.Particles(comm, x, cells)
     gids = ptcls.global_ids().copy()
 
-    changed = pyleopart.balance_particles_per_cell(
-        ptcls, mesh._cpp_object, NP_MIN, NP_MAX)
+    changed = leopart.balance.particles_per_cell(
+        ptcls, mesh, NP_MIN, NP_MAX)
 
     assert_on_all_ranks(
         comm, tuple(changed) == (0, 0)
@@ -190,12 +190,12 @@ def test_balance_fills_positions_with_more_components_than_gdim(dtype):
     mesh = create_mesh(dolfinx.mesh.CellType.quadrilateral, dtype)
     comm = mesh.comm
     f = linear_function(mesh)
-    ptcls = pyleopart.Particles(
+    ptcls = leopart.Particles(
         comm, np.empty((0, 3), dtype=dtype), np.empty(0, dtype=np.int32))
     ptcls.add_field("u", [2])
 
-    pyleopart.balance_particles_per_cell(
-        ptcls, mesh._cpp_object, NP_MIN, NP_MAX, [("u", f._cpp_object)])
+    leopart.balance.particles_per_cell(
+        ptcls, mesh, NP_MIN, NP_MAX, [("u", f)])
 
     x = ptcls.x().data()
     tol = 1e-5 if dtype == np.float32 else 1e-12
@@ -210,9 +210,9 @@ def test_balance_fills_positions_with_more_components_than_gdim(dtype):
 def test_balance_rejects_field_of_another_dtype():
     mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64)
     f = linear_function(mesh)
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, NP_PER_CELL, seed=1)
-    ptcls = pyleopart.Particles(mesh.comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, NP_PER_CELL, seed=1)
+    ptcls = leopart.Particles(mesh.comm, x, cells)
     ptcls.add_field("u", [2], dtype=np.float32)
     with pytest.raises(ValueError, match="value type"):
-        pyleopart.balance_particles_per_cell(
-            ptcls, mesh._cpp_object, NP_MIN, NP_MAX, [("u", f._cpp_object)])
+        leopart.balance.particles_per_cell(
+            ptcls, mesh, NP_MIN, NP_MAX, [("u", f)])

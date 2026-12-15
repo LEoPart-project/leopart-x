@@ -9,10 +9,10 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
-from containment import containment_tol, reference_distance
+from helpers.containment import containment_tol, reference_distance
 
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 
 CELL_TYPES = [dolfinx.mesh.CellType.triangle,
               dolfinx.mesh.CellType.quadrilateral,
@@ -102,8 +102,8 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
     comm, gdim = mesh.comm, mesh.geometry.dim
     axes = [0] if axes == "x" else list(range(gdim))
 
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 5, seed=1)
-    ptcls = pyleopart.Particles(comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
+    ptcls = leopart.Particles(comm, x, cells)
     ids = np.asarray(ptcls.global_ids())
     ptcls.add_field("id", [1], np.int64)
     ptcls.field("id").data()[:, 0] = ids
@@ -111,10 +111,10 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
     ptcls.field("x0").data()[:] = ptcls.x().data()
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, axes, length)
-    periodic = pyleopart.PeriodicFacetPairing(
-        mesh._cpp_object, tree, global_tree, facets, translations)
+    periodic = leopart.relocate.PeriodicFacetPairing(
+        mesh, tree, global_tree, facets, translations)
 
     shift = np.zeros(gdim, dtype=dtype)
     shift[axes] = 0.5 / n
@@ -126,7 +126,7 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
     assert num_crossing > 0
 
     num_fallback = comm.allreduce(
-        ptcls.relocate(mesh._cpp_object, tree, global_tree,
+        ptcls.relocate(mesh, tree, global_tree,
                        periodic=periodic, translated_fields=["x0"]),
         op=MPI.SUM)
     assert num_fallback == 0
@@ -159,11 +159,11 @@ def test_relocate_translates_fields_by_the_translation(dtype):
     mesh.geometry.x[:, 0] += 1.0
     comm, gdim = mesh.comm, mesh.geometry.dim
     fdim = mesh.topology.dim - 1
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 20, seed=1)
-    ptcls = pyleopart.Particles(comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, 20, seed=1)
+    ptcls = leopart.Particles(comm, x, cells)
     ptcls.add_field("u", [gdim])
 
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = [], []
     for side, shift in ((2.0, -1.0), (1.0, 1.0)):
         f = dolfinx.mesh.locate_entities_boundary(
@@ -172,8 +172,8 @@ def test_relocate_translates_fields_by_the_translation(dtype):
         t[:, 0] = shift
         facets.append(f)
         translations.append(t)
-    periodic = pyleopart.PeriodicFacetPairing(
-        mesh._cpp_object, tree, global_tree,
+    periodic = leopart.relocate.PeriodicFacetPairing(
+        mesh, tree, global_tree,
         np.concatenate(facets).astype(np.int32), np.concatenate(translations))
 
     # Not a power of two, so that the positions below 1 use their last
@@ -184,7 +184,7 @@ def test_relocate_translates_fields_by_the_translation(dtype):
                                   op=MPI.SUM)
     assert num_crossing > 0
     assert comm.allreduce(
-        ptcls.relocate(mesh._cpp_object, tree, global_tree,
+        ptcls.relocate(mesh, tree, global_tree,
                        periodic=periodic, translated_fields=["u"]),
         op=MPI.SUM) == 0
     u = np.concatenate(comm.allgather(ptcls.field("u").data()))
@@ -208,23 +208,23 @@ def test_relocate_crosses_to_processes_that_are_not_neighbours(cell_type,
     mesh = create_box(cell_type, dtype, n, length)
     tdim = mesh.topology.dim
 
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 5, seed=1)
-    ptcls = pyleopart.Particles(comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
+    ptcls = leopart.Particles(comm, x, cells)
     ptcls.add_field("rank", [1], np.int32)
     ptcls.field("rank").data()[:] = comm.rank
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, [0], length)
-    periodic = pyleopart.PeriodicFacetPairing(
-        mesh._cpp_object, tree, global_tree, facets, translations)
+    periodic = leopart.relocate.PeriodicFacetPairing(
+        mesh, tree, global_tree, facets, translations)
 
     h = length[0] / n[0]
     shift = np.array([0.5 * h, 0.0], dtype=dtype)
     xp = ptcls.x().data()
     xp += shift
     expected = by_id(comm, ptcls, xp.copy())
-    assert ptcls.relocate(mesh._cpp_object, tree, global_tree,
+    assert ptcls.relocate(mesh, tree, global_tree,
                           periodic=periodic) == 0
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))
@@ -262,21 +262,21 @@ def test_relocate_deletes_particles_leaving_through_other_facets(dtype):
     # through them
     mesh = create_box(dolfinx.mesh.CellType.triangle, dtype, 8)
     comm = mesh.comm
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 5, seed=1)
-    ptcls = pyleopart.Particles(comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
+    ptcls = leopart.Particles(comm, x, cells)
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, [0], [1.0, 1.0])
-    periodic = pyleopart.PeriodicFacetPairing(
-        mesh._cpp_object, tree, global_tree, facets, translations)
+    periodic = leopart.relocate.PeriodicFacetPairing(
+        mesh, tree, global_tree, facets, translations)
 
     xp = ptcls.x().data()
     xp[:, 1] += 0.5 / 8
     num_leaving = comm.allreduce(int(np.count_nonzero(xp[:, 1] > 1.0)),
                                  op=MPI.SUM)
     assert num_leaving > 0
-    ptcls.relocate(mesh._cpp_object, tree, global_tree, periodic=periodic)
+    ptcls.relocate(mesh, tree, global_tree, periodic=periodic)
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
         == num_particles - num_leaving
 
@@ -287,20 +287,20 @@ def test_relocate_subset_crosses_periodic_facets(dtype):
     # every particle does
     mesh = create_box(dolfinx.mesh.CellType.quadrilateral, dtype, 8)
     comm = mesh.comm
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 5, seed=1)
-    ptcls = pyleopart.Particles(comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
+    ptcls = leopart.Particles(comm, x, cells)
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, [0, 1], [1.0, 1.0])
-    periodic = pyleopart.PeriodicFacetPairing(
-        mesh._cpp_object, tree, global_tree, facets, translations)
+    periodic = leopart.relocate.PeriodicFacetPairing(
+        mesh, tree, global_tree, facets, translations)
 
     xp = ptcls.x().data()
     moving = np.flatnonzero(np.any(xp > 1.0 - 0.5 / 8, axis=1)).astype(
         np.int32)
     xp[moving] += 0.5 / 8
-    assert ptcls.relocate(mesh._cpp_object, tree, global_tree, moving,
+    assert ptcls.relocate(mesh, tree, global_tree, moving,
                           periodic=periodic) == 0
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))
@@ -309,30 +309,30 @@ def test_relocate_subset_crosses_periodic_facets(dtype):
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_relocate_checks_translated_fields(dtype):
     mesh = create_box(dolfinx.mesh.CellType.triangle, dtype, 4)
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 1, seed=1)
-    ptcls = pyleopart.Particles(mesh.comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, 1, seed=1)
+    ptcls = leopart.Particles(mesh.comm, x, cells)
     other = np.float64 if dtype == np.float32 else np.float32
     ptcls.add_field("other_type", [2], other)
     ptcls.add_field("other_size", [3])
 
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, [0], [1.0, 1.0])
-    periodic = pyleopart.PeriodicFacetPairing(
-        mesh._cpp_object, tree, global_tree, facets, translations)
+    periodic = leopart.relocate.PeriodicFacetPairing(
+        mesh, tree, global_tree, facets, translations)
     for name in ("other_type", "other_size"):
         with pytest.raises(ValueError, match=f'"{name}"'):
-            ptcls.relocate(mesh._cpp_object, tree, global_tree,
+            ptcls.relocate(mesh, tree, global_tree,
                            periodic=periodic, translated_fields=[name])
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_pairing_with_a_translation_out_of_the_mesh_raises(dtype):
     mesh = create_box(dolfinx.mesh.CellType.triangle, dtype, 4)
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, [0], [1.0, 1.0])
     with pytest.raises(RuntimeError):
-        pyleopart.PeriodicFacetPairing(
-            mesh._cpp_object, tree, global_tree, facets, 2 * translations)
+        leopart.relocate.PeriodicFacetPairing(
+            mesh, tree, global_tree, facets, 2 * translations)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -340,10 +340,10 @@ def test_pairing_with_a_translation_out_of_the_mesh_raises(dtype):
 def test_pairing_keeps_the_facets_of_owned_cells(cell_type, dtype):
     mesh = create_box(cell_type, dtype, 4)
     tdim = mesh.topology.dim
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, [0], [1.0] * tdim)
-    periodic = pyleopart.PeriodicFacetPairing(
-        mesh._cpp_object, tree, global_tree, facets, translations)
+    periodic = leopart.relocate.PeriodicFacetPairing(
+        mesh, tree, global_tree, facets, translations)
     f_to_c = mesh.topology.connectivity(tdim - 1, tdim)
     num_owned = mesh.topology.index_map(tdim).size_local
     owned = [f for f in facets if f_to_c.links(f)[0] < num_owned]
@@ -351,9 +351,9 @@ def test_pairing_keeps_the_facets_of_owned_cells(cell_type, dtype):
     assert periodic.facets().dtype == np.int32
 
 
-TABLEAUS = [pyleopart.tableaus.order1.forward_euler(),
-            pyleopart.tableaus.order4.classic(),
-            pyleopart.tableaus.low_storage.order4.carpenter_kennedy()]
+TABLEAUS = [leopart.advect.tableaus.order1.forward_euler(),
+            leopart.advect.tableaus.order4.classic(),
+            leopart.advect.tableaus.low_storage.order4.carpenter_kennedy()]
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -379,22 +379,22 @@ def test_rk_crosses_periodic_facets(cell_type, tableau, dtype):
     u = dolfinx.fem.Function(V, dtype=dtype)
     u.interpolate(lambda x: np.tile(velocity[:, None], (1, x.shape[1])))
 
-    x, cells = pyleopart.mesh_fill(mesh._cpp_object, 2, seed=1)
-    ptcls = pyleopart.Particles(comm, x, cells)
+    x, cells = leopart.generation.mesh_fill(mesh, 2, seed=1)
+    ptcls = leopart.Particles(comm, x, cells)
     start = by_id(comm, ptcls, ptcls.x().data().copy())
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
     tableau.check_and_create_fields(ptcls)
 
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, axes, length)
-    periodic = pyleopart.PeriodicFacetPairing(
-        mesh._cpp_object, tree, global_tree, facets, translations)
+    periodic = leopart.relocate.PeriodicFacetPairing(
+        mesh, tree, global_tree, facets, translations)
 
     dt, num_steps = 0.5 / n, 2 * n + 1
     for step in range(num_steps):
-        pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls, tableau,
-                     lambda t: u._cpp_object, step * dt, dt,
-                     periodic=periodic)
+        leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
+                          lambda t: u, step * dt, dt,
+                          periodic=periodic)
 
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))

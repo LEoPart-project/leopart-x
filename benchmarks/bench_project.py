@@ -10,7 +10,7 @@ import common
 import numpy as np
 
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 
 
 class Project(common.Benchmark):
@@ -37,8 +37,8 @@ class Project(common.Benchmark):
 
     def run(self, mesh, args, state):
         ptcls = state["ptcls"]
-        pyleopart.transfer_to_function(
-            state["uh"]._cpp_object, ptcls, ptcls.field("v"))
+        leopart.transfer.transfer_to_function(
+            state["uh"], ptcls, ptcls.field("v"))
 
     def config(self, args, state):
         return {"ppc": state["ppc"], "space": "DG", "value_shape": "scalar"}

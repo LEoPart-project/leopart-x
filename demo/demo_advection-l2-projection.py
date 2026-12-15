@@ -1,4 +1,4 @@
-# Copyright (c) 2023 Nathan Sime
+# Copyright (c) 2023-2026 Nathan Sime
 # This file is part of LEoPart-X, a particle-in-cell package for DOLFIN-X
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
@@ -8,7 +8,7 @@ from mpi4py import MPI
 import numpy as np
 
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 import ufl
 
 
@@ -31,17 +31,17 @@ def phi0_f(x):
     return np.sin(np.pi * x[0]) * np.sin(np.pi * x[1])
 
 
-tableau = pyleopart.tableaus.order2.explicit_midpoint()
+tableau = leopart.advect.tableaus.order2.explicit_midpoint()
 t_max = 2.0 * np.pi
 n_steps_vals = np.array([20, 40], dtype=int)
 l2_errors = np.zeros_like(n_steps_vals, dtype=np.double)
 
 dt_vals = t_max / n_steps_vals
 for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
-    xp, p2cell = pyleopart.mesh_fill(mesh._cpp_object, 15)
+    xp, p2cell = leopart.generation.mesh_fill(mesh, 15)
     xp = np.c_[xp, np.zeros_like(xp[:, 0])]
     pprint(f"num paticles: {xp.shape[0]}")
-    ptcls = pyleopart.Particles(mesh.comm, xp, p2cell)
+    ptcls = leopart.Particles(mesh.comm, xp, p2cell)
     tableau.check_and_create_fields(ptcls)
 
     V = dolfinx.fem.functionspace(
@@ -56,12 +56,12 @@ for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
     phi0.interpolate(phi0_f)
 
     ptcls.add_field("phi", [1])
-    pyleopart.transfer_to_particles(
-        ptcls, ptcls.field("phi"), phi0._cpp_object)
+    leopart.transfer.transfer_to_particles(
+        ptcls, ptcls.field("phi"), phi0)
 
     # Bounding-box trees for particles relocation cannot find by walking.
     # The mesh does not change, so they are created once.
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     t = 0.0
     for j in range(n_steps):
         t += dt
@@ -71,11 +71,11 @@ for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
             u.x.array[:] *= -1
             u.x.scatter_forward()
 
-        pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls, tableau,
-                     lambda _t, u=u: u._cpp_object, t, dt)
+        leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
+                          lambda _t, u=u: u, t, dt)
 
     phi1 = dolfinx.fem.Function(DG0)
-    pyleopart.transfer_to_function(phi1._cpp_object, ptcls, ptcls.field("phi"))
+    leopart.transfer.transfer_to_function(phi1, ptcls, ptcls.field("phi"))
 
     l2_error = mesh.comm.allreduce(
         dolfinx.fem.assemble_scalar(

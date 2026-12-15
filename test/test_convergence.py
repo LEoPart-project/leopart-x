@@ -1,4 +1,4 @@
-# Copyright (c) 2023 Nathan Sime
+# Copyright (c) 2023-2026 Nathan Sime
 # This file is part of LEoPart-X, a particle-in-cell package for DOLFIN-X
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
@@ -9,25 +9,25 @@ import numpy as np
 import pytest
 
 import dolfinx
-import leopart.cpp as pyleopart
+import leopart
 import ufl
 
 tableaus = [
-    pyleopart.tableaus.order2.generic_alpha(0.5),
-    pyleopart.tableaus.order2.explicit_midpoint(),
-    pyleopart.tableaus.order2.heun(),
-    pyleopart.tableaus.order2.ralston(),
-    pyleopart.tableaus.order3.generic_alpha(0.5),
-    pyleopart.tableaus.order3.heun(),
-    pyleopart.tableaus.order3.wray(),
-    pyleopart.tableaus.order3.ralston(),
-    pyleopart.tableaus.order3.ssp(),
-    pyleopart.tableaus.order4.classic(),
-    pyleopart.tableaus.order4.kutta1901(),
-    pyleopart.tableaus.order4.ralston(),
-    pyleopart.tableaus.low_storage.order2.heun(),
-    pyleopart.tableaus.low_storage.order3.williamson(),
-    pyleopart.tableaus.low_storage.order4.carpenter_kennedy(),
+    leopart.advect.tableaus.order2.generic_alpha(0.5),
+    leopart.advect.tableaus.order2.explicit_midpoint(),
+    leopart.advect.tableaus.order2.heun(),
+    leopart.advect.tableaus.order2.ralston(),
+    leopart.advect.tableaus.order3.generic_alpha(0.5),
+    leopart.advect.tableaus.order3.heun(),
+    leopart.advect.tableaus.order3.wray(),
+    leopart.advect.tableaus.order3.ralston(),
+    leopart.advect.tableaus.order3.ssp(),
+    leopart.advect.tableaus.order4.classic(),
+    leopart.advect.tableaus.order4.kutta1901(),
+    leopart.advect.tableaus.order4.ralston(),
+    leopart.advect.tableaus.low_storage.order2.heun(),
+    leopart.advect.tableaus.low_storage.order3.williamson(),
+    leopart.advect.tableaus.low_storage.order4.carpenter_kennedy(),
 ]
 
 
@@ -61,12 +61,12 @@ def test_l2_project_convergence(tableau, dtype, cell_type):
     l2_errors = np.zeros_like(n_steps_vals, dtype=np.double)
 
     mesh = create_mesh(cell_type, dtype, 8)
-    tree, global_tree = pyleopart.create_relocation_trees(mesh._cpp_object)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     dt_vals = t_max / n_steps_vals
     for run_num, (dt, n_steps) in enumerate(zip(dt_vals, n_steps_vals)):
-        xp, p2cell = pyleopart.mesh_fill(mesh._cpp_object, 15, seed=1)
+        xp, p2cell = leopart.generation.mesh_fill(mesh, 15, seed=1)
         xp = np.c_[xp, np.zeros_like(xp[:, 0])]
-        ptcls = pyleopart.Particles(mesh.comm, xp, p2cell)
+        ptcls = leopart.Particles(mesh.comm, xp, p2cell)
         tableau.check_and_create_fields(ptcls)
 
         V = dolfinx.fem.functionspace(
@@ -82,8 +82,8 @@ def test_l2_project_convergence(tableau, dtype, cell_type):
         phi0.interpolate(phi0_f)
 
         ptcls.add_field("phi", [1])
-        pyleopart.transfer_to_particles(
-            ptcls, ptcls.field("phi"), phi0._cpp_object)
+        leopart.transfer.transfer_to_particles(
+            ptcls, ptcls.field("phi"), phi0)
 
         t = 0.0
         for j in range(n_steps):
@@ -92,12 +92,12 @@ def test_l2_project_convergence(tableau, dtype, cell_type):
                 u.x.array[:] *= -1
                 u.x.scatter_forward()
 
-            pyleopart.rk(mesh._cpp_object, tree, global_tree, ptcls,
-                         tableau, lambda _t, u=u: u._cpp_object, t, dt)
+            leopart.advect.rk(mesh, tree, global_tree, ptcls,
+                              tableau, lambda _t, u=u: u, t, dt)
 
         phi1 = dolfinx.fem.Function(DG0)
-        pyleopart.transfer_to_function(phi1._cpp_object, ptcls,
-                                       ptcls.field("phi"))
+        leopart.transfer.transfer_to_function(phi1, ptcls,
+                                              ptcls.field("phi"))
 
         l2_error = mesh.comm.allreduce(
             dolfinx.fem.assemble_scalar(
