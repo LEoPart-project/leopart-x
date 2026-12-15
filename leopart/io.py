@@ -4,6 +4,7 @@
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
 import pathlib
+import types
 import typing
 import xml.etree.ElementTree as ET
 
@@ -15,7 +16,7 @@ import leopart.cpp
 
 
 def _data_item(parent: ET.Element, num_rows: int, num_cols: int,
-               dtype: np.dtype, path: str):
+               dtype: np.dtype, path: str) -> None:
     item = ET.SubElement(parent, "DataItem")
     item.attrib["Dimensions"] = f"{num_rows} {num_cols}"
     item.attrib["NumberType"] = "Float" if dtype.kind == "f" else "Int"
@@ -27,7 +28,7 @@ def _data_item(parent: ET.Element, num_rows: int, num_cols: int,
 class XDMFParticlesFile:
 
     def __init__(self, comm: MPI.Intracomm, filename: str | pathlib.Path,
-                 mode: str = "w"):
+                 mode: str = "w") -> None:
         """
         Particles written at a sequence of times to an HDF5 file, with an
         XDMF file indexing it for visualisation.
@@ -64,7 +65,7 @@ class XDMFParticlesFile:
         self._h5 = leopart.cpp.open_hdf5_file(
             comm, str(self.h5_filename), mode)
 
-    def close(self):
+    def close(self) -> None:
         """
         Close the file. Collective.
         """
@@ -72,13 +73,15 @@ class XDMFParticlesFile:
             leopart.cpp.close_hdf5_file(self._h5)
             self._h5 = None
 
-    def __enter__(self):
+    def __enter__(self) -> typing.Self:
         return self
 
-    def __exit__(self, exc_type, exc_value, traceback):
+    def __exit__(self, exc_type: type[BaseException] | None,
+                 exc_value: BaseException | None,
+                 traceback: types.TracebackType | None) -> None:
         self.close()
 
-    def _write_xml(self):
+    def _write_xml(self) -> None:
         ET.indent(self._xdmf, space="\t", level=0)
         with self.filename.open("w") as outfile:
             outfile.write(
@@ -91,7 +94,7 @@ class XDMFParticlesFile:
             particles: leopart.cpp.Particles_float32
             | leopart.cpp.Particles_float64,
             t: float,
-            field_names: typing.Sequence[str] = ()):
+            field_names: typing.Sequence[str] = ()) -> None:
         """
         Write the particles' positions and global IDs, and the named
         fields, as the next step. Collective.
@@ -128,7 +131,8 @@ class XDMFParticlesFile:
         _data_item(geometry, num_global, x.value_size, x.data().dtype,
                    f"{h5_group}/x")
 
-        def add_attribute(name, value_size, dtype, path):
+        def add_attribute(name: str, value_size: int, dtype: np.dtype,
+                          path: str) -> None:
             attribute = ET.SubElement(grid, "Attribute")
             attribute.attrib["Name"] = name
             attribute.attrib["AttributeType"] = (

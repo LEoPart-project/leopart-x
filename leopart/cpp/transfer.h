@@ -15,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <dolfinx.h>
+#include <functional>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -239,8 +240,9 @@ private:
 ///
 /// The basis is that of the reference cell, without derivatives, DoF
 /// transformations or a push-forward, and of a blocked element it is
-/// the scalar basis. Work memory is that of one batch, whatever the
-/// number of particles.
+/// the scalar basis. Several elements may be tabulated at the same
+/// particles, which are pulled back once. Work memory is that of one
+/// batch, whatever the number of particles.
 ///
 /// It sees nothing of the particles' data, and nothing of what is done
 /// with a cell: whoever loads the batch also visits its cells.
@@ -270,14 +272,34 @@ public:
                  std::span<const std::int32_t> offsets, const Field<U>& x,
                  const std::string& timer_name,
                  double tol = leopart::utils::newton_tol<U>(), int maxit = 15)
-      : _element(element), _offsets(offsets),
-        _num_indexed_cells(static_cast<std::int32_t>(offsets.size()) - 1),
-        _tdim(mesh.topology()->dim()),
-        _basis_size(element.space_dimension() / element.block_size()
-                    * element.reference_value_size()),
-        _pull(mesh, x, tol, maxit), _timer_pull_back(timer_name + " pull back"),
-        _timer_tabulate(timer_name + " tabulate")
+      : TabulatedBatch(mesh, std::vector{std::cref(element)}, offsets, x,
+                       timer_name, tol, maxit)
   {
+  }
+
+  /// As for one element, tabulating each of several elements, none of
+  /// them mixed
+  /// @param elements The elements to tabulate, which must outlive this
+  /// object
+  TabulatedBatch(
+      const dolfinx::mesh::Mesh<U>& mesh,
+      const std::vector<
+          std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>&
+          elements,
+      std::span<const std::int32_t> offsets, const Field<U>& x,
+      const std::string& timer_name,
+      double tol = leopart::utils::newton_tol<U>(), int maxit = 15)
+      : _elements(elements), _offsets(offsets),
+        _num_indexed_cells(static_cast<std::int32_t>(offsets.size()) - 1),
+        _tdim(mesh.topology()->dim()), _pull(mesh, x, tol, maxit),
+        _timer_pull_back(timer_name + " pull back"),
+        _timer_tabulate(timer_name + " tabulate"), _phi_b(elements.size())
+  {
+    for (const dolfinx::fem::FiniteElement<U>& element : elements)
+    {
+      _basis_size.push_back(element.space_dimension() / element.block_size()
+                            * element.reference_value_size());
+    }
   }
 
   /// Load the batch that starts at a cell: pull its particles back and
@@ -299,7 +321,6 @@ public:
     if (batch_np == 0)
       return c1;
     _X_b.resize(batch_np * _tdim);
-    _phi_b.resize(batch_np * _basis_size);
 
     _timer_pull_back.resume();
     for (std::int32_t c = c0; c < c1; ++c)
@@ -315,7 +336,11 @@ public:
     _timer_pull_back.stop();
 
     _timer_tabulate.resume();
-    _element.tabulate(_phi_b, _X_b, {batch_np, _tdim}, 0);
+    for (std::size_t e = 0; e < _elements.size(); ++e)
+    {
+      _phi_b[e].resize(batch_np * _basis_size[e]);
+      _elements[e].get().tabulate(_phi_b[e], _X_b, {batch_np, _tdim}, 0);
+    }
     _timer_tabulate.stop();
     return c1;
   }
@@ -327,13 +352,16 @@ public:
     return _offsets[std::min(c, _num_indexed_cells)];
   }
 
-  /// The basis at the particles of a cell of the loaded batch, shape
-  /// (number of particles, number of basis functions, reference value
-  /// size), row major
-  std::span<const U> basis(std::int32_t c) const
+  /// The basis of an element at the particles of a cell of the loaded
+  /// batch, shape (number of particles, number of basis functions,
+  /// reference value size), row major
+  /// @param c The cell
+  /// @param e The element, by its place among those tabulated
+  std::span<const U> basis(std::int32_t c, std::size_t e = 0) const
   {
-    return std::span<const U>(_phi_b.data() + (begin(c) - _p0) * _basis_size,
-                              (begin(c + 1) - begin(c)) * _basis_size);
+    return std::span<const U>(
+        _phi_b[e].data() + (begin(c) - _p0) * _basis_size[e],
+        (begin(c + 1) - begin(c)) * _basis_size[e]);
   }
 
   /// The reference coordinates of the particles of a cell of the loaded
@@ -349,17 +377,20 @@ public:
   CellPullBack<U>& pull_back() { return _pull; }
 
 private:
-  const dolfinx::fem::FiniteElement<U>& _element;
+  std::vector<std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>
+      _elements;
   std::span<const std::int32_t> _offsets;
   std::int32_t _num_indexed_cells;
-  std::size_t _tdim, _basis_size;
+  std::size_t _tdim;
+  std::vector<std::size_t> _basis_size;
   CellPullBack<U> _pull;
   SectionTimer _timer_pull_back, _timer_tabulate;
 
   // The loaded batch: its first particle, its particles' reference
-  // coordinates and the basis at them
+  // coordinates and the basis of each element at them
   std::int32_t _p0 = 0;
-  std::vector<U> _X_b, _phi_b;
+  std::vector<U> _X_b;
+  std::vector<std::vector<U>> _phi_b;
 };
 
 namespace impl

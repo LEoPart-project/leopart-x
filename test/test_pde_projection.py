@@ -379,6 +379,18 @@ def test_singular_cell_raises():
         with pytest.raises(RuntimeError, match="singular in cell 0"):
             assemble_matrix_csr(forms, entity_map, p, spaces[2])
 
+        # A term zeta (psi - psi0)^2 in the objective holds the
+        # projection in the cell
+        W = spaces[0]
+        psi, w = ufl.TrialFunction(W), ufl.TestFunction(W)
+        psi0 = dolfinx.fem.Function(W)
+        psi0.interpolate(lambda x: 1 + x[0])
+        zeta = 1e-6
+        regularised = forms._replace(
+            N=forms.N + zeta * psi * w * ufl.dx,
+            Q=zeta * psi0 * w * ufl.dx)
+        assemble_matrix_csr(regularised, entity_map, p, spaces[2])
+
 
 def test_small_cells_are_not_singular():
     # The constraint's block scales with a cell's volume over the time

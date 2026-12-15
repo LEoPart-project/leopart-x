@@ -14,7 +14,9 @@
 #
 # whose second term, an ordinary integral, decides the function where
 # there are no particles. Its matrix is the sum of a matrix assembled
-# from the particles and one assembled by DOLFINx.
+# from the particles and one assembled by DOLFINx. The field is known on
+# the boundary of the mesh, where it is imposed as a boundary condition
+# on both.
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -39,7 +41,7 @@ mesh = dolfinx.mesh.create_unit_square(
 
 
 def phi_f(x):
-    return np.sin(np.pi * x[0]) * np.sin(np.pi * x[1])
+    return np.sin(np.pi * x[0]) * np.sin(np.pi * x[1]) + x[0]
 
 
 # Particles filling the mesh, but for a disc at its centre
@@ -76,16 +78,34 @@ L_p = leopart.forms.form(m_p * phi_p * v * dp)
 a_dx = dolfinx.fem.form(
     alpha * h**2 * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx)
 
-# Both matrices are assembled into one
+# The field's values on the boundary
+phi_exact = dolfinx.fem.Function(V)
+phi_exact.interpolate(phi_f)
+tdim = mesh.topology.dim
+mesh.topology.create_connectivity(tdim - 1, tdim)
+bc = dolfinx.fem.dirichletbc(phi_exact, dolfinx.fem.locate_dofs_topological(
+    V, tdim - 1, dolfinx.mesh.exterior_facet_indices(mesh.topology)))
+
+# Both matrices are assembled into one, without the rows and columns of
+# the boundary's DoFs. Each sets their diagonal to one: in a PETSc
+# matrix the diagonal is set and not added to, and the matrix is flushed
+# before values are added to it again.
 A = dolfinx.fem.petsc.create_matrix(a_dx)
-dolfinx.fem.petsc.assemble_matrix(A, a_dx)
-leopart.forms.assemble_matrix(A, a_p)
+dolfinx.fem.petsc.assemble_matrix(A, a_dx, [bc])
+A.assemble(PETSc.Mat.AssemblyType.FLUSH)
+leopart.forms.assemble_matrix(A, a_p, [bc])
 A.assemble()
+
+# The right-hand side is lifted for each matrix: what its left out
+# columns multiply, the boundary values, is taken to the right
 b = dolfinx.fem.petsc.create_vector(V)
 with b.localForm() as b_local:
     b_local.set(0)
 leopart.forms.assemble_vector(b, L_p)
+dolfinx.fem.petsc.apply_lifting(b, [a_dx], [[bc]])
+leopart.forms.apply_lifting(b, a_p, [bc])
 b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
+dolfinx.fem.petsc.set_bc(b, [bc])
 
 phi = dolfinx.fem.Function(V)
 ksp = PETSc.KSP().create(mesh.comm)
@@ -101,13 +121,24 @@ phi.x.scatter_forward()
 misfit = mesh.comm.allreduce(leopart.forms.assemble_scalar(
     leopart.forms.form(m_p * (phi - phi_p)**2 * dp)), op=MPI.SUM) ** 0.5
 
-phi_exact = dolfinx.fem.Function(V)
-phi_exact.interpolate(phi_f)
 l2_error = mesh.comm.allreduce(dolfinx.fem.assemble_scalar(
     dolfinx.fem.form((phi - phi_exact)**2 * ufl.dx)), op=MPI.SUM) ** 0.5
 
+# The coordinate in a sum over particles is the position of each
+# particle: the particles' mass and their centre of mass, which is near
+# the centre of the mesh, the disc being there
+x = ufl.SpatialCoordinate(mesh)
+mass = mesh.comm.allreduce(leopart.forms.assemble_scalar(
+    leopart.forms.form(m_p * dp)), op=MPI.SUM)
+centre = [mesh.comm.allreduce(leopart.forms.assemble_scalar(
+    leopart.forms.form(m_p * x[i] * dp)), op=MPI.SUM) / mass
+    for i in range(mesh.geometry.dim)]
+
 pprint(f"Misfit at the particles: {misfit:.3e}", rank=0)
 pprint(f"L2 error over the mesh:  {l2_error:.3e}", rank=0)
+pprint(f"Mass of the particles:   {mass:.6f}", rank=0)
+pprint("Centre of mass:          "
+       + ", ".join(f"{c:.4f}" for c in centre), rank=0)
 
 for obj in (ksp, b, A):
     obj.destroy()
