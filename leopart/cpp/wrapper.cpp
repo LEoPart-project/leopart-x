@@ -693,6 +693,21 @@ void declare_particles(nb::module_& m)
         "As transfer_to_particles, setting field to field_scale * field "
         "+ f_scale * f at the particles in one pass. With field_scale "
         "zero the field is not read.");
+  m.def("transfer_gradient_to_particles",
+        [](const Particles<T>& pax, Field<T>& field,
+           std::shared_ptr<dolfinx::fem::Function<T>> f)
+        {
+          leopart::transfer::transfer_gradient_to_particles<T, T>(pax, field,
+                                                                  f);
+        },
+        nb::arg("particles"), nb::arg("field"), nb::arg("f"),
+        "Set field to the gradient of f at the particles. The field has "
+        "the value size of f times the geometric dimension of the mesh, "
+        "each component of f followed by its derivative in each "
+        "direction, as ufl.grad(f) has. f is as for "
+        "transfer_to_particles, except that a space whose basis is not "
+        "mapped from the reference cell by the identity, such as "
+        "Raviart-Thomas, is supported on affine cells only.");
   m.def("transfer_to_function",
         [](std::shared_ptr<dolfinx::fem::Function<T>> f,
            const Particles<T>& pax,
@@ -774,7 +789,7 @@ void declare_particles(nb::module_& m)
              std::shared_ptr<const dolfinx::fem::FunctionSpace<T>>>& spaces,
            std::shared_ptr<const dolfinx::mesh::Mesh<T>> mesh,
            const Particles<T>& pax, std::uintptr_t integrand,
-           nb::list coefficients)
+           nb::list coefficients, std::array<bool, 2> gradients)
         {
           // Views of the arrays, which a conversion would not give.
           // The rows of an array may be the leading columns of a wider
@@ -808,10 +823,11 @@ void declare_particles(nb::module_& m)
             spaces, mesh, pax,
             reinterpret_cast<leopart::assemble::integrand_fn<T, T>>(
               integrand),
-            data);
+            data, gradients);
         },
         nb::arg("spaces"), nb::arg("mesh"), nb::arg("particles"),
         nb::arg("integrand"), nb::arg("coefficients"),
+        nb::arg("gradients") = std::array<bool, 2>{false, false},
         nb::keep_alive<0, 3>(), nb::keep_alive<0, 5>(),
         "The form of the sum over the particles of an integrand given at "
         "a point, as a DOLFINx C++ form: bilinear with two spaces (test, "
@@ -825,7 +841,10 @@ void declare_particles(nb::module_& m)
         "leading columns of a wider one, as particles.x().data()[:, :2] "
         "is of the positions. Each space is as for mass_form, or a "
         "mixed space of such spaces, whose components are the blocks of "
-        "its spaces. Assemble "
+        "its spaces. gradients tells, for the test and for the trial "
+        "function, whether the kernel is in its gradient too: its tensor "
+        "then has the function's components once for the value and once "
+        "more for the derivative in each direction. Assemble "
         "it with the coefficients of cell_coefficients and the constants "
         "that the kernel reads. It holds views of the particles and of "
         "the arrays as they are now. See leopart.forms.form, which "
@@ -848,6 +867,57 @@ void declare_particles(nb::module_& m)
         nb::arg("particles"), nb::arg("f"),
         "The function at the particles, as transfer_to_particles gives "
         "it, in a new array of shape (number of particles, value size).");
+
+  m.def("evaluate_gradient_at_particles",
+        [](const Particles<T>& pax,
+           std::shared_ptr<const dolfinx::fem::Function<T>> f)
+        {
+          const std::size_t num_particles = pax.num_particles();
+          std::span<const std::size_t> value_shape
+            = f->function_space()->element()->value_shape();
+          std::vector<std::size_t> shape(value_shape.begin(),
+                                         value_shape.end());
+          shape.push_back(f->function_space()->mesh()->geometry().dim());
+          Field<T> values("", shape, num_particles);
+          leopart::transfer::transfer_gradient_to_particles<T, T>(pax, values,
+                                                                  f);
+          const std::size_t value_size = values.value_size();
+          std::span<const T> data = values.data();
+          return as_nbarray(std::vector<T>(data.begin(), data.end()),
+                            {num_particles, value_size});
+        },
+        nb::arg("particles"), nb::arg("f"),
+        "The gradient of the function at the particles, as "
+        "transfer_gradient_to_particles gives it, in a new array of "
+        "shape (number of particles, value size * geometric dimension).");
+
+  m.def("evaluate_value_and_gradient_at_particles",
+        [](const Particles<T>& pax,
+           std::shared_ptr<const dolfinx::fem::Function<T>> f)
+        {
+          const std::size_t num_particles = pax.num_particles();
+          std::span<const std::size_t> value_shape
+            = f->function_space()->element()->value_shape();
+          std::vector<std::size_t> shape(value_shape.begin(),
+                                         value_shape.end());
+          Field<T> values("", shape, num_particles);
+          shape.push_back(f->function_space()->mesh()->geometry().dim());
+          Field<T> gradients("", shape, num_particles);
+          leopart::transfer::transfer_value_and_gradient_to_particles<T, T>(
+            pax, values, gradients, f);
+          std::span<const T> u = values.data();
+          std::span<const T> g = gradients.data();
+          return std::pair(
+            as_nbarray(std::vector<T>(u.begin(), u.end()),
+                       {num_particles, values.value_size()}),
+            as_nbarray(std::vector<T>(g.begin(), g.end()),
+                       {num_particles, gradients.value_size()}));
+        },
+        nb::arg("particles"), nb::arg("f"),
+        "The function and its gradient at the particles, as "
+        "evaluate_at_particles and evaluate_gradient_at_particles give "
+        "them, with the particles pulled back to their cells once for "
+        "both.");
 
   // Static condensation of the PDE-constrained projection
   using StaticCondensation = leopart::projection::StaticCondensation<T, T>;
