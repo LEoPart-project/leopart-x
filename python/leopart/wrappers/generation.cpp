@@ -30,10 +30,7 @@ void declare_generation(nb::module_& m)
         },
         nb::arg("mesh"), nb::arg("np_per_cell"),
         nb::arg("seed").none() = nb::none(),
-        nb::arg("key") = leopart::generation::CellKey::original_index,
-        "Generate np_per_cell particles at random positions in each "
-        "owned cell, as mesh_fill(mesh, np_per_cell, cells, seed, key) "
-        "does.");
+        nb::arg("key") = leopart::generation::CellKey::original_index);
   m.def("mesh_fill",
         [](const dolfinx::mesh::Mesh<T>& mesh,
            array_view<std::int32_t> np_per_cell,
@@ -48,23 +45,7 @@ void declare_generation(nb::module_& m)
         },
         nb::arg("mesh"), nb::arg("np_per_cell").noconvert(),
         nb::arg("cells").noconvert(), nb::arg("seed").none() = nb::none(),
-        nb::arg("key") = leopart::generation::CellKey::original_index,
-        "Generate np_per_cell[i] particles at random positions in each "
-        "cells[i], both int32 arrays. Returns the positions, shape "
-        "(num_particles, gdim), and their cells, an int32 array. A "
-        "cell's particles depend only on the seed and on the cell's "
-        "key, so a seed gives each cell the same particles, up to "
-        "rounding, whichever other cells are filled; a cell filled "
-        "twice with one seed is given the same particles twice. With "
-        "CellKey.original_index the key is the cell's index in the mesh "
-        "as it was created (mesh.topology.original_cell_index), and a "
-        "seed gives each cell the same particles however the mesh is "
-        "partitioned, unless refinement created the mesh; a topology "
-        "without original indices, such as a submesh's, raises "
-        "RuntimeError. With CellKey.global_index the key is the cell's "
-        "global index, which every topology has and which depends on "
-        "the partition. Without a seed, each call on each process draws "
-        "its own.");
+        nb::arg("key") = leopart::generation::CellKey::original_index);
   m.def("generate_at_dof_coords",
         [](const dolfinx::fem::FunctionSpace<T>& V)
         {
@@ -105,34 +86,16 @@ void declare_generation(nb::module_& m)
           = std::vector<
             std::pair<std::string,
                       std::shared_ptr<dolfinx::fem::Function<T>>>>(),
-        nb::arg("key") = leopart::generation::CellKey::original_index,
-        "Bound the number of particles in each owned cell of mesh. A "
-        "cell holding fewer than np_min is made up to np_min with "
-        "particles at random positions, as an unseeded mesh_fill with "
-        "this key gives them; a cell holding more than np_max is cut "
-        "down to np_max by deleting particles evenly spaced through its "
-        "range of indices. functions lists (field name, function) "
-        "pairs: a new particle's datum of the field is the function at "
-        "the particle, and its data of fields not listed are zero. "
-        "Relocate the particles first. Returns the numbers of particles "
-        "deleted and added on this process. Changes particle indices. "
-        "Collective.");
+        nb::arg("key") = leopart::generation::CellKey::original_index);
 }
 } // namespace
 
 void leopart_wrappers::generation(nb::module_& m)
 {
   // Before the functions that take it as a default argument
-  nb::enum_<leopart::generation::CellKey>(
-    m, "CellKey",
-    "The index of a cell that selects the cell's sequence of random "
-    "points.")
-      .value("original_index",
-             leopart::generation::CellKey::original_index,
-             "The cell's index in the mesh as it was created "
-             "(mesh.topology.original_cell_index)")
-      .value("global_index", leopart::generation::CellKey::global_index,
-             "The cell's global index in the cell index map");
+  nb::enum_<leopart::generation::CellKey>(m, "CellKey")
+      .value("original_index", leopart::generation::CellKey::original_index)
+      .value("global_index", leopart::generation::CellKey::global_index);
 
   declare_generation<float>(m);
   declare_generation<double>(m);
@@ -147,9 +110,7 @@ void leopart_wrappers::generation(nb::module_& m)
           leopart::generation::random_reference_tetrahedron<double>(rng, x);
           return as_nbarray(std::move(x), {n, 3});
         },
-        nb::arg("n"), nb::arg("seed"),
-        "n points at random positions, uniformly distributed, in the "
-        "reference tetrahedron, shape (n, 3).");
+        nb::arg("n"), nb::arg("seed"));
   m.def("random_reference_triangle",
         [](const std::size_t n, const std::size_t seed)
         {
@@ -159,7 +120,5 @@ void leopart_wrappers::generation(nb::module_& m)
           leopart::generation::random_reference_triangle<double>(rng, x);
           return as_nbarray(std::move(x), {n, 2});
         },
-        nb::arg("n"), nb::arg("seed"),
-        "n points at random positions, uniformly distributed, in the "
-        "reference triangle, shape (n, 2).");
+        nb::arg("n"), nb::arg("seed"));
 }

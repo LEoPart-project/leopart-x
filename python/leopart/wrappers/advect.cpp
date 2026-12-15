@@ -17,7 +17,7 @@ namespace
 /// Declare the rk taking a relocation callback, which is the same for
 /// each kind of tableau
 template <std::floating_point T, typename Tableau>
-void declare_rk_callback(nb::module_& m, const char* doc)
+void declare_rk_callback(nb::module_& m)
 {
   m.def("rk",
         [](Particles<T>& ptcls, const Tableau& tableau,
@@ -36,22 +36,15 @@ void declare_rk_callback(nb::module_& m, const char* doc)
         },
         nb::arg("particles"), nb::arg("tableau"),
         nb::arg("velocity_callback"), nb::arg("relocation_callback"),
-        nb::arg("t"), nb::arg("dt"), doc);
+        nb::arg("t"), nb::arg("dt"));
 }
 
 /// Bind rk for particles in a mesh of geometry type T
 template <std::floating_point T>
 void declare_advect(nb::module_& m)
 {
-  declare_rk_callback<T, leopart::advect::Tableau<double>>(
-    m, "Advance the particles one step by a ButcherTableau's method, "
-       "calling relocation_callback(particles) each time their positions "
-       "change.");
-  declare_rk_callback<T, leopart::advect::LowStorageTableau<double>>(
-    m, "Advance the particles one step by a low-storage method, calling "
-       "relocation_callback(particles) each time their positions change. "
-       "The callback must not stop particles at facets (relocate's "
-       "stop_facets): to stop particles, use a ButcherTableau.");
+  declare_rk_callback<T, leopart::advect::Tableau<double>>(m);
+  declare_rk_callback<T, leopart::advect::LowStorageTableau<double>>(m);
   m.def("rk",
         [](const dolfinx::mesh::Mesh<T>& mesh,
            const dolfinx::geometry::BoundingBoxTree<T>& tree,
@@ -81,16 +74,7 @@ void declare_advect(nb::module_& m)
         nb::arg("particles"), nb::arg("tableau"),
         nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
         nb::kw_only(), nb::arg("periodic").none() = nb::none(),
-        nb::arg("stop_facets").noconvert().none() = nb::none(),
-        "Advance the particles one step, relocating them in mesh with "
-        "relocate(mesh, tree, global_tree), with periodic=periodic if "
-        "given, which also translates the step's stored start position, "
-        "and with stop_facets=stop_facets if given, which stops "
-        "particles leaving the mesh through those facets, at a stage or "
-        "at the end of the step, instead of deleting them. "
-        "On a mesh with gdim above tdim, which relocate does not "
-        "support, use rk with a relocation_callback calling "
-        "relocate_bbox.");
+        nb::arg("stop_facets").noconvert().none() = nb::none());
   m.def("rk",
         [](const dolfinx::mesh::Mesh<T>& mesh,
            const dolfinx::geometry::BoundingBoxTree<T>& tree,
@@ -117,14 +101,7 @@ void declare_advect(nb::module_& m)
         nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
         nb::arg("particles"), nb::arg("tableau"),
         nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
-        nb::kw_only(), nb::arg("periodic").none() = nb::none(),
-        "Advance the particles one step by a low-storage method, "
-        "relocating them in mesh with relocate(mesh, tree, global_tree), "
-        "with periodic=periodic if given. Particles are not stopped at "
-        "facets: to stop particles, use a ButcherTableau. "
-        "On a mesh with gdim above tdim, which relocate does not "
-        "support, use rk with a relocation_callback calling "
-        "relocate_bbox.");
+        nb::kw_only(), nb::arg("periodic").none() = nb::none());
 }
 } // namespace
 
@@ -191,13 +168,7 @@ void leopart_wrappers::advect(nb::module_& m)
                                           to_vector(c));
            },
            nb::arg("order"), nb::arg("A").noconvert(),
-           nb::arg("B").noconvert(), nb::arg("c").noconvert(),
-           "A Runge-Kutta method of the given order of accuracy in "
-           "low-storage (2N) form: each stage s sets dx = A[s] dx + dt u "
-           "and x = x + B[s] dx, with u the velocity at time t + c[s] dt, "
-           "so the particles carry the one field dx whatever the number "
-           "of stages. A[0] is stored as zero. Raises RuntimeError if A, B "
-           "and c differ in size or are empty.")
+           nb::arg("B").noconvert(), nb::arg("c").noconvert())
       .def_prop_ro("A", vector_view(&LowStorageTableau::A),
                    nb::rv_policy::reference_internal)
       .def_prop_ro("B", vector_view(&LowStorageTableau::B),
