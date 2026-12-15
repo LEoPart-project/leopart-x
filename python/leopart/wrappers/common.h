@@ -19,7 +19,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -123,17 +122,13 @@ std::vector<std::int32_t> field_handles(const Particles<T>& ptcls,
   return handles;
 }
 
-/// NumPy names of particle_value_types, each after \p prefix, as
-/// "a, b, ... or z"
-inline std::string value_type_names(std::string_view prefix = "")
+/// NumPy names of particle_value_types, as "a, b, ... or z"
+inline std::string value_type_names()
 {
   std::vector<std::string> names;
   leopart::for_each_value_type(
     [&]<class U>()
-    {
-      names.push_back(std::string(prefix)
-                      + std::string(leopart::value_type_name<U>()));
-    });
+    { names.emplace_back(leopart::value_type_name<U>()); });
   std::string list;
   for (std::size_t i = 0; i < names.size(); ++i)
   {

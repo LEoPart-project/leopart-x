@@ -25,14 +25,7 @@ void declare_io(nb::module_& m)
           return leopart::io::write_particles<T>(file, group, ptcls, handles);
         },
         nb::arg("file"), nb::arg("group"), nb::arg("ptcls"),
-        nb::arg("fields"),
-        "Write the particles of every process to the named group of a "
-        "file opened with open_hdf5_file, and flush the file. The group "
-        "is given the datasets x, global_ids and fields/<name> for each "
-        "named field, with a row per particle; an int8 field is written "
-        "as int32. Returns the number of particles written over all "
-        "processes. Collective over the particles' comm, whose processes "
-        "are those the file was opened with.");
+        nb::arg("fields"));
 }
 } // namespace
 
@@ -45,13 +38,8 @@ void leopart_wrappers::io(nb::module_& m)
         [](dolfinx_wrappers::MPICommWrapper comm, const std::string& filename,
            const std::string& mode) -> std::int64_t
         { return leopart::io::open_file(comm.get(), filename, mode); },
-        nb::arg("comm"), nb::arg("filename"), nb::arg("mode"),
-        "Open an HDF5 file for particles on comm, with mode \"w\" to "
-        "create or replace it, \"a\" to add to it or \"r\" to read it. "
-        "Returns its handle, to be closed with close_hdf5_file. "
-        "Collective.");
+        nb::arg("comm"), nb::arg("filename"), nb::arg("mode"));
   m.def("close_hdf5_file",
         [](std::int64_t file) { leopart::io::close_file(file); },
-        nb::arg("file"),
-        "Close a file opened with open_hdf5_file. Collective.");
+        nb::arg("file"));
 }

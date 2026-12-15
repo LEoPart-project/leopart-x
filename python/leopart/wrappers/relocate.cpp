@@ -23,12 +23,7 @@ void declare_relocate(nb::module_& m)
   const std::string type_name(leopart::value_type_name<T>());
 
   const std::string pairing_name = "PeriodicFacetPairing_" + type_name;
-  nb::class_<PeriodicFacetPairing<T>>(
-    m, pairing_name.c_str(),
-    "Periodic boundaries for relocate and rk: exterior facets of a mesh, "
-    "each with a translation. A walk leaving an owned cell through one "
-    "is translated and goes on from the cell beyond the paired facet, on "
-    "whichever process owns it. Create it with PeriodicFacetPairing().")
+  nb::class_<PeriodicFacetPairing<T>>(m, pairing_name.c_str())
     .def(
       "__init__",
       [](PeriodicFacetPairing<T>* self, const dolfinx::mesh::Mesh<T>& mesh,
@@ -50,38 +45,13 @@ void declare_relocate(nb::module_& m)
         return nb::ndarray<const std::int32_t, nb::numpy>(f.data(),
                                                           {f.size()});
       },
-      nb::rv_policy::reference_internal,
-      "Read-only int32 view of the periodic facets of owned cells, "
-      "sorted: those a walk can cross.");
+      nb::rv_policy::reference_internal);
 
   m.def("containment_padding", &leopart::relocate::containment_padding<T>,
-        nb::arg("mesh"),
-        "The least padding of the boxes of a bounding-box tree of mesh's "
-        "cells for relocate_bbox and relocate: the distance from a cell "
-        "within which relocation may treat a point as inside it. "
-        "create_relocation_trees uses it; use it to build trees "
-        "otherwise. Not collective.");
+        nb::arg("mesh"));
 
   m.def("create_relocation_trees",
-        &leopart::relocate::create_relocation_trees<T>, nb::arg("mesh"),
-        "Create the bounding-box trees relocate_bbox, relocate and rk "
-        "search, and return them as (tree, global_tree), DOLFINx C++ "
-        "BoundingBoxTrees to pass to them as they are.\n\n"
-        "Relocation finds the processes that may contain a point in "
-        "global_tree, of one box per process around all its owned cells, "
-        "and each of them the cells that may contain it in its tree, of "
-        "a box per owned cell. It never builds the trees itself, so that "
-        "building them is an explicit cost, paid once per mesh.\n\n"
-        "The trees must be built in a particular way, which relocation "
-        "does not check and which dolfinx.geometry.bb_tree's defaults are "
-        "not: of owned cells only, since a tree that includes ghost cells "
-        "lets two processes both keep a particle, duplicating it; and "
-        "with each box padded by at least containment_padding(mesh), "
-        "since with less, particles near the boundaries of cells may be "
-        "lost. This function builds them so.\n\n"
-        "The trees are of the mesh as it is now: create them again after "
-        "moving the mesh's nodes or replacing the mesh. Collective over "
-        "the mesh's communicator.");
+        &leopart::relocate::create_relocation_trees<T>, nb::arg("mesh"));
 }
 } // namespace
 
@@ -107,21 +77,7 @@ void leopart_wrappers::relocate(nb::module_& m)
           nb::handle cls = single ? nb::type<PeriodicFacetPairing<float>>()
                                   : nb::type<PeriodicFacetPairing<double>>();
           return cls(*args, **kwargs);
-        },
-        "PeriodicFacetPairing(mesh, tree, global_tree, facets, "
-        "translations): periodic boundaries for relocate and rk. facets "
-        "are exterior facets of mesh (int32, local indices, e.g. from "
-        "dolfinx.mesh.locate_entities_boundary), and translations, shape "
-        "(len(facets), gdim) and of the mesh's dtype, how a particle "
-        "leaving through each facet is moved, e.g. by (-1, 0) on x = 1 "
-        "and (1, 0) on x = 0 for a unit square periodic in x. Give both "
-        "sides. tree and global_tree are the mesh's relocation trees "
-        "(create_relocation_trees), searched for each facet's translated "
-        "midpoint. Collective. The pairing is of the mesh as it is now: "
-        "create it again, after the trees, when the mesh moves or is "
-        "replaced. Returns a PeriodicFacetPairing_float32 for a mesh "
-        "of geometry dtype float32, and otherwise a "
-        "PeriodicFacetPairing_float64.");
+        });
 
   // Utility functions
   m.def("create_bbox_pointcloud",
@@ -141,7 +97,5 @@ void leopart_wrappers::relocate(nb::module_& m)
           return dolfinx::geometry::BoundingBoxTree<double>(
             std::move(points));
         },
-        nb::arg("x").noconvert(), nb::arg("indices").noconvert(),
-        "Bounding box tree of the points x, shape (n, 3), each a leaf "
-        "identified by the int32 indices[i].");
+        nb::arg("x").noconvert(), nb::arg("indices").noconvert());
 }
