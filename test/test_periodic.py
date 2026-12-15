@@ -9,7 +9,7 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
-from containment import containment_tol, reference_distance
+from helpers.containment import containment_tol, reference_distance
 
 import dolfinx
 import leopart

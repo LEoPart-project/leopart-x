@@ -7,8 +7,11 @@ from mpi4py import MPI
 
 import numpy as np
 import pytest
-from common import create_mesh, smooth_function
-from quadrature import evaluate_at_quadrature_particles, quadrature_particles
+from helpers.common import create_mesh, smooth_function
+from helpers.quadrature import (
+    evaluate_at_quadrature_particles,
+    quadrature_particles,
+)
 
 import basix.ufl
 import dolfinx
