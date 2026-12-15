@@ -8,7 +8,7 @@
 #include "Field.h"
 #include "Particles.h"
 #include "generation.h"
-#include <leopart/transfer/transfer.h>
+#include <leopart/transfer/interpolate.h>
 #include <leopart/common/utils.h>
 
 #include <array>
@@ -178,5 +178,41 @@ std::array<std::int32_t, 2> particles_per_cell(
                                      initial);
   return {static_cast<std::int32_t>(pidxs_delete.size()),
           static_cast<std::int32_t>(num_new)};
+}
+
+/// The cells that hold fewer particles than their DoFs of a function's
+/// space, in which the cell-local l_2 projection of a particle field
+/// onto the space (transfer::transfer_to_function) is not determined.
+///
+/// @tparam T The function scalar type
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
+/// @param f The finite element function
+/// @param pax The particles
+/// @return The owned cells with too few particles, in increasing order
+template <std::floating_point T, std::floating_point U = T>
+std::vector<std::int32_t> find_deficient_cells(
+  std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
+  const Particles<U>& pax)
+{
+  std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh
+    = f->function_space()->mesh();
+  std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V
+    = f->function_space();
+  const int tdim = mesh->topology()->dim();
+  std::int32_t ncells = mesh->topology()->index_map(tdim)->size_local();
+
+  std::span<const std::int32_t> offsets = pax.cell_offsets();
+
+  std::vector<std::int32_t> deficient_cells;
+  for (std::int32_t c = 0; c < ncells; ++c)
+  {
+    const std::size_t ncdof = V->dofmap()->cell_dofs(c).size();
+    const std::size_t ncp = (c < pax.num_cells())
+      ? offsets[c + 1] - offsets[c] : 0;
+    if (ncp < ncdof)
+      deficient_cells.push_back(c);
+  }
+  return deficient_cells;
 }
 } // namespace leopart::balance

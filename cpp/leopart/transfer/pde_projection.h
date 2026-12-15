@@ -8,7 +8,9 @@
 #include <leopart/Field.h>
 #include <leopart/Particles.h>
 #include <leopart/common/math.h>
-#include "transfer.h"
+#include "l2_projection.h"
+#include "pull_back.h"
+#include <leopart/common/timing.h>
 #include <leopart/common/utils.h>
 
 #include <algorithm>
@@ -36,7 +38,7 @@
 /// \f]
 ///
 /// where \f(M_p\f) and \f(\chi_p\f) are the particles' mass matrix and
-/// load vector on W (see leopart::assemble). The first two unknowns
+/// load vector on W (see leopart::forms). The first two unknowns
 /// couple the DoFs of one cell only, so with
 ///
 /// \f[
@@ -191,7 +193,7 @@ public:
   {
     transfer::check_field_value_size(*_W->element(), field);
     dolfinx::common::Timer timer(timer_name);
-    transfer::SectionTimer timer_condense(timer_name + " condense");
+    utils::SectionTimer timer_condense(timer_name + " condense");
 
     const std::size_t nw = _nw, nk = _nw + _nt;
     const dolfinx::fem::DofMap& w_dofmap = *_W->dofmap();

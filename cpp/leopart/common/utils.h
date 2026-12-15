@@ -11,11 +11,8 @@
 #include <concepts>
 #include <cstdint>
 #include <dolfinx.h>
-#include <iostream>
 #include <limits>
 #include <span>
-#include <leopart/Particles.h>
-
 
 namespace leopart::utils
 {
@@ -26,46 +23,6 @@ namespace md = dolfinx::md;
 /// @tparam d Rank
 template <typename T, std::size_t d>
 using mdspan_t = md::mdspan<T, md::dextents<std::size_t, d>>;
-
-/// @brief Format and print prefixing the message with the source
-/// MPI rank on MPI_COMM_WORLD
-///
-/// @param str Message to print
-inline void print(const std::string str)
-{
-  const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
-  const std::string msg = "[" + std::to_string(rank) + "]: " + str;
-  std::cout << msg << std::endl << std::flush;
-}
-
-/// Format and print
-/// @param[in] span Rank 2 mdspan to format and print.
-/// @param[in] prefix An identifier prefixing the string
-void print_mdspan(
-  const auto span, const std::string prefix = "")
-{
-  const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
-  std::string msg = "[" + std::to_string(rank) + "]: " + prefix + "\n";
-  for (std::size_t i = 0; i < span.extent(0); ++i)
-  {
-    for (std::size_t j = 0; j < span.extent(1); ++j)
-      msg += std::to_string(span(i, j)) + ", ";
-    msg += "\n";
-  }
-  std::cout << msg << std::endl << std::flush;
-}
-
-/// Format and print
-void print_iterable(
-  const auto span, const std::string prefix = "")
-{
-  const int rank = dolfinx::MPI::rank(MPI_COMM_WORLD);
-  std::string msg = "[" + std::to_string(rank) + "]: " + prefix + "\n";
-  for (const auto& item: span)
-    msg += std::to_string(item) + ", ";
-  std::cout << msg << std::endl << std::flush;
-}
-
 
 /// Default tolerance of the Newton solver in non-affine pull-backs to
 /// reference coordinates, which stops when a Newton step is shorter than
