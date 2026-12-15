@@ -6,7 +6,9 @@
 #pragma once
 #include <leopart/Field.h>
 #include <leopart/Particles.h>
+#include <leopart/common/timing.h>
 #include <leopart/common/utils.h>
+#include <leopart/transfer/evaluate.h>
 #include <leopart/transfer/pull_back.h>
 
 #include <algorithm>
@@ -25,6 +27,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace leopart::forms
@@ -66,8 +69,65 @@ struct ParticleValues
   std::size_t stride;
 };
 
+/// A function of the mesh, or its gradient, as a coefficient of a
+/// particle form. It is evaluated at the particles as the form is
+/// assembled, in the pass over the particles that tabulates the basis of
+/// the form's arguments.
+template <std::floating_point T, std::floating_point U>
+struct FunctionValues
+{
+  /// The function, not of a mixed space
+  std::shared_ptr<const dolfinx::fem::Function<T, U>> function;
+
+  /// Whether the coefficient is the function's gradient, each component
+  /// of the value followed by its derivative in each direction, and not
+  /// its value
+  bool gradient;
+};
+
+/// A coefficient of a particle form
+template <std::floating_point T, std::floating_point U>
+using Coefficient = std::variant<ParticleValues<T>, FunctionValues<T, U>>;
+
 namespace impl
 {
+/// The bases that a form's kernel tabulates at the same particles, those
+/// of its arguments and of its functions, each once, and what is
+/// tabulated of each besides the basis
+template <std::floating_point U>
+struct Bases
+{
+  /// The elements, none of them mixed
+  std::vector<std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>
+      elements;
+
+  /// As for transfer::TabulatedBatch, for each element
+  std::vector<transfer::Derivatives> derivatives;
+
+  /// Add the basis of an element, unless it is there already
+  /// @param element The element, which must outlive this object
+  /// @param d What to tabulate of it besides the basis, as well as what
+  /// is asked for already
+  /// @return The place of the basis among the bases
+  std::size_t add(const dolfinx::fem::FiniteElement<U>& element,
+                  transfer::Derivatives d)
+  {
+    const auto it = std::ranges::find_if(
+        elements, [&element](const dolfinx::fem::FiniteElement<U>& e)
+        { return e.basix_element() == element.basix_element(); });
+    const auto i
+        = static_cast<std::size_t>(std::distance(elements.begin(), it));
+    if (it == elements.end())
+    {
+      elements.push_back(std::cref(element));
+      derivatives.push_back(d);
+    }
+    else
+      derivatives[i] = std::max(derivatives[i], d);
+    return i;
+  }
+};
+
 /// What the kernel of a particle form holds: the basis at the particles
 /// of the batch of cells that the assembler is in, and work memory for
 /// one cell.
@@ -142,11 +202,14 @@ struct KernelState
 
   /// Load the batch that starts at a cell, unless the loaded batch
   /// holds the cell and was loaded in this assembly
-  void seek(std::int32_t c)
+  /// @return Whether a batch was loaded, whose cells are [c, c1)
+  bool seek(std::int32_t c)
   {
-    if (c <= last or c >= c1)
+    const bool load = c <= last or c >= c1;
+    if (load)
       c1 = batch.load(c, cells_end);
     last = c;
+    return load;
   }
 
   /// The basis at the particles of the loaded batch
@@ -203,28 +266,46 @@ dolfinx::fem::Form<T, U> cell_form(
 
 /// The integrand of a particle form at one particle: integrand_fn with
 /// the particle's data of the coefficients, on the reference cell.
+///
+/// The coefficients that are functions are evaluated at the particles of
+/// a batch at a time, by load() or seek(), before evaluate() is called
+/// for a particle of the batch.
 template <std::floating_point T, std::floating_point U>
 struct Integrand
 {
   /// @param mesh The mesh of the form
   /// @param pax The particles
   /// @param fn The integrand at a point
-  /// @param coefficients The values at the particles of each
-  /// coefficient that \p fn reads, in its order
+  /// @param coefficients The coefficients that \p fn reads, in its
+  /// order
   /// @param size The size of the tensor that \p fn computes
+  /// @param bases The bases that the batches of load() tabulate, to
+  /// which those of the functions are added
+  /// @param timer_name The time spent evaluating functions is
+  /// registered under this name followed by " evaluate"
   /// @throws std::runtime_error if a coefficient does not have a value
-  /// for each particle
+  /// for each particle, a function is on another mesh or does not
+  /// qualify (see transfer::FunctionEvaluator)
   Integrand(const dolfinx::mesh::Mesh<U>& mesh, const Particles<U>& pax,
             integrand_fn<T, U> fn,
-            const std::vector<ParticleValues<T>>& coefficients,
-            std::size_t size)
-      : coefficients(coefficients), offsets(pax.cell_offsets()),
-        num_indexed_cells(pax.num_cells()), G(size), _fn(fn)
+            const std::vector<Coefficient<T, U>>& coefficients,
+            std::size_t size, Bases<U>& bases, const std::string& timer_name)
+      : offsets(pax.cell_offsets()), num_indexed_cells(pax.num_cells()),
+        G(size), _fn(fn), _timer_evaluate(timer_name + " evaluate")
   {
     const std::size_t num_particles = pax.num_particles();
     std::size_t w_size = 0;
-    for (auto [data, value_size, stride] : coefficients)
+    for (const Coefficient<T, U>& coefficient : coefficients)
     {
+      if (const auto* f = std::get_if<FunctionValues<T, U>>(&coefficient))
+      {
+        add_function(mesh, *f, bases);
+        w_size += _sources.back().value_size;
+        continue;
+      }
+
+      const auto& [data, value_size, stride]
+          = std::get<ParticleValues<T>>(coefficient);
       // The last particle's value ends the data
       const std::size_t extent
           = num_particles > 0 ? (num_particles - 1) * stride + value_size : 0;
@@ -238,6 +319,7 @@ struct Integrand
             + std::to_string(num_particles) + " particles, "
             + std::to_string(stride) + " apart.");
       }
+      _sources.push_back({data.data(), value_size, stride});
       w_size += value_size;
     }
     _w.resize(w_size);
@@ -258,20 +340,92 @@ struct Integrand
     return offsets[std::min(c, num_indexed_cells)];
   }
 
-  /// Set G to the integrand at a particle
+  /// Whether a coefficient is a function, so that load() or seek() is
+  /// needed
+  bool has_functions() const { return !_functions.empty(); }
+
+  /// Evaluate the functions at the particles of a loaded batch
+  /// @param batch The batch, which tabulates the bases that were passed
+  /// to the constructor
+  /// @param c0 The first cell of the batch
+  /// @param c1 The end of the cells of the batch
+  void load(transfer::TabulatedBatch<U>& batch, std::int32_t c0,
+            std::int32_t c1)
+  {
+    if (_functions.empty())
+      return;
+
+    _timer_evaluate.resume();
+    const std::size_t p0 = begin(c0);
+    const std::size_t batch_np = begin(c1) - p0;
+    for (Evaluated& f : _functions)
+    {
+      for (const auto& [source, values] :
+           {std::pair(f.value, &f.value_b), std::pair(f.gradient,
+                                                      &f.gradient_b)})
+      {
+        if (source < 0)
+          continue;
+        values->resize(batch_np * _sources[source].value_size);
+        _sources[source].data = values->data();
+        _sources[source].first = p0;
+      }
+    }
+
+    // Every function at a particle before the next particle, so that
+    // they share its Jacobian
+    const transfer::CellPullBack<U>& pull = batch.pull_back();
+    for (std::int32_t c = c0; c < c1; ++c)
+    {
+      if (begin(c) == begin(c + 1))
+        continue;
+      for (Evaluated& f : _functions)
+        f.evaluator.set_cell(batch, c, f.basis);
+      const std::size_t q0 = begin(c) - p0;
+      transfer::for_each_particle(
+          batch, c, _needs_jacobian,
+          [&](std::size_t p)
+          {
+            for (Evaluated& f : _functions)
+            {
+              const std::size_t value_size = f.evaluator.value_size();
+              if (f.value >= 0)
+              {
+                f.evaluator.value(p, pull,
+                                  f.value_b.data() + (q0 + p) * value_size);
+              }
+              if (f.gradient >= 0)
+              {
+                f.evaluator.gradient(p, pull,
+                                     f.gradient_b.data()
+                                         + (q0 + p) * value_size * _gdim);
+              }
+            }
+          });
+    }
+    _timer_evaluate.stop();
+  }
+
+  /// Load the batch of a kernel's state that holds a cell (see
+  /// KernelState::seek()), and evaluate the functions at its particles
+  void seek(KernelState<U>& state, std::int32_t c)
+  {
+    if (state.seek(c))
+      load(state.batch, c, state.c1);
+  }
+
+  /// Set G to the integrand at a particle, of the loaded batch if
+  /// has_functions()
   /// @param p The particle
   /// @param c The constants of the form
   void evaluate(std::size_t p, const T* c)
   {
     T* w = _w.data();
-    for (auto [data, value_size, stride] : coefficients)
-      w = std::copy_n(data.data() + p * stride, value_size, w);
+    for (const auto& [data, value_size, stride, first] : _sources)
+      w = std::copy_n(data + (p - first) * stride, value_size, w);
     std::ranges::fill(G, 0);
     _fn(G.data(), _w.data(), c, _x.data(), nullptr, nullptr, nullptr);
   }
-
-  /// The values at the particles of the coefficients
-  std::vector<ParticleValues<T>> coefficients;
 
   /// The particles of cell c are [offsets[c], offsets[c + 1])
   std::span<const std::int32_t> offsets;
@@ -283,7 +437,76 @@ struct Integrand
   std::vector<T> G;
 
 private:
+  // Where a coefficient's values are read from: those of particle p are
+  // the value_size entries from (p - first) * stride
+  struct Source
+  {
+    const T* data;
+    std::size_t value_size, stride, first = 0;
+  };
+
+  // A function, with the place of its basis among those of the batch,
+  // the sources that its value and its gradient at the particles of the
+  // loaded batch are, or -1 where it is not asked for, and the memory for
+  // them
+  struct Evaluated
+  {
+    const dolfinx::fem::Function<T, U>* function;
+    transfer::FunctionEvaluator<T, U> evaluator;
+    std::size_t basis;
+    int value = -1, gradient = -1;
+    std::vector<T> value_b = {}, gradient_b = {};
+  };
+
+  // Add a source that is a function, evaluated once for its value and
+  // its gradient if both are coefficients
+  void add_function(const dolfinx::mesh::Mesh<U>& mesh,
+                    const FunctionValues<T, U>& f, Bases<U>& bases)
+  {
+    auto V = f.function->function_space();
+    if (V->mesh().get() != &mesh)
+    {
+      throw std::runtime_error(
+          "A function in a particle form must be on the form's mesh.");
+    }
+    _gdim = mesh.geometry().dim();
+    const int source = static_cast<int>(_sources.size());
+    auto it = std::ranges::find_if(
+        _functions, [&f](const Evaluated& g)
+        {
+          return g.function == f.function.get()
+                 and (f.gradient ? g.gradient : g.value) < 0;
+        });
+    const bool gradient
+        = f.gradient or (it != _functions.end() and it->gradient >= 0);
+
+    // The evaluator refuses a space that does not qualify, before its
+    // basis is added
+    transfer::FunctionEvaluator<T, U> evaluator(f.function, gradient);
+    const std::size_t basis = bases.add(
+        *V->element(), gradient ? transfer::Derivatives::reference
+                                : transfer::Derivatives::none);
+    _needs_jacobian = _needs_jacobian or evaluator.needs_jacobian();
+
+    const std::size_t value_size
+        = evaluator.value_size() * (f.gradient ? _gdim : 1);
+    _sources.push_back({nullptr, value_size, value_size});
+    if (it == _functions.end())
+    {
+      _functions.push_back({f.function.get(), std::move(evaluator), basis});
+      it = std::prev(_functions.end());
+    }
+    else
+      it->evaluator = std::move(evaluator);
+    (f.gradient ? it->gradient : it->value) = source;
+  }
+
+  std::vector<Source> _sources;
+  std::vector<Evaluated> _functions;
+  bool _needs_jacobian = false;
+  std::size_t _gdim = 0;
   integrand_fn<T, U> _fn;
+  utils::SectionTimer _timer_evaluate;
   std::vector<T> _w;
   std::vector<U> _x;
 };
@@ -319,29 +542,24 @@ struct Part
 /// @param parts The parts of the space so far
 /// @param bases The scalar bases that the parts so far refer to, to
 /// which the element's are added unless they are among them
+/// @param derivatives What to tabulate of the element's bases besides
+/// the basis
 /// @throws std::runtime_error if the basis of an element does not
 /// qualify (see transfer::check_scalar_basis)
 template <std::floating_point U>
 void add_parts(
     const dolfinx::fem::FiniteElement<U>& element, std::vector<Part>& parts,
-    std::vector<std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>&
-        bases)
+    Bases<U>& bases, transfer::Derivatives derivatives)
 {
   if (element.is_mixed())
   {
     for (auto& sub_element : element.sub_elements())
-      add_parts(*sub_element, parts, bases);
+      add_parts(*sub_element, parts, bases, derivatives);
     return;
   }
 
   transfer::check_scalar_basis(element, "Assembly of a particle form");
-  const auto it = std::ranges::find_if(
-      bases, [&element](const dolfinx::fem::FiniteElement<U>& e)
-      { return e.basix_element() == element.basix_element(); });
-  const auto basis
-      = static_cast<std::size_t>(std::distance(bases.begin(), it));
-  if (it == bases.end())
-    bases.push_back(std::cref(element));
+  const std::size_t basis = bases.add(element, derivatives);
   const std::size_t bs = element.block_size();
   const std::size_t dof0
       = parts.empty() ? 0

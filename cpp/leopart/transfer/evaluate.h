@@ -79,16 +79,14 @@ public:
   /// @param f The function
   /// @param gradient Whether gradient() is called. The batch then
   /// tabulates the derivatives of the function's element.
-  /// @param e The function's element, by its place among those that the
-  /// batch tabulates
   /// @throws std::runtime_error if the space is mixed, or if the
   /// gradient is asked for of a basis that is not mapped by the identity
   /// and the cells are not affine
   FunctionEvaluator(
       std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>>
           f,
-      bool gradient, std::size_t e = 0)
-      : _f(f), _gradient(gradient), _e(e)
+      bool gradient)
+      : _f(f), _gradient(gradient)
   {
     std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V
         = f->function_space();
@@ -176,7 +174,10 @@ public:
   /// Set the cell that value() and gradient() refer to
   /// @param batch The batch that holds the cell
   /// @param c The cell, which has particles
-  void set_cell(const TabulatedBatch<U>& batch, std::int32_t c)
+  /// @param e The function's element, by its place among those that the
+  /// batch tabulates
+  void set_cell(const TabulatedBatch<U>& batch, std::int32_t c,
+                std::size_t e = 0)
   {
     // The coefficients are gathered by the DoF map's block size, which
     // is the element's, or one in a subspace, whose DoF map lists every
@@ -189,11 +190,11 @@ public:
             = _coefficients[dofs[i] * bs_dof + k];
     _apply_dof_transformation(_cell_coefficients, _cell_info, c, 1);
 
-    _phi = batch.basis(c, _e).data();
+    _phi = batch.basis(c, e).data();
     if (_gradient)
     {
       for (std::size_t k = 0; k < _tdim; ++k)
-        _dphi[k] = batch.basis_derivative(c, k, _e).data();
+        _dphi[k] = batch.basis_derivative(c, k, e).data();
     }
   }
 
@@ -305,7 +306,6 @@ private:
 
   std::shared_ptr<const dolfinx::fem::Function<T, U>> _f;
   bool _gradient, _identity_map;
-  std::size_t _e;
   std::size_t _tdim, _gdim, _bs, _value_size, _space_dimension,
       _reference_value_size, _basis_value_size;
   std::vector<std::array<std::size_t, 2>> _components;

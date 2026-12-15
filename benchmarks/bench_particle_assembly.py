@@ -31,7 +31,8 @@ the field of bench_project.py, so that the records compare with the
 local projection's. The matrix is a dolfinx.la.MatrixCSR.
 
 The particle kernels record the time to pull particles back and to
-tabulate the basis. The rest of a call's time is the kernel's sum over
+tabulate the basis, and the compiled forms that to evaluate functions at
+the particles. The rest of a call's time is the kernel's sum over
 each cell's particles and DOLFINx's insertion."""
 
 import common
