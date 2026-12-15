@@ -232,6 +232,136 @@ private:
   U _detJ = 0;
 };
 
+/// The basis of an element at the particles of a batch of consecutive
+/// cells (see batch_size): load() pulls the batch's particles back to
+/// reference coordinates and tabulates the basis at all of them in one
+/// call, and the cells of the batch are then read one at a time.
+///
+/// The basis is that of the reference cell, without derivatives, DoF
+/// transformations or a push-forward, and of a blocked element it is
+/// the scalar basis. Work memory is that of one batch, whatever the
+/// number of particles.
+///
+/// It sees nothing of the particles' data, and nothing of what is done
+/// with a cell: whoever loads the batch also visits its cells.
+///
+/// @tparam U The geometry type of the mesh and of the particles'
+/// positions
+template <std::floating_point U>
+class TabulatedBatch
+{
+public:
+  /// @param mesh The mesh, which must outlive this object
+  /// @param element The element to tabulate, which must outlive this
+  /// object
+  /// @param offsets The particles of cell c are [offsets[c],
+  /// offsets[c + 1]) of \p x, as Particles holds them. Cells past the
+  /// last that the offsets cover have no particles.
+  /// @param x The particles' positions, which must outlive this object
+  /// @param timer_name The time spent in load() is registered under
+  /// this name followed by " pull back" and " tabulate"
+  /// @param tol Tolerance of the Newton solver used on non-affine cells
+  /// (see utils::newton_tol())
+  /// @param maxit Maximum Newton iterations on non-affine cells
+  /// @throws std::runtime_error if the positions have fewer components
+  /// than the mesh's geometric dimension
+  TabulatedBatch(const dolfinx::mesh::Mesh<U>& mesh,
+                 const dolfinx::fem::FiniteElement<U>& element,
+                 std::span<const std::int32_t> offsets, const Field<U>& x,
+                 const std::string& timer_name,
+                 double tol = leopart::utils::newton_tol<U>(), int maxit = 15)
+      : _element(element), _offsets(offsets),
+        _num_indexed_cells(static_cast<std::int32_t>(offsets.size()) - 1),
+        _tdim(mesh.topology()->dim()),
+        _basis_size(element.space_dimension() / element.block_size()
+                    * element.reference_value_size()),
+        _pull(mesh, x, tol, maxit), _timer_pull_back(timer_name + " pull back"),
+        _timer_tabulate(timer_name + " tabulate")
+  {
+  }
+
+  /// Load the batch that starts at a cell: pull its particles back and
+  /// tabulate the basis at them. The batch loaded before is lost.
+  ///
+  /// @param c0 The first cell of the batch
+  /// @param cells_end The batch ends before this cell
+  /// @return The end of the batch: its cells are [\p c0, the returned
+  /// cell)
+  /// @throws std::runtime_error if the pull-back of a particle on a
+  /// non-affine cell does not converge
+  std::int32_t load(std::int32_t c0, std::int32_t cells_end)
+  {
+    std::int32_t c1 = c0 + 1;
+    while (c1 < cells_end and begin(c1 + 1) - begin(c0) <= batch_size)
+      ++c1;
+    _p0 = begin(c0);
+    const std::size_t batch_np = begin(c1) - _p0;
+    if (batch_np == 0)
+      return c1;
+    _X_b.resize(batch_np * _tdim);
+    _phi_b.resize(batch_np * _basis_size);
+
+    _timer_pull_back.resume();
+    for (std::int32_t c = c0; c < c1; ++c)
+    {
+      const std::int32_t q0 = begin(c);
+      const std::size_t cell_np = begin(c + 1) - q0;
+      if (cell_np > 0)
+      {
+        _pull.set_cell(c);
+        _pull.pull_back(q0, cell_np, _X_b.data() + (q0 - _p0) * _tdim);
+      }
+    }
+    _timer_pull_back.stop();
+
+    _timer_tabulate.resume();
+    _element.tabulate(_phi_b, _X_b, {batch_np, _tdim}, 0);
+    _timer_tabulate.stop();
+    return c1;
+  }
+
+  /// The first particle of a cell. The cell's particles are [begin(c),
+  /// begin(c + 1)).
+  std::int32_t begin(std::int32_t c) const
+  {
+    return _offsets[std::min(c, _num_indexed_cells)];
+  }
+
+  /// The basis at the particles of a cell of the loaded batch, shape
+  /// (number of particles, number of basis functions, reference value
+  /// size), row major
+  std::span<const U> basis(std::int32_t c) const
+  {
+    return std::span<const U>(_phi_b.data() + (begin(c) - _p0) * _basis_size,
+                              (begin(c + 1) - begin(c)) * _basis_size);
+  }
+
+  /// The reference coordinates of the particles of a cell of the loaded
+  /// batch, shape (number of particles, tdim), row major
+  std::span<const U> X(std::int32_t c) const
+  {
+    return std::span<const U>(_X_b.data() + (begin(c) - _p0) * _tdim,
+                              (begin(c + 1) - begin(c)) * _tdim);
+  }
+
+  /// The pull-back that load() uses, for the Jacobians of a cell: after
+  /// load() it refers to the last cell of the batch that has particles
+  CellPullBack<U>& pull_back() { return _pull; }
+
+private:
+  const dolfinx::fem::FiniteElement<U>& _element;
+  std::span<const std::int32_t> _offsets;
+  std::int32_t _num_indexed_cells;
+  std::size_t _tdim, _basis_size;
+  CellPullBack<U> _pull;
+  SectionTimer _timer_pull_back, _timer_tabulate;
+
+  // The loaded batch: its first particle, its particles' reference
+  // coordinates and the basis at them
+  std::int32_t _p0 = 0;
+  std::vector<U> _X_b, _phi_b;
+};
+
 namespace impl
 {
 /// The loop of transfer_to_particles() and accumulate_to_particles():
@@ -253,8 +383,6 @@ void interpolate_at_particles(
 {
   const std::string timer_name = "leopart::transfer::transfer_to_particles";
   dolfinx::common::Timer timer(timer_name);
-  SectionTimer timer_pull_back(timer_name + " pull back");
-  SectionTimer timer_tabulate(timer_name + " tabulate");
   SectionTimer timer_evaluate(timer_name + " evaluate");
 
   std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V
@@ -344,15 +472,13 @@ void interpolate_at_particles(
   const std::int32_t ncells = static_cast<std::int32_t>(offsets.size()) - 1;
   const std::span<T> u = field.data();
   [[maybe_unused]] const bool keep = field_scale != 0;
-  CellPullBack<U> pull(*mesh, x, tol, maxit);
+  TabulatedBatch<U> batch(*mesh, *element, offsets, x, timer_name, tol, maxit);
+  CellPullBack<U>& pull = batch.pull_back();
 
-  // Work arrays of a batch: its particles' reference coordinates, shape
-  // (number of particles, tdim), and the basis at them, shape (number
-  // of particles, space_dimension, reference_value_size). Then a cell's
-  // coefficients, shape (space_dimension, bs), and a particle's value
-  // on the reference cell, shape (bs, reference_value_size), and on the
-  // cell, shape (bs, basis_value_size).
-  std::vector<U> X_b, phi_b;
+  // Work arrays: a cell's coefficients, shape (space_dimension, bs),
+  // and a particle's value on the reference cell, shape (bs,
+  // reference_value_size), and on the cell, shape (bs,
+  // basis_value_size).
   std::vector<T> cell_coefficients(space_dimension * bs);
   std::vector<T> reference_value_b(bs * reference_value_size);
   std::vector<T> value_b(bs * basis_value_size);
@@ -362,35 +488,7 @@ void interpolate_at_particles(
 
   for (std::int32_t c0 = 0; c0 < ncells;)
   {
-    std::int32_t c1 = c0 + 1;
-    while (c1 < ncells and offsets[c1 + 1] - offsets[c0] <= batch_size)
-      ++c1;
-    const std::int32_t p0 = offsets[c0];
-    const std::size_t batch_np = offsets[c1] - p0;
-    if (batch_np == 0)
-    {
-      c0 = c1;
-      continue;
-    }
-    X_b.resize(batch_np * tdim);
-    phi_b.resize(batch_np * space_dimension * reference_value_size);
-
-    timer_pull_back.resume();
-    for (std::int32_t c = c0; c < c1; ++c)
-    {
-      const std::int32_t q0 = offsets[c];
-      const std::size_t cell_np = offsets[c + 1] - q0;
-      if (cell_np > 0)
-      {
-        pull.set_cell(c);
-        pull.pull_back(q0, cell_np, X_b.data() + (q0 - p0) * tdim);
-      }
-    }
-    timer_pull_back.stop();
-
-    timer_tabulate.resume();
-    element->tabulate(phi_b, X_b, {batch_np, tdim}, 0);
-    timer_tabulate.stop();
+    const std::int32_t c1 = batch.load(c0, ncells);
 
     timer_evaluate.resume();
     for (std::int32_t c = c0; c < c1; ++c)
@@ -409,18 +507,19 @@ void interpolate_at_particles(
 
       // A push-forward needs the Jacobian: the cell's, if it is
       // affine, and otherwise that at each particle
+      const std::span<const U> X_c = batch.X(c);
       if (!identity_map)
       {
         pull.set_cell(c);
         if (pull.affine())
-          pull.compute_jacobian_at(std::span<const U>(X_b.data(), tdim));
+          pull.compute_jacobian_at(X_c.first(tdim));
       }
 
+      const U* phi_c = batch.basis(c).data();
       for (std::size_t p = 0; p < cell_np; ++p)
       {
-        const std::size_t q = q0 - p0 + p;
         const U* phi
-            = phi_b.data() + q * space_dimension * reference_value_size;
+            = phi_c + p * space_dimension * reference_value_size;
         std::ranges::fill(reference_value_b, 0);
         for (std::size_t i = 0; i < space_dimension; ++i)
           for (std::size_t r = 0; r < reference_value_size; ++r)
@@ -434,8 +533,7 @@ void interpolate_at_particles(
         {
           if (!pull.affine())
           {
-            pull.compute_jacobian_at(
-                std::span<const U>(X_b.data() + q * tdim, tdim));
+            pull.compute_jacobian_at(X_c.subspan(p * tdim, tdim));
           }
           push_forward(value, reference_value, pull.jacobian(),
                        pull.jacobian_determinant(), pull.jacobian_inverse());
@@ -618,12 +716,66 @@ std::vector<std::int32_t> find_deficient_cells(
   return deficient_cells;
 }
 
+/// Throw unless the basis of an element at a particle is its basis on
+/// the reference cell, which is all that TabulatedBatch gives: a
+/// scalar-valued basis, possibly blocked (e.g. a vector Lagrange
+/// space), mapped from the reference cell by the identity, as for
+/// Lagrange elements.
+///
+/// @param element The element
+/// @param what What needs it, to start the error messages with
+template <std::floating_point U>
+void check_scalar_basis(const dolfinx::fem::FiniteElement<U>& element,
+                        const std::string& what)
+{
+  if (element.is_mixed())
+  {
+    throw std::runtime_error(
+        what + " is not supported for mixed spaces. Use each subspace "
+        "instead.");
+  }
+
+  if (element.reference_value_size() != 1)
+  {
+    throw std::runtime_error(
+        what + " requires a scalar-valued basis, optionally blocked (e.g. "
+        "a vector DG space). Spaces with a vector-valued basis, such as "
+        "Raviart-Thomas or Nedelec, are not supported.");
+  }
+
+  if (element.map_type() != basix::maps::type::identity)
+  {
+    throw std::runtime_error(
+        what + " requires a basis mapped from the reference cell by the "
+        "identity.");
+  }
+}
+
+/// Throw unless a particle field has one component for each block of
+/// an element
+///
+/// @param element The element
+/// @param field The particle field
+template <std::floating_point T, std::floating_point U>
+void check_field_value_size(const dolfinx::fem::FiniteElement<U>& element,
+                            const Field<T>& field)
+{
+  const int block_size = element.block_size();
+  if (field.value_size() != static_cast<std::size_t>(block_size))
+  {
+    throw std::runtime_error(
+        "Particle field \"" + field.name + "\" has value size "
+        + std::to_string(field.value_size())
+        + ", which does not match the function space's value size "
+        + std::to_string(block_size) + ".");
+  }
+}
+
 /// Throw unless cell-local l_2 projection of the particle field onto the
 /// space is well defined. The projection solves one small problem per
 /// cell, so it needs:
-///  - a scalar-valued basis, possibly blocked (e.g. a vector DG space),
-///    whose values on a cell are those on the reference cell (an
-///    identity map), as for Lagrange elements;
+///  - a scalar-valued basis mapped by the identity (see
+///    check_scalar_basis);
 ///  - DoFs that belong to a single cell. DoFs shared between cells, as
 ///    in a continuous space, would take the value from whichever cell
 ///    was solved last;
@@ -638,29 +790,7 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
   std::shared_ptr<const dolfinx::fem::FiniteElement<U>> element
       = V.element();
   assert(element);
-  const int block_size = element->block_size();
-
-  if (element->is_mixed())
-  {
-    throw std::runtime_error(
-        "Projection onto mixed spaces is not supported. Project onto each "
-        "subspace instead.");
-  }
-
-  if (element->reference_value_size() != 1)
-  {
-    throw std::runtime_error(
-        "Projection requires a scalar-valued basis, optionally blocked "
-        "(e.g. a vector DG space). Spaces with a vector-valued basis, such "
-        "as Raviart-Thomas or Nedelec, are not supported.");
-  }
-
-  if (element->map_type() != basix::maps::type::identity)
-  {
-    throw std::runtime_error(
-        "Projection requires a basis mapped from the reference cell by the "
-        "identity.");
-  }
+  check_scalar_basis(*element, "Projection");
 
   // DoFs on a vertex, edge or facet of the cell are shared with
   // neighbouring cells
@@ -687,14 +817,7 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
     }
   }
 
-  if (field.value_size() != static_cast<std::size_t>(block_size))
-  {
-    throw std::runtime_error(
-        "Particle field \"" + field.name + "\" has value size "
-        + std::to_string(field.value_size())
-        + ", which does not match the function space's value size "
-        + std::to_string(block_size) + ".");
-  }
+  check_field_value_size(*element, field);
 }
 
 /// Assemble the least squares problem of one cell: the matrix
@@ -792,8 +915,6 @@ void transfer_to_function_l2_callback(
   check_l2_projection<T, U>(*f->function_space(), field);
 
   dolfinx::common::Timer timer(timer_name);
-  SectionTimer timer_pull_back(timer_name + " pull back");
-  SectionTimer timer_tabulate(timer_name + " tabulate");
   SectionTimer timer_solve(timer_name + " assemble and solve");
 
   std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh
@@ -810,21 +931,15 @@ void transfer_to_function_l2_callback(
       = f->function_space()->dofmap();
   std::span<T> expansion_coefficients = f->x()->array();
 
-  // The particles of cell c are [cell_begin(c), cell_begin(c + 1)).
-  // Cells past those the particles hold offsets for have none.
-  std::span<const std::int32_t> offsets = pax.cell_offsets();
-  const std::int32_t num_indexed_cells = pax.num_cells();
-  auto cell_begin = [&](std::int32_t c)
-  { return offsets[std::min(c, num_indexed_cells)]; };
-
+  // The basis is discontinuous and mapped by the identity (see
+  // check_l2_projection), so its values on the reference cell are
+  // those on the cell: no DoF transformation or push-forward. Cells
+  // past those the particles hold offsets for have none.
   const std::span<const T> values = field.data();
-  CellPullBack<U> pull(*mesh, pax.x());
+  TabulatedBatch<U> batch(*mesh, *element, pax.cell_offsets(), pax.x(),
+                          timer_name);
 
-  // Work arrays of a batch: its particles' reference coordinates, shape
-  // (number of particles, tdim), and the basis at them, shape (number
-  // of particles, space_dimension), which is how a scalar basis is
-  // tabulated without derivatives. Then one cell's problem.
-  std::vector<U> X_b, phi_b;
+  // One cell's problem
   std::vector<double> A_b(space_dimension * space_dimension);
   std::vector<double> b_b(space_dimension * block_size);
   const mdspan_t<double, 2> A(A_b.data(), space_dimension, space_dimension);
@@ -832,45 +947,18 @@ void transfer_to_function_l2_callback(
 
   for (std::int32_t c0 = 0; c0 < ncells;)
   {
-    std::int32_t c1 = c0 + 1;
-    while (c1 < ncells and cell_begin(c1 + 1) - cell_begin(c0) <= batch_size)
-      ++c1;
-    const std::int32_t p0 = cell_begin(c0);
-    const std::size_t batch_np = cell_begin(c1) - p0;
-    X_b.resize(batch_np * tdim);
-    phi_b.resize(batch_np * space_dimension);
-
-    // Pull the batch's particles back to reference coordinates
-    timer_pull_back.resume();
-    for (std::int32_t c = c0; c < c1; ++c)
-    {
-      const std::int32_t q0 = cell_begin(c);
-      const std::size_t cell_np = cell_begin(c + 1) - q0;
-      if (cell_np > 0)
-      {
-        pull.set_cell(c);
-        pull.pull_back(q0, cell_np, X_b.data() + (q0 - p0) * tdim);
-      }
-    }
-    timer_pull_back.stop();
-
-    // The basis is discontinuous and mapped by the identity (see
-    // check_l2_projection), so its values on the reference cell are
-    // those on the cell: no DoF transformation or push-forward
-    timer_tabulate.resume();
-    if (batch_np > 0)
-      element->tabulate(phi_b, X_b, {batch_np, tdim}, 0);
-    timer_tabulate.stop();
+    const std::int32_t c1 = batch.load(c0, ncells);
 
     // Assemble and solve each cell's problem, and set its DoFs
     timer_solve.resume();
     for (std::int32_t c = c0; c < c1; ++c)
     {
-      const std::int32_t q0 = cell_begin(c);
-      const std::size_t cell_np = cell_begin(c + 1) - q0;
+      // A scalar basis without derivatives has shape (number of
+      // particles, space_dimension)
+      const std::int32_t q0 = batch.begin(c);
+      const std::size_t cell_np = batch.begin(c + 1) - q0;
       assemble_l2_cell<U, T>(
-        mdspan_t<const U, 2>(phi_b.data() + (q0 - p0) * space_dimension,
-                             cell_np, space_dimension),
+        mdspan_t<const U, 2>(batch.basis(c).data(), cell_np, space_dimension),
         mdspan_t<const T, 2>(values.data() + q0 * block_size, cell_np,
                              block_size),
         A, b);

@@ -22,7 +22,7 @@ import results
 
 BENCH_DIR = pathlib.Path(__file__).resolve().parent
 BENCHMARKS = ["generate", "interpolate", "project", "relocate", "rk",
-              "balance"]
+              "balance", "particle_assembly"]
 
 # Extra arguments giving each variant of a benchmark
 VARIANTS = {
@@ -31,6 +31,8 @@ VARIANTS = {
                  for method in (["--method", "walk"], ["--method", "bbox"])],
     "rk": [[], ["--low-storage"]],
     "balance": [["--fraction", "0.1"], ["--fraction", "0"]],
+    "particle_assembly": [["--term", term]
+                          for term in ("matrix", "vector", "dx")],
 }
 
 

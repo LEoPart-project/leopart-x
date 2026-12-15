@@ -64,6 +64,8 @@ SIZES = {
 _BBOX = "leopart::Particles::relocate_bbox"
 _INTERPOLATE = "leopart::transfer::transfer_to_particles"
 _PROJECT = "leopart::transfer::transfer_to_function"
+_MASS_FORM = "leopart::assemble::mass_form"
+_LOAD_FORM = "leopart::assemble::load_form"
 LEOPART_TIMERS = [
     "leopart::advect::rk",
     "leopart::Particles::relocate",
@@ -89,6 +91,10 @@ LEOPART_TIMERS = [
     f"{_PROJECT} pull back",
     f"{_PROJECT} tabulate",
     f"{_PROJECT} assemble and solve",
+    f"{_MASS_FORM} pull back",
+    f"{_MASS_FORM} tabulate",
+    f"{_LOAD_FORM} pull back",
+    f"{_LOAD_FORM} tabulate",
 ]
 
 
