@@ -103,6 +103,7 @@ LEOPART_TIMERS = [
     f"{_LOAD_FORM} tabulate",
     f"{_PARTICLE_FORM} pull back",
     f"{_PARTICLE_FORM} tabulate",
+    f"{_PARTICLE_FORM} evaluate",
 ]
 
 

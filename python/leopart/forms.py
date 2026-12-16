@@ -49,6 +49,12 @@ the value and once more for the derivative in each direction, which are
 multiplied by the derivatives of the basis functions at the particle.
 The gradient of a function of the mesh is one more coefficient, which
 is evaluated at the particles as the function is.
+
+The particles are pulled back to the reference coordinates of their
+cells once in an assembly, for the test and trial functions and all the
+functions of the mesh, and a basis that several of them have is
+tabulated once. So a function in an integrand costs less in a space of
+the same element as the test function than in another.
 """
 
 from __future__ import annotations
@@ -130,12 +136,12 @@ class ParticleCoefficient(ufl.Coefficient):
 
 
 @dataclasses.dataclass(frozen=True)
-class _Gradient:
-    """The gradient of a function of the mesh as a coefficient of a
-    form: of a function of a mixed space, the gradients of its parts,
-    one part after another"""
+class _FunctionValues:
+    """A function of the mesh, not of a mixed space, or its gradient, as
+    a coefficient of a form"""
 
-    functions: tuple[dolfinx.fem.Function, ...]
+    function: dolfinx.fem.Function
+    gradient: bool
 
 
 class Form:
@@ -151,9 +157,8 @@ class Form:
             mesh: dolfinx.mesh.Mesh,
             particles: Particles,
             integrand: int, module: typing.Any,
-            coefficients: Sequence[ParticleCoefficient | dolfinx.fem.Function
-                                   | ufl.SpatialCoordinate | _Gradient
-                                   | tuple[dolfinx.fem.Function, ...]],
+            coefficients: Sequence[ParticleCoefficient | ufl.SpatialCoordinate
+                                   | _FunctionValues],
             constants: Sequence[dolfinx.fem.Constant],
             gradients: Sequence[bool]) -> None:
         self._function_spaces = function_spaces
@@ -185,60 +190,34 @@ class Form:
     def _assembly(self) -> tuple[
             dolfinx.fem.Form, npt.NDArray,
             dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray],
-            list[npt.NDArray]]:
+            list[npt.NDArray | tuple[typing.Any, bool]]]:
         """What DOLFINx assembles the form from, as the particles are
         now: a DOLFINx form, its constants and its coefficients. The
-        DOLFINx form holds views of the arrays returned last."""
+        DOLFINx form holds views of the arrays in the list returned
+        last."""
+        # Functions are evaluated at the particles as the form is
+        # assembled
         gdim = self._mesh.geometry.dim
-
-        # A function whose value and gradient are both coefficients is
-        # evaluated once for the two
-        valued = {
-            id(f) for c in self._coefficients
-            for f in ((c,) if isinstance(c, dolfinx.fem.Function)
-                      else c if isinstance(c, tuple) else ())}
-        both = {
-            id(f): leopart.cpp.evaluate_value_and_gradient_at_particles(
-                self._particles._cpp_object, f._cpp_object)
-            for c in self._coefficients if isinstance(c, _Gradient)
-            for f in c.functions if id(f) in valued}
-
-        def evaluate(f: dolfinx.fem.Function) -> npt.NDArray:
-            if id(f) in both:
-                return both[id(f)][0]
-            return leopart.cpp.evaluate_at_particles(
-                self._particles._cpp_object, f._cpp_object)
-
-        def gradient(f: dolfinx.fem.Function) -> npt.NDArray:
-            if id(f) in both:
-                return both[id(f)][1]
-            return leopart.cpp.evaluate_gradient_at_particles(
-                self._particles._cpp_object, f._cpp_object)
-
-        # A tuple holds the parts of a function of a mixed space
-        arrays = [
-            self._particles.field(c.name).data()
-            if isinstance(c, ParticleCoefficient)
+        coefficients = [
+            (c.function._cpp_object, c.gradient)
+            if isinstance(c, _FunctionValues)
             else self._particles.x().data()[:, :gdim]
             if isinstance(c, ufl.SpatialCoordinate)
-            else np.hstack([gradient(f) for f in c.functions])
-            if isinstance(c, _Gradient)
-            else np.hstack([evaluate(f) for f in c])
-            if isinstance(c, tuple)
-            else evaluate(c)
+            else self._particles.field(c.name).data()
             for c in self._coefficients]
         # Whether the integrand is in the gradient of the test and of
         # the trial function
         gradients = [*self._gradients, False, False][:2]
         cpp_form = leopart.cpp.particle_form(
             [V._cpp_object for V in self._function_spaces], self._mesh,
-            self._particles._cpp_object, self._integrand, arrays, gradients)
+            self._particles._cpp_object, self._integrand, coefficients,
+            gradients)
         constants = np.concatenate(
             [np.ravel(c.value) for c in self._constants]
             + [np.zeros(0)]).astype(self.dtype)
         coeffs = {(dolfinx.fem.IntegralType.cell, 0):
                   leopart.cpp.cell_coefficients(self._mesh)}
-        return dolfinx.fem.Form(cpp_form), constants, coeffs, arrays
+        return dolfinx.fem.Form(cpp_form), constants, coeffs, coefficients
 
 
 class _MassOrLoadForm(Form):
@@ -403,8 +382,10 @@ def form(
     - `ParticleCoefficient`s of the particles;
     - `dolfinx.fem.Function`s on the mesh, of any space that
       `leopart.transfer.transfer_to_particles` takes or a mixed space of
-      such spaces, which are evaluated at the particles at each
-      assembly, and so are their gradients;
+      such spaces, which are evaluated at the particles in the cells
+      that each assembly visits, and so are their gradients. The values
+      of ghost DoFs are read, so the function must have been scattered
+      forward;
     - `ufl.SpatialCoordinate(mesh)`, which is the position of the
       particle, as it is at each assembly;
     - `dolfinx.fem.Constant`s,
@@ -549,24 +530,27 @@ def form(
                    f"dolfinx.fem.Function, not {coefficient!r}.")
             raise TypeError(msg)
         # A function of a mixed space is evaluated part by part, and
-        # its values are those of its parts, one part after another
+        # its values are those of its parts, one part after another,
+        # which is how the kernel reads coefficients that follow one
+        # another
         element = coefficient.ufl_element()
-        parts = _parts(coefficient)
+        parts = (() if isinstance(coefficient, ParticleCoefficient)
+                 else _parts(coefficient))
         if element.is_mixed:
             replacement[coefficient] = ufl.Coefficient(ufl.FunctionSpace(
                 affine, _constant_parts(affine, element, False)))
-            sources[replacement[coefficient]] = parts
         else:
             replacement[coefficient] = ufl.Coefficient(
                 _constant_on_cell(affine, coefficient.ufl_shape))
-            sources[replacement[coefficient]] = coefficient
+        sources[replacement[coefficient]] = (
+            [_FunctionValues(f, False) for f in parts] or [coefficient])
         # Its gradient is a coefficient of its own, with a component
         # for each of the value's and each direction
         if coefficient in differentiated:
             gradient[coefficient] = ufl.Coefficient(_constant_on_cell(
                 affine, (*coefficient.ufl_shape, gdim)))
-            # Of the same parts, which are then evaluated once for both
-            sources[gradient[coefficient]] = _Gradient(parts)
+            sources[gradient[coefficient]] = [
+                _FunctionValues(f, True) for f in parts]
     for x in nodes:
         if isinstance(x, ufl.SpatialCoordinate):
             if ufl.domain.extract_unique_domain(x) != domain:
@@ -575,7 +559,7 @@ def form(
                 raise ValueError(msg)
             replacement[x] = ufl.Coefficient(
                 _constant_on_cell(affine, x.ufl_shape))
-            sources[replacement[x]] = x
+            sources[replacement[x]] = [x]
     constants = form.constants()
     for constant in constants:
         if not isinstance(constant, dolfinx.fem.Constant):
@@ -602,8 +586,9 @@ def form(
     # The kernel reads the coefficients that it uses, in this order
     used = pointwise.coefficients()
     coefficients = [
-        sources[used[ufcx_form.original_coefficient_positions[i]]]
-        for i in range(ufcx_form.num_coefficients)]
+        source for i in range(ufcx_form.num_coefficients)
+        for source in sources[
+            used[ufcx_form.original_coefficient_positions[i]]]]
     return Form(
         [argument.ufl_function_space() for argument in arguments], mesh,
         particles, int(module.ffi.cast("intptr_t", kernel)), module,

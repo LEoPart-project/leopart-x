@@ -272,12 +272,20 @@ load_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
 /// order, as the kernel of a form on the mixed space of the piecewise
 /// constants with the blocks of each space has.
 ///
+/// A coefficient that is a function of the mesh, or its gradient, is
+/// evaluated at the particles as the form is assembled: the particles
+/// are pulled back to their cells once, for the arguments and all the
+/// functions, and a basis that several of them have is tabulated once.
+/// Only the cells that the assembler visits, and those loaded in a batch
+/// with them, have the functions evaluated. The values of ghost DoFs are
+/// read.
+///
 /// The form is assembled with cell_coefficients() (see
 /// leopart::forms) and with the constants that the integrand reads.
 /// It holds views of the particles' cells, of their positions unless it
-/// is a functional, and of the coefficients' data, as they are now:
-/// create it again once particles have been relocated, added or
-/// deleted.
+/// is a functional without functions, and of the coefficients' data, as
+/// they are now: create it again once particles have been relocated,
+/// added or deleted.
 ///
 /// @tparam T The scalar type of the form
 /// @tparam U The geometry type of the mesh and of the particles'
@@ -289,24 +297,29 @@ load_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
 /// @param pax The particles, sorted by cell, which must outlive the
 /// form
 /// @param integrand The integrand at a point
-/// @param coefficients The values at the particles of each coefficient
-/// that the integrand reads, in its order, which must outlive the form.
-/// The particles' positions are the values of a coefficient too, for an
-/// integrand that depends on where the particle is: a view of them
-/// where \p T is \p U, and a copy of them as \p T otherwise.
+/// @param coefficients The coefficients that the integrand reads, in its
+/// order: the values at the particles of each, which must outlive the
+/// form, or a function of the mesh. The particles' positions are the
+/// values of a coefficient too, for an integrand that depends on where
+/// the particle is: a view of them where \p T is \p U, and a copy of them
+/// as \p T otherwise.
 /// @param gradients Whether the integrand is in the gradient of the
 /// test and of the trial function, as well as in its value
-/// @param timer_name As for mass_form()
+/// @param timer_name As for mass_form(), and the time spent evaluating
+/// functions is registered under this name followed by " evaluate"
 /// @throws std::runtime_error if there are more than two spaces, a
 /// space's basis does not qualify, the spaces are not on the same mesh,
-/// or a coefficient does not have a value for each particle
+/// a coefficient does not have a value for each particle, or a function
+/// is on another mesh, of a mixed space, or of a basis that is not mapped
+/// by the identity, on cells that are not affine, and asked for its
+/// gradient
 template <std::floating_point T, std::floating_point U = T>
 dolfinx::fem::Form<T, U> particle_form(
     const std::vector<std::shared_ptr<const dolfinx::fem::FunctionSpace<U>>>&
         spaces,
     std::shared_ptr<const dolfinx::mesh::Mesh<U>> mesh,
     const Particles<U>& pax, integrand_fn<T, U> integrand,
-    const std::vector<ParticleValues<T>>& coefficients,
+    const std::vector<Coefficient<T, U>>& coefficients,
     std::array<bool, 2> gradients = {false, false},
     const std::string& timer_name = "leopart::forms::particle_form")
 {
@@ -316,34 +329,25 @@ dolfinx::fem::Form<T, U> particle_form(
         "A particle form has at most a test and a trial function.");
   }
 
-  // The parts of each space, the bases that they share, the number of
-  // blocks of each space, and how many times the integrand has them:
-  // once for the value and once for each derivative
+  // The parts of each space, the bases that they share with each other
+  // and with the functions, the number of blocks of each space, and how
+  // many times the integrand has them: once for the value and once for
+  // each derivative. A basis is tabulated with its gradient if an
+  // argument that it is of has its gradient in the integrand.
   std::array<std::vector<impl::Part>, 2> parts;
-  std::vector<std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>
-      bases;
+  impl::Bases<U> bases;
   std::array<std::size_t, 2> num_blocks = {1, 1};
   std::array<std::size_t, 2> num_copies = {1, 1};
   for (std::size_t i = 0; i < spaces.size(); ++i)
   {
-    impl::add_parts(*spaces[i]->element(), parts[i], bases);
+    impl::add_parts(*spaces[i]->element(), parts[i], bases,
+                    gradients[i] ? transfer::Derivatives::physical
+                                 : transfer::Derivatives::none);
     num_blocks[i] = parts[i].back().block0 + parts[i].back().bs;
     if (gradients[i])
       num_copies[i] = 1 + mesh->geometry().dim();
   }
 
-  // A basis is tabulated with its gradient if an argument that it is
-  // of has its gradient in the integrand
-  std::vector<transfer::Derivatives> derivatives(
-      bases.size(), transfer::Derivatives::none);
-  for (std::size_t i = 0; i < spaces.size(); ++i)
-  {
-    if (gradients[i])
-    {
-      for (const impl::Part& part : parts[i])
-        derivatives[part.basis] = transfer::Derivatives::physical;
-    }
-  }
   if (spaces.size() == 2 and spaces[0]->mesh() != spaces[1]->mesh())
   {
     throw std::runtime_error(
@@ -353,14 +357,24 @@ dolfinx::fem::Form<T, U> particle_form(
 
   auto point = std::make_shared<impl::Integrand<T, U>>(
       *mesh, pax, integrand, coefficients,
-      num_copies[0] * num_blocks[0] * num_copies[1] * num_blocks[1]);
+      num_copies[0] * num_blocks[0] * num_copies[1] * num_blocks[1], bases,
+      timer_name);
 
   if (spaces.empty())
   {
-    auto kernel = [point](T* M, const T* w, const T* c, const U*, const int*,
+    // Without functions the particles are not pulled back
+    std::shared_ptr<impl::KernelState<U>> state;
+    if (point->has_functions())
+    {
+      state = std::make_shared<impl::KernelState<U>>(
+          *mesh, bases.elements, pax, timer_name, 0, bases.derivatives);
+    }
+    auto kernel = [state, point](T* M, const T* w, const T* c, const U*, const int*,
                           const std::uint8_t*, void*)
     {
       const std::int32_t cell = static_cast<std::int32_t>(w[0]);
+      if (state)
+        point->seek(*state, cell);
       double sum = 0;
       for (std::int32_t p = point->begin(cell); p < point->begin(cell + 1);
            ++p)
@@ -380,7 +394,7 @@ dolfinx::fem::Form<T, U> particle_form(
   if (spaces.size() == 1)
   {
     auto state = std::make_shared<impl::KernelState<U>>(
-        *mesh, bases, pax, timer_name, ndim0, derivatives);
+        *mesh, bases.elements, pax, timer_name, ndim0, bases.derivatives);
     if (gradients[0])
     {
       auto kernel
@@ -390,7 +404,7 @@ dolfinx::fem::Form<T, U> particle_form(
                 const std::uint8_t*, void*)
       {
         const std::int32_t cell = static_cast<std::int32_t>(w[0]);
-        state->seek(cell);
+        point->seek(*state, cell);
         const transfer::TabulatedBatch<U>& batch = state->batch;
         const std::int32_t q0 = batch.begin(cell);
         const std::size_t cell_np = batch.begin(cell + 1) - q0;
@@ -435,7 +449,7 @@ dolfinx::fem::Form<T, U> particle_form(
               const std::uint8_t*, void*)
     {
       const std::int32_t cell = static_cast<std::int32_t>(w[0]);
-      state->seek(cell);
+      point->seek(*state, cell);
       const transfer::TabulatedBatch<U>& batch = state->batch;
       const std::int32_t q0 = batch.begin(cell);
       const std::size_t cell_np = batch.begin(cell + 1) - q0;
@@ -472,7 +486,8 @@ dolfinx::fem::Form<T, U> particle_form(
 
   const std::size_t ndim1 = spaces[1]->element()->space_dimension();
   auto state = std::make_shared<impl::KernelState<U>>(
-      *mesh, bases, pax, timer_name, ndim0 * ndim1, derivatives);
+      *mesh, bases.elements, pax, timer_name, ndim0 * ndim1,
+      bases.derivatives);
   if (gradients[0] or gradients[1])
   {
     auto kernel = [state, point, parts0 = parts[0], parts1 = parts[1],
@@ -481,7 +496,7 @@ dolfinx::fem::Form<T, U> particle_form(
                           const std::uint8_t*, void*)
     {
       const std::int32_t cell = static_cast<std::int32_t>(w[0]);
-      state->seek(cell);
+      point->seek(*state, cell);
       const transfer::TabulatedBatch<U>& batch = state->batch;
       const std::int32_t q0 = batch.begin(cell);
       const std::size_t cell_np = batch.begin(cell + 1) - q0;
@@ -546,7 +561,7 @@ dolfinx::fem::Form<T, U> particle_form(
                         const std::uint8_t*, void*)
   {
     const std::int32_t cell = static_cast<std::int32_t>(w[0]);
-    state->seek(cell);
+    point->seek(*state, cell);
     const transfer::TabulatedBatch<U>& batch = state->batch;
     const std::int32_t q0 = batch.begin(cell);
     const std::size_t cell_np = batch.begin(cell + 1) - q0;

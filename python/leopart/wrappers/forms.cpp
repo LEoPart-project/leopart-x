@@ -60,9 +60,19 @@ void declare_forms(nb::module_& m)
           // Views of the arrays, which a conversion would not give.
           // The rows of an array may be the leading columns of a wider
           // one's.
-          std::vector<leopart::forms::ParticleValues<T>> data;
+          std::vector<leopart::forms::Coefficient<T, T>> data;
           for (nb::handle array : coefficients)
           {
+            // A function and whether it is its gradient
+            if (nb::isinstance<nb::tuple>(array))
+            {
+              const auto [f, gradient] = nb::cast<std::pair<
+                  std::shared_ptr<const dolfinx::fem::Function<T>>, bool>>(
+                array, false);
+              data.push_back(
+                leopart::forms::FunctionValues<T, T>{f, gradient});
+              continue;
+            }
             const auto values
               = nb::cast<nb::ndarray<const T, nb::ndim<2>>>(array, false);
             const std::size_t rows = values.shape(0);
@@ -79,11 +89,11 @@ void declare_forms(nb::module_& m)
                 "A coefficient's values at the particles are an array "
                 "with contiguous rows, in the order of the particles.");
             }
-            data.push_back(
-              {std::span<const T>(
-                 values.data(),
-                 rows > 0 ? (rows - 1) * stride + value_size : 0),
-               value_size, static_cast<std::size_t>(stride)});
+            data.push_back(leopart::forms::ParticleValues<T>{
+              std::span<const T>(
+                values.data(),
+                rows > 0 ? (rows - 1) * stride + value_size : 0),
+              value_size, static_cast<std::size_t>(stride)});
           }
           return leopart::forms::particle_form<T, T>(
             spaces, mesh, pax,

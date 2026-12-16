@@ -968,6 +968,143 @@ def test_layout_of_coefficient_arrays(num_particles):
             cpp_form(np.zeros((n, 6))[:, ::2])
 
 
+def function_as_field(p, name, f, gradient=False):
+    """A field of the particles that holds a function, or its gradient,
+    evaluated before any form is assembled, as a coefficient"""
+    shape = f.ufl_shape + ((f.function_space.mesh.geometry.dim,)
+                           if gradient else ())
+    if not p.field_exists(name):
+        p.add_field(name, list(shape) or [1], f.x.array.dtype)
+    evaluate = (leopart.transfer.evaluate_gradient_at_particles if gradient
+                else leopart.transfer.evaluate_at_particles)
+    p.field(name).data()[:] = evaluate(p, f)
+    return leopart.forms.ParticleCoefficient(f.function_space.mesh, p, name)
+
+
+def assert_same_assembly(a, a_ref):
+    """Compare the assembly of two forms, entry by entry"""
+    def values(a):
+        if a.rank == 0:
+            return np.array([assemble_scalar(a)])
+        return (assemble_vector(a).array if a.rank == 1
+                else assemble_matrix(a).data)
+
+    result, exact = values(a), values(a_ref)
+    scale = MPI.COMM_WORLD.allreduce(np.abs(exact).max(initial=0),
+                                     op=MPI.MAX)
+    assert scale > 1e-3
+    assert np.allclose(result, exact, rtol=0,
+                       atol=rtol(exact.dtype) * scale)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", cell_types)
+def test_functions_evaluated_with_the_arguments(cell_type, dtype):
+    # Functions of the space of the arguments, of another, and of one
+    # whose basis is pushed forward, which the kernel evaluates,
+    # against fields that hold their values
+    mesh = create_mesh(cell_type, dtype, 3, deform=True)
+    p = create_particles(mesh, 12, {"m": (1,)})
+    dp = leopart.forms.particle_measure(mesh, p)
+    m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
+    family = {CellType.quadrilateral: "RTCF",
+              CellType.hexahedron: "NCF"}.get(cell_type, "RT")
+    V, Q, R = (dolfinx.fem.functionspace(mesh, element) for element in (
+        ("Lagrange", 2), ("DG", 1), (family, 1)))
+    f, g, r = (smooth_function(W, k) for k, W in enumerate((V, Q, R)))
+    coefficients = (f, g, r, ufl.grad(f), ufl.grad(g))
+    fields = (function_as_field(p, "f", f), function_as_field(p, "g", g),
+              function_as_field(p, "r", r),
+              function_as_field(p, "grad_f", f, True),
+              function_as_field(p, "grad_g", g, True))
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    for make_form in (
+            lambda f, g, r, df, dg: m_p * (f * g + ufl.dot(r, r)) * dp,
+            lambda f, g, r, df, dg: ufl.dot(r, df) * dp,
+            lambda f, g, r, df, dg: m_p * f * v * dp,
+            lambda f, g, r, df, dg: g * ufl.dot(r, ufl.grad(v)) * dp,
+            lambda f, g, r, df, dg: (f + ufl.dot(df, dg)) * v * dp,
+            lambda f, g, r, df, dg: ufl.inner(df, ufl.grad(v)) * dp,
+            lambda f, g, r, df, dg: (2 + f * g) * u * v * dp,
+            lambda f, g, r, df, dg: (
+                ufl.dot(r, ufl.grad(u)) * v + ufl.dot(df, dg) * u * v) * dp):
+        assert_same_assembly(leopart.forms.form(make_form(*coefficients)),
+                             leopart.forms.form(make_form(*fields)))
+
+
+@pytest.mark.parametrize("cell_type", [CellType.triangle,
+                                       CellType.quadrilateral])
+def test_functions_in_batches_of_cells(cell_type):
+    # A cell with more particles than a batch holds, cells without any,
+    # and the forms assembled again once the function has changed and
+    # the particles have moved
+    mesh = create_mesh(cell_type, np.float64, 4, deform=True)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2))
+    f = smooth_function(V, 0)
+    x, c = leopart.generation.mesh_fill(mesh, 700, seed=1)
+    keep = (c % 3 == 0) & (np.arange(len(c)) % (1 + 50 * (c % 2)) == 0)
+    p = leopart.Particles(mesh.comm, np.c_[x, np.zeros(len(c))][keep],
+                          c[keep])
+    dp = leopart.forms.particle_measure(mesh, p)
+    v, df = ufl.TestFunction(V), ufl.grad(f)
+    f_p = function_as_field(p, "f", f)
+    df_p = function_as_field(p, "grad_f", f, True)
+    forms = [(leopart.forms.form(a), leopart.forms.form(a_ref))
+             for a, a_ref in (
+                 (f * ufl.dot(df, df) * dp, f_p * ufl.dot(df_p, df_p) * dp),
+                 ((f + f.dx(0)) * v * dp, (f_p + df_p[0]) * v * dp))]
+    for form, reference in forms:
+        assert_same_assembly(form, reference)
+
+    f.x.array[:] = 1 + f.x.array**2
+    centroids = dolfinx.mesh.compute_midpoints(
+        mesh, mesh.topology.dim, p.particle_to_cell())
+    p.x().data()[:] += 0.25 * (centroids - p.x().data())
+    function_as_field(p, "f", f)
+    function_as_field(p, "grad_f", f, True)
+    for form, reference in forms:
+        assert_same_assembly(form, reference)
+
+
+def test_lifting_with_functions():
+    # Lifting calls the kernel for the cells with a boundary condition
+    # only
+    mesh = create_mesh(CellType.quadrilateral, np.float64, 6, deform=True)
+    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
+    p = create_particles(mesh, 8, {})
+    dp = leopart.forms.particle_measure(mesh, p)
+    f = smooth_function(V, 0)
+    u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
+    x = V.tabulate_dof_coordinates()
+    dofs = np.flatnonzero((x[:, 0] < 0.1) | (x[:, 1] > 0.9)).astype(np.int32)
+    bc = dolfinx.fem.dirichletbc(smooth_function(V, 1), dofs)
+
+    def lift(f, df):
+        a = leopart.forms.form((f + df[1]) * u * v * dp)
+        b = dolfinx.fem.create_vector(V, np.float64)
+        b.array[:] = 0
+        leopart.forms.apply_lifting(b.array, a, [bc])
+        b.scatter_reverse(dolfinx.la.InsertMode.add)
+        return b.array
+
+    exact = lift(function_as_field(p, "f", f),
+                 function_as_field(p, "grad_f", f, True))
+    assert mesh.comm.allreduce(np.abs(exact).max(), op=MPI.MAX) > 0.01
+    assert np.allclose(lift(f, ufl.grad(f)), exact, rtol=0, atol=1e-12)
+
+
+def test_function_on_another_mesh():
+    mesh, other = (create_mesh(CellType.triangle, np.float64, 2)
+                   for _ in range(2))
+    p = create_particles(mesh, 3, {})
+    f = dolfinx.fem.Function(dolfinx.fem.functionspace(mesh, ("DG", 1)))
+    g = dolfinx.fem.Function(dolfinx.fem.functionspace(other, ("DG", 1)))
+    M = leopart.forms.form(f * leopart.forms.particle_measure(mesh, p))
+    with pytest.raises(RuntimeError, match="the form's mesh"):
+        leopart.cpp.particle_form([], M._mesh, p._cpp_object, M._integrand,
+                                  [(g._cpp_object, False)])
+
+
 def test_rejects_field_of_another_dtype():
     mesh = create_mesh(CellType.triangle, np.float64, 2)
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
