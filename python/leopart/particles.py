@@ -27,7 +27,8 @@ Field = (_cpp.Field_float32 | _cpp.Field_float64 | _cpp.Field_int8
 """A field of particles, of one of the value types that a field may
 have: `data()` is a view of its values, shape (number of particles,
 value size), and `data(p)` of those of particle `p`, and it has a
-`name`, a `value_shape` and a `value_size`."""
+`name`, a `value_shape` and a `value_size`. `interpolate(expression)`
+sets it to an expression that `leopart.forms.expression` compiled."""
 
 
 class Particles:

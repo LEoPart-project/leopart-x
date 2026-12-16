@@ -46,7 +46,7 @@ def evaluate(e, p):
     p.add_field(name, list(e.ufl_shape) or [1], compiled.dtype)
     field = p.field(name)
     field.data()[:] = np.nan
-    compiled.eval(field)
+    field.interpolate(compiled)
     return field.data()
 
 
@@ -131,7 +131,8 @@ def test_matches_accumulate_to_particles(cell_type):
     s, = coefficients(mesh, p, "s")
     f = smooth_function(dolfinx.fem.functionspace(mesh, ("Lagrange", 2)), 0)
     leopart.transfer.accumulate_to_particles(p, p.field("r"), 0.5, 2.0, f)
-    leopart.forms.expression(0.5 * s + 2.0 * f, p).eval(p.field("s"))
+    p.field("s").interpolate(
+        leopart.forms.expression(0.5 * s + 2.0 * f, p))
     assert_close(p.field("s").data(), p.field("r").data())
 
 
@@ -147,9 +148,9 @@ def test_evaluates_into_the_positions(cell_type):
     x = ufl.SpatialCoordinate(mesh)
     exact = (p.x().data() + 0.1 * x_swapped(p.x().data())
              * leopart.transfer.evaluate_at_particles(p, u))
-    leopart.forms.expression(
+    p.x().interpolate(leopart.forms.expression(
         x + 0.1 * ufl.as_vector([x[1] * u[0], x[0] * u[1], x[2] * u[2]]),
-        p).eval(p.x())
+        p))
     assert_close(p.x().data(), exact)
 
 
@@ -166,7 +167,7 @@ def test_is_read_at_each_evaluation():
     e = leopart.forms.expression(k * s * f, p)
 
     def check():
-        e.eval(p.field("r"))
+        p.field("r").interpolate(e)
         assert_close(p.field("r").data(), float(k.value)
                      * p.field("s").data()
                      * leopart.transfer.evaluate_at_particles(p, f))
@@ -207,8 +208,8 @@ def test_rejected_expressions():
     # A vector on a mesh in two dimensions and a field of three
     # components
     with pytest.raises(RuntimeError, match="value size 3"):
-        expression(ufl.grad(f), p).eval(p.field("v"))
-    expression(ufl.grad(f), p).eval(p.field("w"))
+        p.field("v").interpolate(expression(ufl.grad(f), p))
+    p.field("w").interpolate(expression(ufl.grad(f), p))
     p.add_field("s32", [1], np.float32)
     with pytest.raises(TypeError):
-        expression(s, p).eval(p.field("s32"))
+        p.field("s32").interpolate(expression(s, p))

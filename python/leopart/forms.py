@@ -31,7 +31,8 @@ that a matrix was assembled with, and `create_matrix` and
 other form on its spaces is at hand to create one from.
 
 `expression` compiles an expression of the same kind that is not summed
-but evaluated at each particle, into a field.
+but evaluated at each particle, into a field by the field's
+`interpolate`.
 
 `mass_form` and `load_form` are the two forms above without the
 weight, the matrix and the right-hand side of the l_2 projection of a
@@ -230,7 +231,8 @@ class Form:
 
 
 class Expression:
-    """A compiled expression at particles, which `expression` creates"""
+    """A compiled expression at particles, which `expression` creates and
+    the `interpolate` of a field evaluates into the field"""
 
     def __init__(self, form: Form, shape: tuple[int, ...]) -> None:
         # The linear form whose integrand's tensor is the expression
@@ -247,27 +249,8 @@ class Expression:
         """The scalar type, which is that of the mesh's geometry"""
         return self._form.dtype
 
-    def eval(self, field: Field) -> None:
-        """Set a field to the expression at each particle.
-
-        The particles, their fields, the functions and the constants are
-        read as they are now. The field may be one that the expression
-        reads, and may be the positions, `particles.x()`: a particle's
-        new value depends on the values before the call only. Moved
-        particles are not relocated.
-
-        Args:
-            field: The field of the expression's particles, with as many
-                components as the expression, which are set in row-major
-                order.
-
-        Raises:
-            RuntimeError: If the field has another number of components,
-                a field in the expression is not of the expression's
-                scalar type, or the pull-back of a particle to its cell
-                does not converge.
-            TypeError: If `field` is not of the expression's scalar type.
-        """
+    def _eval(self, field: Field) -> None:
+        """Set a field to the expression, for `Field.interpolate`"""
         form = self._form
         coefficients, constants = form._values()
         leopart.cpp.evaluate_expression(
@@ -666,7 +649,7 @@ def expression(
         s_p = ParticleCoefficient(mesh, particles, "stress")
         update = expression(
             s_p + dt * 2 * mu * ufl.sym(ufl.grad(u)), particles)
-        update.eval(particles.field("stress"))
+        particles.field("stress").interpolate(update)
 
     The particles are pulled back to their cells once in an evaluation,
     whatever the number of functions, and not at all without any. For a
