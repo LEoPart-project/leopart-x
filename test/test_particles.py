@@ -104,7 +104,7 @@ def test_add_field_with_dtype(dtype):
     p = leopart.Particles(MPI.COMM_SELF, x, i32([0] * n))
     p.add_field("f", [2], dtype)
     f = p.field("f")
-    assert type(f).__name__ == f"Field_{np.dtype(dtype).name}"
+    assert type(f._cpp_object).__name__ == f"Field_{np.dtype(dtype).name}"
     assert f.data().dtype == dtype
     assert f.data().shape == (n, 2)
     assert f.data(0).dtype == dtype
@@ -465,7 +465,7 @@ def test_position_dtype_selects_class(dtype):
     assert p.x().data().dtype == dtype
     assert np.array_equal(p.x().data(), x)
     p.add_field("f", [1])
-    assert type(p.field("f")).__name__ == f"Field_{name}"
+    assert type(p.field("f")._cpp_object).__name__ == f"Field_{name}"
 
     # By keyword, and with no particles
     p = leopart.Particles(comm=MPI.COMM_SELF, x=np.zeros((0, 3), dtype),

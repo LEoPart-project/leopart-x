@@ -339,7 +339,7 @@ class PDEStaticCondensation:
         if isinstance(A, dolfinx.la.MatrixCSR):
             dolfinx.fem.assemble_matrix(A, f.B)
             self._cpp.assemble(A._cpp_object, b, self._particles._cpp_object,
-                               self._field, *blocks)
+                               self._field._cpp_object, *blocks)
             return
 
         # A PETSc matrix takes the cells' contributions from a matrix
@@ -355,7 +355,7 @@ class PDEStaticCondensation:
         self._work.set_value(0.0)
         self._cpp.assemble(self._work._cpp_object, b,
                            self._particles._cpp_object,
-                           self._field, *blocks)
+                           self._field._cpp_object, *blocks)
         A.setValuesLocalCSR(self._work.indptr.astype(PETSc.IntType),
                             self._work.indices, self._work.data,
                             addv=PETSc.InsertMode.ADD)

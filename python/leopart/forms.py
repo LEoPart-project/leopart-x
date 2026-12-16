@@ -256,7 +256,7 @@ class Expression:
         leopart.cpp.evaluate_expression(
             form._mesh, form._particles._cpp_object, form._integrand,
             coefficients, constants,
-            int(np.prod(self._shape, dtype=np.int64)), field)
+            int(np.prod(self._shape, dtype=np.int64)), field._cpp_object)
 
 
 class _MassOrLoadForm(Form):
@@ -277,7 +277,8 @@ class _MassOrLoadForm(Form):
         particles = self._particles._cpp_object
         cpp_form = (leopart.cpp.mass_form(V, particles)
                     if self._field is None
-                    else leopart.cpp.load_form(V, particles, self._field))
+                    else leopart.cpp.load_form(
+                        V, particles, self._field._cpp_object))
         coeffs = {(dolfinx.fem.IntegralType.cell, 0):
                   leopart.cpp.cell_coefficients(V)}
         return (dolfinx.fem.Form(cpp_form), np.zeros(0, dtype=self.dtype),

@@ -36,29 +36,6 @@ void declare_field(nb::module_& m)
               array.data(), {array.size() / value_size, value_size});
           },
           nb::rv_policy::reference_internal)
-      .def("interpolate",
-          [](nb::handle_t<Field<T>> self, nb::handle expression)
-          { expression.attr("_eval")(self); },
-          nb::arg("expression"),
-          nb::sig("def interpolate(self, "
-                  "expression: leopart.forms.Expression) -> None"),
-          R"(Set the field to an expression at each particle.
-
-The particles, their fields, the functions and the constants are read as
-they are now. The field may be one that the expression reads, and may be
-the positions, `particles.x()`: a particle's new value depends on the
-values before the call only. Moved particles are not relocated.
-
-Args:
-    expression: An expression that `leopart.forms.expression` compiled
-        for the field's particles, with as many components as the
-        field, which are set in row-major order.
-
-Raises:
-    RuntimeError: If the field has another number of components, a field
-        in the expression is not of the expression's scalar type, or the
-        pull-back of a particle to its cell does not converge.
-    TypeError: If the field is not of the expression's scalar type.)")
       .def_prop_ro("value_shape", &Field<T>::value_shape)
       .def_prop_ro("value_size", &Field<T>::value_size)
       .def_ro("name", &Field<T>::name);

@@ -20,15 +20,81 @@ if typing.TYPE_CHECKING:
     import numpy.typing as npt
 
     import dolfinx
+    from leopart.forms import Expression
     from leopart.relocate import PeriodicFacetPairing
 
-Field = (_cpp.Field_float32 | _cpp.Field_float64 | _cpp.Field_int8
-         | _cpp.Field_int32 | _cpp.Field_int64)
-"""A field of particles, of one of the value types that a field may
-have: `data()` is a view of its values, shape (number of particles,
-value size), and `data(p)` of those of particle `p`, and it has a
-`name`, a `value_shape` and a `value_size`. `interpolate(expression)`
-sets it to an expression that `leopart.forms.expression` compiled."""
+
+class Field:
+    """A field of particles, with a value at each particle.
+
+    `Particles.field` and `Particles.x` create it, as a reference to the
+    particles' data and not a copy. Its value type is float32, float64,
+    int8, int32 or int64.
+    """
+
+    def __init__(self, field: _cpp.Field_float32 | _cpp.Field_float64
+                 | _cpp.Field_int8 | _cpp.Field_int32
+                 | _cpp.Field_int64) -> None:
+        """
+        Args:
+            field: The C++ field.
+        """
+        self._cpp_object = field
+
+    @property
+    def name(self) -> str:
+        """The name of the field"""
+        return self._cpp_object.name
+
+    @property
+    def value_shape(self) -> Sequence[int]:
+        """The shape of a particle's value"""
+        return self._cpp_object.value_shape
+
+    @property
+    def value_size(self) -> int:
+        """The number of components of a particle's value"""
+        return self._cpp_object.value_size
+
+    def data(self, p: int | None = None) -> npt.NDArray:
+        """A view of the values. It does not survive adding, deleting or
+        relocating particles.
+
+        Args:
+            p: The index of a particle. Every particle if `None`.
+
+        Returns:
+            The values, shape (number of particles, value size), or
+            those of particle `p`, shape (value size,).
+        """
+        if p is None:
+            return self._cpp_object.data()
+        return self._cpp_object.data(p)
+
+    def interpolate(self, expression: Expression) -> None:
+        """Set the field to an expression at each particle.
+
+        The particles, their fields, the functions and the constants are
+        read as they are now. The field may be one that the expression
+        reads, and may be the positions, `particles.x()`: a particle's
+        new value depends on the values before the call only. Moved
+        particles are not relocated.
+
+        Args:
+            expression: An expression that `leopart.forms.expression`
+                compiled for the field's particles, with as many
+                components as the field, which are set in row-major
+                order.
+
+        Raises:
+            RuntimeError: If the field has another number of components,
+                a field in the expression is not of the expression's
+                scalar type, or the pull-back of a particle to its cell
+                does not converge.
+            TypeError: If the field is not of the expression's scalar
+                type.
+        """
+        expression._eval(self)
 
 
 class Particles:
@@ -61,7 +127,7 @@ class Particles:
 
     def x(self) -> Field:
         """The positions, as a field"""
-        return self._cpp_object.x()
+        return Field(self._cpp_object.x())
 
     def add_field(self, name: str, shape: Sequence[int],
                   dtype: npt.DTypeLike | None = None) -> None:
@@ -81,7 +147,7 @@ class Particles:
         It stays valid when fields are added, but views of its data do
         not survive adding, deleting or relocating particles.
         """
-        return self._cpp_object.field(name)
+        return Field(self._cpp_object.field(name))
 
     def field_exists(self, name: str) -> bool:
         """Whether there is a field with the given name"""
