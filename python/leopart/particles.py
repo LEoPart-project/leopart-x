@@ -87,10 +87,10 @@ class Field:
                 order.
 
         Raises:
-            RuntimeError: If the field has another number of components,
-                a field in the expression is not of the expression's
-                scalar type, or the pull-back of a particle to its cell
-                does not converge.
+            RuntimeError: If the field has another number of components
+                or of particles, a field in the expression is not of the
+                expression's scalar type, or the pull-back of a particle
+                to its cell does not converge.
             TypeError: If the field is not of the expression's scalar
                 type.
         """
