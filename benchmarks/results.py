@@ -17,7 +17,7 @@ _DERIVED = {"num_cells"}
 # the value those earlier records had, not necessarily the benchmark's:
 # relocation was the bounding box search alone before it walked.
 _DEFAULTS = {"dtype": "float64", "method": "bbox",
-             "low_storage": False}
+             "low_storage": False, "integrand": "field"}
 
 
 def _non_default(config):

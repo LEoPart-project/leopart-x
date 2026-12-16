@@ -20,6 +20,12 @@ Forms:
             v_p * v * dp, compiled by leopart.forms.form, which calls a
             generated kernel for each particle. Compiling is not timed.
 
+Integrands, of the compiled forms:
+  field:    the two forms above.
+  function: with a function f of the space, f * u * v * dp and
+            f * v * dp.
+  gradient: the same with the square of the gradient of f in place of f.
+
 The space is scalar, discontinuous by default, with the particles and
 the field of bench_project.py, so that the records compare with the
 local projection's. The matrix is a dolfinx.la.MatrixCSR.
@@ -37,6 +43,7 @@ import ufl
 
 TERMS = ["matrix", "vector", "dx"]
 FORMS = ["written", "compiled"]
+INTEGRANDS = ["field", "function", "gradient"]
 SPACES = {"DG": "DG", "CG": "Lagrange"}
 
 
@@ -47,8 +54,15 @@ class ParticleAssembly(common.Benchmark):
         parser.add_argument("--term", choices=TERMS, default="matrix")
         parser.add_argument("--space", choices=SPACES, default="DG")
         parser.add_argument("--form", choices=FORMS, default="written")
+        parser.add_argument("--integrand", choices=INTEGRANDS,
+                            default="field",
+                            help="What is in the integrand of the compiled "
+                                 "forms besides the arguments")
 
     def setup(self, mesh, args, state):
+        if args.integrand != "field" and args.form != "compiled":
+            msg = "--integrand is of the compiled forms: add --form compiled."
+            raise ValueError(msg)
         dtype = mesh.geometry.x.dtype
         V = dolfinx.fem.functionspace(mesh, (SPACES[args.space], args.degree))
         u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
@@ -71,8 +85,16 @@ class ParticleAssembly(common.Benchmark):
             u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
             dp = leopart.forms.particle_measure(mesh, ptcls)
             v_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "v")
-            state["a_p"] = leopart.forms.form(u * v * dp)
-            state["L_p"] = leopart.forms.form(v_p * v * dp)
+            a, L = u * v * dp, v_p * v * dp
+            if args.integrand != "field":
+                f = dolfinx.fem.Function(V, dtype=mesh.geometry.x.dtype)
+                f.interpolate(lambda x: np.sin(2.0 * np.pi * x[0]) + x[1])
+                f.x.scatter_forward()
+                g = (f if args.integrand == "function"
+                     else ufl.inner(ufl.grad(f), ufl.grad(f)))
+                a, L = g * u * v * dp, g * v * dp
+            state["a_p"] = leopart.forms.form(a)
+            state["L_p"] = leopart.forms.form(L)
         return ptcls
 
     def prepare(self, mesh, args, state):
@@ -98,7 +120,8 @@ class ParticleAssembly(common.Benchmark):
 
     def config(self, args, state):
         return {"ppc": state["ppc"], "space": args.space,
-                "term": args.term, "form": args.form}
+                "term": args.term, "form": args.form,
+                "integrand": args.integrand}
 
 
 if __name__ == "__main__":
