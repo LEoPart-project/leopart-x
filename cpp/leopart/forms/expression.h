@@ -51,14 +51,16 @@ namespace leopart::forms
 /// @param coefficients As for particle_form()
 /// @param constants The constants that the expression reads
 /// @param value_size The number of components of the expression
-/// @param field The field, with as many components
+/// @param field The field, with as many components and a value for each
+/// particle
 /// @param timer_name The time is registered under this name, and that
 /// spent pulling particles back, tabulating bases and evaluating
 /// functions under the name followed by " pull back", " tabulate" and
 /// " evaluate"
 /// @throws std::runtime_error if the field's value size is not the
-/// expression's, a coefficient does not qualify (see particle_form()),
-/// or the pull-back of a particle does not converge
+/// expression's, the field does not have a value for each particle, a
+/// coefficient does not qualify (see particle_form()), or the pull-back
+/// of a particle does not converge
 template <std::floating_point T, std::floating_point U = T>
 void evaluate_expression(
     const dolfinx::mesh::Mesh<U>& mesh, const Particles<U>& pax,
@@ -74,6 +76,14 @@ void evaluate_expression(
         "Particle field \"" + field.name + "\" has value size "
         + std::to_string(field.value_size()) + ", and the expression has "
         + std::to_string(value_size) + ".");
+  }
+  const std::size_t num_particles = pax.num_particles();
+  if (field.size() != num_particles)
+  {
+    throw std::runtime_error(
+        "Particle field \"" + field.name + "\" has "
+        + std::to_string(field.size()) + " values, and the expression has "
+        + std::to_string(num_particles) + " particles.");
   }
 
   impl::Bases<U> bases;

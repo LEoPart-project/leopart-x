@@ -285,7 +285,10 @@ load_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
 /// It holds views of the particles' cells, of their positions unless it
 /// is a functional without functions, and of the coefficients' data, as
 /// they are now: create it again once particles have been relocated,
-/// added or deleted.
+/// added or deleted. Create it again too after an assembly over only
+/// some of the cells, as apply_lifting's is, if a function or the
+/// particles' positions change before the next: the next may otherwise
+/// use what the last evaluated.
 ///
 /// @tparam T The scalar type of the form
 /// @tparam U The geometry type of the mesh and of the particles'

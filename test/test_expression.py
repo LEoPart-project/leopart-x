@@ -210,6 +210,13 @@ def test_rejected_expressions():
     with pytest.raises(RuntimeError, match="value size 3"):
         p.field("v").interpolate(expression(ufl.grad(f), p))
     p.field("w").interpolate(expression(ufl.grad(f), p))
+    # Fields of fewer and of more particles than the expression's
+    for np_per_cell in (2, 4):
+        q = create_particles(mesh, np_per_cell, {"s": (1,)})
+        values = q.field("s").data().copy()
+        with pytest.raises(RuntimeError, match="values, and the expression"):
+            q.field("s").interpolate(expression(2 * s, p))
+        assert np.array_equal(q.field("s").data(), values)
     p.add_field("s32", [1], np.float32)
     with pytest.raises(TypeError):
         p.field("s32").interpolate(expression(s, p))
