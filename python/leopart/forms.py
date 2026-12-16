@@ -30,6 +30,10 @@ that a matrix was assembled with, and `create_matrix` and
 `create_matrix_petsc` create a matrix for a bilinear form, for when no
 other form on its spaces is at hand to create one from.
 
+`expression` compiles an expression of the same kind that is not summed
+but evaluated at each particle, into a field by the field's
+`interpolate`.
+
 `mass_form` and `load_form` are the two forms above without the
 weight, the matrix and the right-hand side of the l_2 projection of a
 field onto a space, which `leopart.transfer.transfer_to_function`
@@ -187,16 +191,11 @@ class Form:
         """The scalar type, which is that of the mesh's geometry"""
         return self._mesh.geometry.x.dtype
 
-    def _assembly(self) -> tuple[
-            dolfinx.fem.Form, npt.NDArray,
-            dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray],
-            list[npt.NDArray | tuple[typing.Any, bool]]]:
-        """What DOLFINx assembles the form from, as the particles are
-        now: a DOLFINx form, its constants and its coefficients. The
-        DOLFINx form holds views of the arrays in the list returned
-        last."""
-        # Functions are evaluated at the particles as the form is
-        # assembled
+    def _values(self) -> tuple[
+            list[npt.NDArray | tuple[typing.Any, bool]], npt.NDArray]:
+        """What the integrand reads, as it is now: its coefficients, of
+        which fields and positions are views, and its constants"""
+        # Functions are evaluated at the particles by the kernel
         gdim = self._mesh.geometry.dim
         coefficients = [
             (c.function._cpp_object, c.gradient)
@@ -205,6 +204,20 @@ class Form:
             if isinstance(c, ufl.SpatialCoordinate)
             else self._particles.field(c.name).data()
             for c in self._coefficients]
+        constants = np.concatenate(
+            [np.ravel(c.value) for c in self._constants]
+            + [np.zeros(0)]).astype(self.dtype)
+        return coefficients, constants
+
+    def _assembly(self) -> tuple[
+            dolfinx.fem.Form, npt.NDArray,
+            dict[tuple[dolfinx.fem.IntegralType, int], npt.NDArray],
+            list[npt.NDArray | tuple[typing.Any, bool]]]:
+        """What DOLFINx assembles the form from, as the particles are
+        now: a DOLFINx form, its constants and its coefficients. The
+        DOLFINx form holds views of the arrays in the list returned
+        last."""
+        coefficients, constants = self._values()
         # Whether the integrand is in the gradient of the test and of
         # the trial function
         gradients = [*self._gradients, False, False][:2]
@@ -212,12 +225,38 @@ class Form:
             [V._cpp_object for V in self._function_spaces], self._mesh,
             self._particles._cpp_object, self._integrand, coefficients,
             gradients)
-        constants = np.concatenate(
-            [np.ravel(c.value) for c in self._constants]
-            + [np.zeros(0)]).astype(self.dtype)
         coeffs = {(dolfinx.fem.IntegralType.cell, 0):
                   leopart.cpp.cell_coefficients(self._mesh)}
         return dolfinx.fem.Form(cpp_form), constants, coeffs, coefficients
+
+
+class Expression:
+    """A compiled expression at particles, which `expression` creates and
+    the `interpolate` of a field evaluates into the field"""
+
+    def __init__(self, form: Form, shape: tuple[int, ...]) -> None:
+        # The linear form whose integrand's tensor is the expression
+        self._form = form
+        self._shape = shape
+
+    @property
+    def ufl_shape(self) -> tuple[int, ...]:
+        """The shape of the expression's value"""
+        return self._shape
+
+    @property
+    def dtype(self) -> np.dtype:
+        """The scalar type, which is that of the mesh's geometry"""
+        return self._form.dtype
+
+    def _eval(self, field: Field) -> None:
+        """Set a field to the expression, for `Field.interpolate`"""
+        form = self._form
+        coefficients, constants = form._values()
+        leopart.cpp.evaluate_expression(
+            form._mesh, form._particles._cpp_object, form._integrand,
+            coefficients, constants,
+            int(np.prod(self._shape, dtype=np.int64)), field._cpp_object)
 
 
 class _MassOrLoadForm(Form):
@@ -238,7 +277,8 @@ class _MassOrLoadForm(Form):
         particles = self._particles._cpp_object
         cpp_form = (leopart.cpp.mass_form(V, particles)
                     if self._field is None
-                    else leopart.cpp.load_form(V, particles, self._field))
+                    else leopart.cpp.load_form(
+                        V, particles, self._field._cpp_object))
         coeffs = {(dolfinx.fem.IntegralType.cell, 0):
                   leopart.cpp.cell_coefficients(V)}
         return (dolfinx.fem.Form(cpp_form), np.zeros(0, dtype=self.dtype),
@@ -594,6 +634,65 @@ def form(
         particles, int(module.ffi.cast("intptr_t", kernel)), module,
         coefficients, constants,
         [argument in differentiated for argument in arguments])
+
+
+def expression(
+        e: ufl.core.expr.Expr, particles: Particles,
+        form_compiler_options: dict[str, typing.Any] | None = None,
+        jit_options: dict[str, typing.Any] | None = None) -> Expression:
+    """Compile an expression to be evaluated at particles.
+
+    It may hold all that the integrand of a `form` may, except test and
+    trial functions: fields of the particles, functions on the mesh and
+    their first derivatives, the position and constants. So an update of
+    a stress that the particles carry, from a velocity `u`, is
+
+        s_p = ParticleCoefficient(mesh, particles, "stress")
+        update = expression(
+            s_p + dt * 2 * mu * ufl.sym(ufl.grad(u)), particles)
+        particles.field("stress").interpolate(update)
+
+    The particles are pulled back to their cells once in an evaluation,
+    whatever the number of functions, and not at all without any. For a
+    field plus a multiple of one function,
+    `leopart.transfer.accumulate_to_particles` does the same without
+    compiling anything.
+
+    Args:
+        e: The expression, of any shape.
+        particles: The particles.
+        form_compiler_options: As for `form`.
+        jit_options: As for `form`.
+
+    Returns:
+        The compiled expression.
+
+    Raises:
+        ValueError: If the expression is not on a mesh, has a test or
+            trial function, is zero whatever its coefficients, or has
+            what `form` raises this error for.
+        TypeError: As `form`.
+    """
+    e = ufl.as_ufl(e)
+    domain = ufl.domain.extract_unique_domain(e)
+    if domain is None:
+        msg = ("The expression is zero, or has no coefficient, constant or "
+               "coordinate of a mesh.")
+        raise ValueError(msg)
+    if ufl.algorithms.extract_arguments(e):
+        msg = "An expression at particles has no test or trial functions."
+        raise ValueError(msg)
+
+    # The integrand's tensor has an index over the components of a test
+    # function: with one of the expression's shape, multiplied by it,
+    # the tensor is the expression
+    w = ufl.TestFunction(_constant_on_cell(domain, e.ufl_shape))
+    linear = ufl.inner(e, w) * particle_measure(domain, particles)
+    if ufl.algorithms.expand_derivatives(linear).empty():
+        msg = "The expression is zero."
+        raise ValueError(msg)
+    return Expression(form(linear, form_compiler_options, jit_options),
+                      e.ufl_shape)
 
 
 def create_matrix(

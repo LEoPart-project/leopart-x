@@ -44,7 +44,8 @@ def transfer_to_particles(particles: Particles, field: Field,
             less than the function's, or the pull-back of a particle to
             its cell does not converge.
     """
-    _cpp.transfer_to_particles(particles._cpp_object, field, f._cpp_object)
+    _cpp.transfer_to_particles(
+        particles._cpp_object, field._cpp_object, f._cpp_object)
 
 
 def accumulate_to_particles(
@@ -62,7 +63,8 @@ def accumulate_to_particles(
         f: The function.
     """
     _cpp.accumulate_to_particles(
-        particles._cpp_object, field, field_scale, f_scale, f._cpp_object)
+        particles._cpp_object, field._cpp_object, field_scale, f_scale,
+        f._cpp_object)
 
 
 def transfer_gradient_to_particles(particles: Particles, field: Field,
@@ -81,7 +83,7 @@ def transfer_gradient_to_particles(particles: Particles, field: Field,
             affine cells only.
     """
     _cpp.transfer_gradient_to_particles(
-        particles._cpp_object, field, f._cpp_object)
+        particles._cpp_object, field._cpp_object, f._cpp_object)
 
 
 def evaluate_at_particles(
@@ -162,7 +164,8 @@ def transfer_to_function(f: dolfinx.fem.Function, particles: Particles,
             degenerate layout. Some cells' DoFs are then already
             overwritten.
     """
-    _cpp.transfer_to_function(f._cpp_object, particles._cpp_object, field)
+    _cpp.transfer_to_function(
+        f._cpp_object, particles._cpp_object, field._cpp_object)
 
 
 def transfer_to_function_constrained(
@@ -184,4 +187,4 @@ def transfer_to_function_constrained(
             solution. Some cells' DoFs are then already overwritten.
     """
     _cpp.transfer_to_function_constrained(
-        f._cpp_object, particles._cpp_object, field, lb, ub)
+        f._cpp_object, particles._cpp_object, field._cpp_object, lb, ub)
