@@ -19,22 +19,26 @@
 #    taking u_h;
 # 3. u_h is fitted to the particles by the PDE-constrained projection,
 #    among the functions that satisfy the conservative form over the
-#    step, with the flux u^2 / 2 linearised about the previous step;
+#    step, with the flux u^2 / 2 linearised about the previous step.
+#
+# The particles carry the accuracy: their values are exact along the
+# characteristics, and nothing changes them. u_h is constant on each
+# cell (degree = 0), about the mean of the cell's particles, which a
+# jump in their values cannot make overshoot as it does the slope of a
+# fitted polynomial. At a shock, where particles of both states share
+# cells, the constraint sets the integral of u_h over each cell, and so
+# the speed of the shock.
+#
+# With degree = 1 the fit of the cells of the shock over- and
+# undershoots by more than the jump, and the particles must be
+# corrected for the scheme to be stable (correct_particles = True):
+#
 # 4. the particles are corrected by the difference between u_h and the
 #    unconstrained fit of each cell to its particles.
-#
-# Where the solution is smooth the two forms agree and the correction
-# is small. At a shock, where particles of both states share cells, the
-# constraint sets the integral of u_h over each cell, and so the speed
-# of the shock, whatever the number of particles on either side.
 #
 # The initial condition is a hump, which steepens into a shock ahead of
 # a rarefaction. u_h is compared with a first order finite volume
 # solution on a finer grid.
-#
-# Nothing bounds u_h: it over- and undershoots in the cells of the
-# shock, and the particles' values leave the range of the initial
-# condition.
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -50,6 +54,8 @@ nx = 100
 np_per_cell, np_min, np_max = 20, 10, 40
 t_max = 0.5
 cfl = 0.25
+degree = 0
+correct_particles = False
 
 # The problem is in one dimension, and the mesh a strip of
 # quadrilaterals, one cell high
@@ -85,9 +91,9 @@ dt = t_max / n_steps
 # The spaces of the projection, its Lagrange multiplier and its flux
 # variable on the facets
 facet_mesh, entity_map = leopart.projection.create_facet_mesh(mesh)
-W = dolfinx.fem.functionspace(mesh, ("DG", 1))
+W = dolfinx.fem.functionspace(mesh, ("DG", degree))
 T = dolfinx.fem.functionspace(mesh, ("DG", 0))
-Wbar = dolfinx.fem.functionspace(facet_mesh, ("DG", 1))
+Wbar = dolfinx.fem.functionspace(facet_mesh, ("DG", degree))
 u_h = dolfinx.fem.Function(W)
 u_previous = dolfinx.fem.Function(W)
 u_local = dolfinx.fem.Function(W)
@@ -97,7 +103,7 @@ ubar = dolfinx.fem.Function(Wbar)
 ubar_previous = dolfinx.fem.Function(Wbar)
 
 # The velocity (u_h, 0) that moves the particles
-V = dolfinx.fem.functionspace(mesh, ("DG", 1, (2,)))
+V = dolfinx.fem.functionspace(mesh, ("DG", degree, (2,)))
 velocity = dolfinx.fem.Function(V)
 
 xp, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
@@ -154,6 +160,8 @@ def integral():
 integral0 = integral()
 integral_change = 0.0
 num_deleted, num_added, np_cell_max = 0, 0, 0
+num_dofs = W.dofmap.index_map.size_local
+u_h_range, up_range = (np.inf, -np.inf), (np.inf, -np.inf)
 t = 0.0
 for _ in range(n_steps):
     u_previous.x.array[:] = u_h.x.array
@@ -188,11 +196,17 @@ for _ in range(n_steps):
 
     # 4. The correction of the particles, after which the unconstrained
     # fit of each cell to its particles is u_h
-    leopart.transfer.transfer_to_function(u_local, ptcls, ptcls.field("u"))
-    correction.x.array[:] = u_h.x.array - u_local.x.array
-    leopart.transfer.accumulate_to_particles(
-        ptcls, ptcls.field("u"), 1.0, 1.0, correction)
+    if correct_particles:
+        leopart.transfer.transfer_to_function(
+            u_local, ptcls, ptcls.field("u"))
+        correction.x.array[:] = u_h.x.array - u_local.x.array
+        leopart.transfer.accumulate_to_particles(
+            ptcls, ptcls.field("u"), 1.0, 1.0, correction)
 
+    up = ptcls.field("u").data()[:, 0]
+    u_h_range = (min(u_h_range[0], u_h.x.array[:num_dofs].min()),
+                 max(u_h_range[1], u_h.x.array[:num_dofs].max()))
+    up_range = (min(up_range[0], up.min()), max(up_range[1], up.max()))
     integral_change = max(integral_change, abs(integral() - integral0))
 
 # Gather the cells' midpoints, means of u_h and numbers of particles
@@ -202,12 +216,10 @@ midpoints = dolfinx.mesh.compute_midpoints(
 gathered = mesh.comm.gather(
     (midpoints, u_h.x.array[cell_dofs].mean(axis=1),
      np.diff(ptcls.cell_offsets())[:num_cells]), root=0)
-num_dofs = W.dofmap.index_map.size_local
-up = ptcls.field("u").data()[:, 0]
-u_h_min = mesh.comm.allreduce(u_h.x.array[:num_dofs].min(), op=MPI.MIN)
-u_h_max = mesh.comm.allreduce(u_h.x.array[:num_dofs].max(), op=MPI.MAX)
-up_min = mesh.comm.allreduce(up.min(), op=MPI.MIN)
-up_max = mesh.comm.allreduce(up.max(), op=MPI.MAX)
+u_h_min = mesh.comm.allreduce(u_h_range[0], op=MPI.MIN)
+u_h_max = mesh.comm.allreduce(u_h_range[1], op=MPI.MAX)
+up_min = mesh.comm.allreduce(up_range[0], op=MPI.MIN)
+up_max = mesh.comm.allreduce(up_range[1], op=MPI.MAX)
 num_deleted = mesh.comm.allreduce(num_deleted, op=MPI.SUM)
 num_added = mesh.comm.allreduce(num_added, op=MPI.SUM)
 np_cell_max = mesh.comm.allreduce(np_cell_max, op=MPI.MAX)
@@ -229,10 +241,9 @@ if mesh.comm.rank == 0:
     l1_error = h * np.abs(u_mean - u_ref).sum()
     print(f"L1 error of the cells' means {l1_error:.3e}")
     print(f"largest change of the integral of u_h {integral_change:.3e}")
-    print(f"cells' means in [{u_mean.min():.3f}, {u_mean.max():.3f}] "
-          f"(reference: [{u_ref.min():.3f}, {u_ref.max():.3f}])")
-    print(f"u_h in [{u_h_min:.3f}, {u_h_max:.3f}], "
-          f"particles' values in [{up_min:.3f}, {up_max:.3f}]")
+    print(f"over all steps, with the initial condition in [0, 1]: u_h in "
+          f"[{u_h_min:.3f}, {u_h_max:.3f}], particles' values in "
+          f"[{up_min:.3f}, {up_max:.3f}]")
     print(f"particles in a cell before balancing: at most {np_cell_max}; "
           f"after: {count.min()} to {count.max()}")
     print(f"particles deleted: {num_deleted}, added: {num_added}, "
