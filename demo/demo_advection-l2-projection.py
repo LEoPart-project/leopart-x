@@ -89,6 +89,9 @@ def project():
     leopart.transfer.transfer_to_function(phi, ptcls, ptcls.field("phi"))
     leopart.transfer.transfer_to_function_constrained(
         phi_bounded, ptcls, ptcls.field("phi"), 0.0, 1.0)
+    # The projections set the DoFs of the cells a process owns
+    phi.x.scatter_forward()
+    phi_bounded.x.scatter_forward()
 
 
 project()
@@ -120,7 +123,7 @@ t = 0.0
 for j in range(n_steps):
     t += dt
     if j == n_steps // 2:
-        pprint(f"Reverse the velocity at step {j}")
+        pprint(f"Reverse the velocity after step {j}")
         u.x.array[:] *= -1
         u.x.scatter_forward()
 
