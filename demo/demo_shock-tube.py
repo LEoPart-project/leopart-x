@@ -20,7 +20,10 @@
 #    there, and from them each cell's change of volume and its
 #    increments of momentum and energy. This step holds the scheme's
 #    only dissipation, that of an upwind flux, which acts where u and p
-#    jump, at a shock, and not at a contact;
+#    jump, at a shock, and not at a contact. With reconstruct = True
+#    the two states of a facet are the cells' fields extended to it
+#    with slopes limited by minmod, which makes the step second order
+#    in smooth flow; with False they are the cells' constants;
 # 2. the particles take the increments of their cells;
 # 3. the particles move with the continuous velocity that is u* on each
 #    facet;
@@ -34,9 +37,10 @@
 # Across a contact u and p do not jump, the increments of step 2
 # vanish, and the particles carry their densities unchanged: nothing
 # smears the contact as the upwind transport of a finite volume scheme
-# does. The mesh fields are compared with the exact solution, and with
-# the first order finite volume scheme that has the same step 1 and
-# upwind transport in place of steps 2 to 5.
+# does. The limiter is in step 1 alone, and the transport has none.
+# The mesh fields are compared with the exact solution, and with the
+# finite volume scheme that has the same step 1 and first order upwind
+# transport in place of steps 2 to 5.
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -52,6 +56,7 @@ nx = 100
 np_per_cell, np_min, np_max = 20, 10, 40
 t_max = 0.2
 cfl = 0.25
+reconstruct = True
 gamma = 1.4
 x0 = 0.5
 left, right = (1.0, 0.0, 1.0), (0.125, 0.0, 0.1)  # rho, u, p
@@ -103,9 +108,14 @@ def exact(x, t):
             (u, rho_l, rho_r))
 
 
+def minmod(a, b):
+    return np.where(a * b > 0, np.sign(a) * np.minimum(abs(a), abs(b)), 0.0)
+
+
 def upwind(n, t_end):
-    """rho, u and p on n cells by the first order finite volume scheme
-    of the acoustic step followed by upwind transport, between walls"""
+    """rho, u and p on n cells by the finite volume scheme of the
+    acoustic step followed by first order upwind transport, between
+    walls"""
     width = 1.0 / n
     x = (np.arange(n) + 0.5) * width
     U = np.array(conserved(*(np.where(x < x0, a, b)
@@ -115,12 +125,21 @@ def upwind(n, t_end):
         rho, u, p = primitive(*U)
         dt = min(cfl * width / (np.abs(u) + np.sqrt(gamma * p / rho)).max(),
                  t_end - t)
-        z = np.sqrt(gamma * p * rho)
-        a = np.maximum(z[:-1], z[1:])
-        u_star = np.r_[0.0, 0.5 * (u[:-1] + u[1:])
-                       + 0.5 * (p[:-1] - p[1:]) / a, 0.0]
-        p_star = np.r_[p[0] - z[0] * u[0], 0.5 * (p[:-1] + p[1:])
-                       + 0.5 * a * (u[:-1] - u[1:]), p[-1] + z[-1] * u[-1]]
+        # The states at the left and right facets of each cell
+        slope = 0.0
+        if reconstruct:
+            difference = np.diff(U, prepend=U[:, :1], append=U[:, -1:])
+            slope = minmod(difference[:, :-1], difference[:, 1:])
+        (rho_l, u_l, p_l), (rho_r, u_r, p_r) = (
+            primitive(*(U - 0.5 * slope)), primitive(*(U + 0.5 * slope)))
+        z_l, z_r = np.sqrt(gamma * p_l * rho_l), np.sqrt(gamma * p_r * rho_r)
+        a = np.maximum(z_r[:-1], z_l[1:])
+        u_star = np.r_[0.0, 0.5 * (u_r[:-1] + u_l[1:])
+                       + 0.5 * (p_r[:-1] - p_l[1:]) / a, 0.0]
+        p_star = np.r_[p_l[0] - z_l[0] * u_l[0],
+                       0.5 * (p_r[:-1] + p_l[1:])
+                       + 0.5 * a * (u_r[:-1] - u_l[1:]),
+                       p_r[-1] + z_r[-1] * u_r[-1]]
         volume = 1 + dt * np.diff(u_star) / width
         U[1] -= dt * np.diff(p_star) / width
         U[2] -= dt * np.diff(p_star * u_star) / width
@@ -151,6 +170,7 @@ U = [dolfinx.fem.Function(W) for _ in names]
 U_previous = [dolfinx.fem.Function(W) for _ in names]
 Ubar = [dolfinx.fem.Function(Wbar) for _ in names]
 source = [dolfinx.fem.Function(W) for _ in names]
+slopes = [dolfinx.fem.Function(W) for _ in names]
 lam = dolfinx.fem.Function(W)
 dt = dolfinx.fem.Constant(mesh, 0.0)
 cell_dofs = W.dofmap.list[:, 0]
@@ -174,17 +194,31 @@ tableau = leopart.advect.tableaus.order1.forward_euler()
 tableau.check_and_create_fields(ptcls)
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 
-# 1. The acoustic step. With n the normal of a facet, the jump of a
-# field across it in the direction of x is the x component of
-# ufl.jump(., n). The impedance of a facet is the greater rho c of its
-# two cells. At a wall u* = 0, and p* is that of a mirrored cell.
-rho, u, p = primitive(*U)
-z = ufl.sqrt(gamma * p * rho)
+# 1. The acoustic step. The state of a cell at one of its facets, with
+# normal n, is its fields extended by half its slopes, which are per
+# cell width. The jump of a field across a facet in the direction of x
+# is the sum over its two cells of the field times the x component of
+# the normal. The impedance of a facet is the greater rho c of its two
+# states. At a wall u* = 0, and p* is that of a mirrored state.
 n = ufl.FacetNormal(mesh)
-impedance = ufl.max_value(z("+"), z("-"))
-u_star = ufl.avg(u) + 0.5 * ufl.jump(p, n)[0] / impedance
-p_star = ufl.avg(p) + 0.5 * impedance * ufl.jump(u, n)[0]
-p_wall = p + z * u * n[0]
+
+
+def state(side=None):
+    def restrict(f):
+        return f if side is None else f(side)
+    return primitive(*(restrict(f) + 0.5 * restrict(s) * restrict(n)[0]
+                       for f, s in zip(U, slopes)))
+
+
+(rho_a, u_a, p_a), (rho_b, u_b, p_b) = state("+"), state("-")
+impedance = ufl.max_value(ufl.sqrt(gamma * p_a * rho_a),
+                          ufl.sqrt(gamma * p_b * rho_b))
+u_star = (0.5 * (u_a + u_b)
+          + 0.5 * (p_a * n("+")[0] + p_b * n("-")[0]) / impedance)
+p_star = (0.5 * (p_a + p_b)
+          + 0.5 * impedance * (u_a * n("+")[0] + u_b * n("-")[0]))
+rho_w, u_w, p_w = state()
+p_wall = p_w + ufl.sqrt(gamma * p_w * rho_w) * u_w * n[0]
 
 # The sums over the facets of each cell that are, per unit volume, the
 # rate of change of its volume and the rates of its increments of
@@ -197,6 +231,19 @@ rates = [dolfinx.fem.form(F) for F in (
     -p_star * u_star * ufl.jump(tau, n)[0] * ufl.dS)]
 cell_volume = dolfinx.fem.assemble_vector(volume)
 cell_volume.scatter_forward()
+
+# The differences of each field between a cell and its neighbours to
+# the left and to the right, times the length of the facet between
+# them, for the slopes. A cell at a wall has one neighbour, and no
+# slope.
+def on_side(side, direction):
+    return ufl.max_value(direction * n(side)[0], 0.0) * tau(side)
+
+
+differences = [[dolfinx.fem.form(
+    direction * ((f("-") - f("+")) * on_side("+", direction)
+                 + (f("+") - f("-")) * on_side("-", direction)) * ufl.dS)
+    for direction in (-1, 1)] for f in U]
 
 # u* at the vertices of the facets, as the ratio of two sums over them.
 # The vertices of the walls are on no interior facet.
@@ -264,6 +311,10 @@ while t < t_max - 1e-12:
     dt.value = min(cfl * h / speed, t_max - t)
 
     # 1. The acoustic step
+    if reconstruct:
+        for s, (form_left, form_right) in zip(slopes, differences):
+            s.x.array[:] = minmod(assemble(form_left) / h,
+                                  assemble(form_right) / h)
     rate_v, rate_m, rate_E = (
         assemble(form)[cell_dofs] / cell_volume.array[cell_dofs]
         for form in rates)
