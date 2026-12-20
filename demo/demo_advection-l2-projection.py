@@ -6,11 +6,11 @@
 # Advection of a scalar field carried by particles, and its local
 # projection onto a function of the mesh using `leopart.transfer`.
 #
-# The particles carry a field that is initially set to one in a disc and zero elsewhere.
-# They move with a velocity that turns them about the centre of the
-# square, and that is reversed half way, so that they return to where
-# they started. Along the way the field is projected onto a
-# discontinuous space in two ways:
+# The particles carry a field that is initially set to one in a disc
+# and zero elsewhere. They move with a velocity that turns them about
+# the centre of the square, and that is reversed half way, so that they
+# return to where they started. Along the way the field is projected
+# onto a discontinuous space in two ways:
 #
 # - by the local $l_2$ projection, the function $u$ of the space that
 #   minimises, in each cell,
@@ -94,7 +94,8 @@ def project():
 project()
 phi_start.x.array[:] = phi.x.array
 
-# The particles and the projections are written every few steps for later visualisation
+# The particles and the projections are written every few steps for
+# later visualisation
 particles_file = leopart.io.XDMFParticlesFile(
     mesh.comm, "advection-l2-projection_particles.xdmf")
 functions_file = dolfinx.io.VTXWriter(
@@ -106,7 +107,8 @@ functions_file.write(0.0)
 tableau = leopart.advect.tableaus.order2.explicit_midpoint()
 tableau.check_and_create_fields(ptcls)
 
-# Bounding-box trees for particles the relocation algorithm cannot find by traversing neighbouring cells.
+# Bounding-box trees for particles the relocation algorithm cannot find
+# by traversing neighbouring cells.
 # The mesh does not change, so they are created once.
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 
