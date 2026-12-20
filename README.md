@@ -21,8 +21,7 @@ of them.
   squares fit of the field in each cell, solved cell by cell, onto a
   discontinuous space. `transfer_to_function_constrained` bounds the
   result. The first to reach for: it needs no global solve. See
-  `demo_advection-l2-projection.py`, which shows both, and
-  `plot_advection-l2-projection.py`, which plots what it writes.
+  `demo_advection-l2-projection.py`, which shows both.
 - **The particles' mass matrix and load vector**:
   `leopart.forms.mass_form` and `leopart.forms.load_form`. The matrix
   and the right-hand side of the same fit, assembled into DOLFINx

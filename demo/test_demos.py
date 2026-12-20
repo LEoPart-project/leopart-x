@@ -32,14 +32,3 @@ def test_demo(demo, num_proc):
     env = {**os.environ, "MPLBACKEND": "Agg"}
     # Fail rather than hang the CI if a demo deadlocks
     subprocess.run(cmd, cwd=demo.parent, env=env, check=True, timeout=120)
-
-
-def test_plot_advection_l2_projection():
-    # The plot is a post-processing step of a demo: it reads the files
-    # the demo wrote, here on two processes, in a process of its own
-    env = {**os.environ, "MPLBACKEND": "Agg"}
-    for cmd in (
-            ["mpirun", "-np", "2", sys.executable,
-             "demo_advection-l2-projection.py"],
-            [sys.executable, "plot_advection-l2-projection.py"]):
-        subprocess.run(cmd, cwd=demo_dir, env=env, check=True, timeout=120)

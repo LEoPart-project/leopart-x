@@ -30,8 +30,7 @@
 # edge of the disc cuts, and the second does not.
 #
 # The demo writes the particles and both projections to file as it
-# goes. Open the files in ParaView, or run
-# `plot_advection-l2-projection.py` afterwards to plot them.
+# goes, to open in ParaView.
 
 from mpi4py import MPI
 
