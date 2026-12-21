@@ -24,7 +24,7 @@ functions to particle data.
   <tr>
     <td colspan="2" align="center">
       <img src="https://raw.githubusercontent.com/LEoPart-project/leopart-x/assets/projection.gif" width="100%" alt="A field of the particles beside its projection onto a finite element function"><br>
-      <a href="demo/demo_advection-l2-projection.py">Particle fields become finite element functions</a>
+      <a href="demo/demo_advection-l2-projection.py">Particle fields become finite element functions and finite element functions become particle fields</a>
     </td>
   </tr>
   <tr>
