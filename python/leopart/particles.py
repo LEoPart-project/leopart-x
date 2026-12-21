@@ -62,8 +62,10 @@ class Field:
     @property
     def array(self) -> npt.NDArray:
         """A view of the values, of shape (number of particles, *value
-        shape): that of a field of value shape `()` is one-dimensional.
-        It does not survive adding, deleting or relocating particles."""
+        shape): that of a field of value shape `()` is one-dimensional,
+        so indexing it with one particle gives a copy and
+        `array[p:p + 1]` a view. It does not survive adding, deleting or
+        relocating particles."""
         data = self._cpp_object.data()
         return data.reshape(data.shape[0], *self.value_shape)
 
