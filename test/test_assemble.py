@@ -48,7 +48,7 @@ def create_particles(V):
 def eval_at_particles(f, p):
     """The function at the particles' positions, evaluated by DOLFINx
     point by point."""
-    x = p.x().data()
+    x = p.x().array
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
     return f.eval(x3, p.particle_to_cell())
@@ -120,7 +120,7 @@ def test_against_functions_at_particles(element, cell_type, dtype, deform):
     p = create_particles(V)
     w, u = smooth_function(V, dtype, 0), smooth_function(V, dtype, 1)
     w_p, u_p = eval_at_particles(w, p), eval_at_particles(u, p)
-    field = p.field("v").data()
+    field = p.field("v").array
     field[:] = w_p.reshape(field.shape)
 
     A, b = assemble(V, p, dtype)
@@ -147,7 +147,7 @@ def test_discontinuous_space_matches_local_projection(element, cell_type,
     mesh = create_mesh(cell_type, dtype, 3)
     V = dolfinx.fem.functionspace(mesh, element)
     p = create_particles(V)
-    field = p.field("v").data()
+    field = p.field("v").array
     field[:] = np.random.default_rng(3 + mesh.comm.rank).random(field.shape)
     A, b = assemble(V, p, dtype)
 
@@ -187,7 +187,7 @@ def test_continuous_space_reproduces_function(k, cell_type):
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", k))
     p = create_particles(V)
     w = smooth_function(V, np.float64, 0)
-    p.field("v").data()[:] = eval_at_particles(w, p)
+    p.field("v").array[:] = eval_at_particles(w, p)
 
     A = dolfinx.fem.petsc.create_matrix(mass_form(V, np.float64))
     assert leopart.forms.assemble_matrix(A, leopart.forms.mass_form(V, p)) is A
@@ -225,7 +225,7 @@ def test_petsc_matches_matrix_csr(element):
     mesh = create_mesh(CellType.triangle, np.float64, 4)
     V = dolfinx.fem.functionspace(mesh, element)
     p = create_particles(V)
-    field = p.field("v").data()
+    field = p.field("v").array
     field[:] = np.random.default_rng(5 + mesh.comm.rank).random(field.shape)
     A, b = assemble(V, p, np.float64)
     n = num_owned(V)
@@ -259,7 +259,7 @@ def test_boundary_conditions_and_other_forms(dtype):
     comm = mesh.comm
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
     p = create_particles(V)
-    p.field("v").data()[:] = 1.0
+    p.field("v").array[:] = 1.0
 
     # A cell without particles adds nothing
     offsets = p.cell_offsets()
@@ -316,17 +316,17 @@ def test_particles_are_read_at_each_assembly():
         A, b = assemble(V, p, np.float64)
         return (comm.allreduce(A.to_scipy()[:n].sum(), op=MPI.SUM),
                 comm.allreduce(b.array[:n].sum(), op=MPI.SUM),
-                comm.allreduce(p.field("v").data().shape[0], op=MPI.SUM))
+                comm.allreduce(p.field("v").array.shape[0], op=MPI.SUM))
 
-    p.field("v").data()[:] = 1.0
+    p.field("v").array[:] = 1.0
     matrix_sum, vector_sum, num_particles = sums()
     assert matrix_sum == pytest.approx(num_particles)
     assert vector_sum == pytest.approx(num_particles)
 
     # Every other particle deleted, and the field doubled
-    num_local = p.field("v").data().shape[0]
+    num_local = p.field("v").array.shape[0]
     p.delete_particles(np.arange(0, num_local, 2, dtype=np.int32))
-    p.field("v").data()[:] = 2.0
+    p.field("v").array[:] = 2.0
     matrix_sum, vector_sum, num_remaining = sums()
     assert num_remaining < num_particles
     assert matrix_sum == pytest.approx(num_remaining)
@@ -352,7 +352,7 @@ def test_form_reads_positions_at_each_assembly():
     first = assemble_form()
     x, _ = leopart.generation.mesh_fill(
         mesh, 2 * V.dofmap.dof_layout.num_dofs, seed=2)
-    p.x().data()[:, :2] = x
+    p.x().array[:, :2] = x
     moved = assemble_form()
     if x.shape[0] > 0:
         assert not np.allclose(moved, first)

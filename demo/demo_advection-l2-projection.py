@@ -75,7 +75,7 @@ pprint("Number of particles:",
 
 # The field, with a value for each particle, set from the particles'
 # positions
-phi_p = ptcls.add_field("phi", [1])
+phi_p = ptcls.add_field("phi", ())
 phi_p.interpolate(phi0_f)
 
 # The projections of the field

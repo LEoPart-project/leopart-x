@@ -77,9 +77,9 @@ class ParticleAssembly(common.Benchmark):
 
     def create_particles(self, mesh, args, state):
         ptcls = common.fill_mesh(mesh, state["ppc"])
-        ptcls.add_field("v", [1])
-        x = ptcls.x().data()
-        ptcls.field("v").data()[:, 0] = (
+        ptcls.add_field("v", ())
+        x = ptcls.x().array
+        ptcls.field("v").array[:] = (
             np.sin(2.0 * np.pi * x[:, 0]) * np.cos(2.0 * np.pi * x[:, 1]))
         if args.form == "compiled":
             V = state["V"]

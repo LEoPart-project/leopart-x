@@ -59,20 +59,21 @@ class Field:
         """The number of components of a particle's value"""
         return self._cpp_object.value_size
 
-    def data(self, p: int | None = None) -> npt.NDArray:
-        """A view of the values. It does not survive adding, deleting or
-        relocating particles.
+    @property
+    def array(self) -> npt.NDArray:
+        """A view of the values, of shape (number of particles, *value
+        shape): that of a field of value shape `()` is one-dimensional,
+        so indexing it with one particle gives a copy and
+        `array[p:p + 1]` a view. It does not survive adding, deleting or
+        relocating particles."""
+        data = self._cpp_object.data()
+        return data.reshape(data.shape[0], *self.value_shape)
 
-        Args:
-            p: The index of a particle. Every particle if `None`.
-
-        Returns:
-            The values, shape (number of particles, value size), or
-            those of particle `p`, shape (value size,).
-        """
-        if p is None:
-            return self._cpp_object.data()
-        return self._cpp_object.data(p)
+    @array.setter
+    def array(self, values: npt.ArrayLike) -> None:
+        """Copy values into the field: this is what makes
+        `field.array += values` work."""
+        self.array[:] = values
 
     def interpolate(
             self, u: Expression | Callable[[npt.NDArray], npt.ArrayLike],
@@ -84,8 +85,10 @@ class Field:
         calls one, with a copy of the positions of shape (3, number of
         particles), the third row zero for particles with two position
         components. It returns the values, of shape (value size, number
-        of particles) or, for a field of value size 1, (number of
-        particles,), which are cast to the field's value type.
+        of particles), a particle's in row-major order, or (*value
+        shape, number of particles), or, for a field of value size 1,
+        (number of particles,). They are cast to the field's value
+        type.
 
         For an expression, the particles, their fields, the functions
         and the constants are read as they are now. The field may be
@@ -113,10 +116,10 @@ class Field:
         if not callable(u):
             u._eval(self)
             return
-        xp = self._particles.x().data()
+        xp = self._particles.x().array
         x = np.zeros((3, xp.shape[0]), dtype=xp.dtype)
         x[:xp.shape[1]] = xp.T
-        self.data()[:] = np.asarray(u(x)).reshape(
+        self._cpp_object.data()[:] = np.asarray(u(x)).reshape(
             self.value_size, xp.shape[0]).T
 
 
@@ -158,7 +161,7 @@ class Particles:
 
         Args:
             name: The name of the field.
-            shape: The shape of a particle's value.
+            shape: The shape of a particle's value, `()` for a scalar.
             dtype: The value type of the field, one of those of `Field`.
                 That of the positions if `None`.
 

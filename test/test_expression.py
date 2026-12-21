@@ -28,7 +28,7 @@ def create_particles(mesh, np_per_cell, fields):
     rng = np.random.default_rng(7 + mesh.comm.rank)
     for name, shape in fields.items():
         p.add_field(name, list(shape))
-        data = p.field(name).data()
+        data = p.field(name).array
         data[:] = rng.random(data.shape) - 0.5
     return p
 
@@ -45,9 +45,9 @@ def evaluate(e, p):
     name = f"result {e.ufl_shape}"
     p.add_field(name, list(e.ufl_shape) or [1], compiled.dtype)
     field = p.field(name)
-    field.data()[:] = np.nan
+    field.array[:] = np.nan
     field.interpolate(compiled)
-    return field.data()
+    return field.array
 
 
 def assert_close(values, exact):
@@ -72,9 +72,9 @@ def test_fields_functions_and_gradients(cell_type, dtype):
     k = dolfinx.fem.Constant(mesh, dtype(0.75))
     x = ufl.SpatialCoordinate(mesh)
 
-    s_p = p.field("s").data()[:, 0]
-    t_p = p.field("t").data().reshape(-1, gdim, gdim)
-    x_p = p.x().data()[:, :gdim]
+    s_p = p.field("s").array[:, 0]
+    t_p = p.field("t").array.reshape(-1, gdim, gdim)
+    x_p = p.x().array[:, :gdim]
     u_p = leopart.transfer.evaluate_at_particles(p, u)
     q_p = leopart.transfer.evaluate_at_particles(p, q)[:, 0]
     du_p = leopart.transfer.evaluate_gradient_at_particles(
@@ -96,7 +96,7 @@ def test_expressions_without_functions():
     mesh = create_mesh(CellType.triangle, np.float64, 3)
     p = create_particles(mesh, 12, {"s": (1,), "t": (2, 2)})
     s, t = coefficients(mesh, p, "s", "t")
-    s_p, t_p = p.field("s").data()[:, 0], p.field("t").data()
+    s_p, t_p = p.field("s").array[:, 0], p.field("t").array
     assert_close(evaluate(ufl.conditional(ufl.gt(s, 0.1), s, -2 * s), p),
                  np.where(s_p > 0.1, s_p, -2 * s_p))
     assert_close(evaluate(ufl.as_vector([0, s]), p),
@@ -127,13 +127,13 @@ def test_constitutive_law():
 def test_matches_accumulate_to_particles(cell_type):
     mesh = create_mesh(cell_type, np.float64, 3, deform=True)
     p = create_particles(mesh, 12, {"s": (1,), "r": (1,)})
-    p.field("r").data()[:] = p.field("s").data()
+    p.field("r").array[:] = p.field("s").array
     s, = coefficients(mesh, p, "s")
     f = smooth_function(dolfinx.fem.functionspace(mesh, ("Lagrange", 2)), 0)
     leopart.transfer.accumulate_to_particles(p, p.field("r"), 0.5, 2.0, f)
     p.field("s").interpolate(
         leopart.forms.expression(0.5 * s + 2.0 * f, p))
-    assert_close(p.field("s").data(), p.field("r").data())
+    assert_close(p.field("s").array, p.field("r").array)
 
 
 @pytest.mark.parametrize("cell_type", [CellType.tetrahedron,
@@ -146,12 +146,12 @@ def test_evaluates_into_the_positions(cell_type):
     u = smooth_function(
         dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (3,))), 0)
     x = ufl.SpatialCoordinate(mesh)
-    exact = (p.x().data() + 0.1 * x_swapped(p.x().data())
+    exact = (p.x().array + 0.1 * x_swapped(p.x().array)
              * leopart.transfer.evaluate_at_particles(p, u))
     p.x().interpolate(leopart.forms.expression(
         x + 0.1 * ufl.as_vector([x[1] * u[0], x[0] * u[1], x[2] * u[2]]),
         p))
-    assert_close(p.x().data(), exact)
+    assert_close(p.x().array, exact)
 
 
 def x_swapped(x):
@@ -168,14 +168,14 @@ def test_is_read_at_each_evaluation():
 
     def check():
         p.field("r").interpolate(e)
-        assert_close(p.field("r").data(), float(k.value)
-                     * p.field("s").data()
+        assert_close(p.field("r").array, float(k.value)
+                     * p.field("s").array
                      * leopart.transfer.evaluate_at_particles(p, f))
 
     check()
     k.value = 3.0
     f.x.array[:] += 1.0
-    p.field("s").data()[:] += 1.0
+    p.field("s").array[:] += 1.0
     check()
     # Fewer particles, and cells without any
     cells = p.particle_to_cell()
@@ -213,10 +213,10 @@ def test_rejected_expressions():
     # Fields of fewer and of more particles than the expression's
     for np_per_cell in (2, 4):
         q = create_particles(mesh, np_per_cell, {"s": (1,)})
-        values = q.field("s").data().copy()
+        values = q.field("s").array.copy()
         with pytest.raises(RuntimeError, match="values, and the expression"):
             q.field("s").interpolate(expression(2 * s, p))
-        assert np.array_equal(q.field("s").data(), values)
+        assert np.array_equal(q.field("s").array, values)
     p.add_field("s32", [1], np.float32)
     with pytest.raises(TypeError):
         p.field("s32").interpolate(expression(s, p))

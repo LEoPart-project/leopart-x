@@ -128,7 +128,7 @@ class XDMFParticlesFile:
         x = particles.x()
         geometry = ET.SubElement(grid, "Geometry")
         geometry.attrib["GeometryType"] = "XY" if x.value_size == 2 else "XYZ"
-        _data_item(geometry, num_global, x.value_size, x.data().dtype,
+        _data_item(geometry, num_global, x.value_size, x.array.dtype,
                    f"{h5_group}/x")
 
         def add_attribute(name: str, value_size: int, dtype: np.dtype,
@@ -144,7 +144,7 @@ class XDMFParticlesFile:
                       f"{h5_group}/global_ids")
         for name in field_names:
             field = particles.field(name)
-            dtype = field.data().dtype
+            dtype = field.array.dtype
             if dtype == np.int8:
                 dtype = np.dtype(np.int32)
             add_attribute(name, field.value_size, dtype,

@@ -66,7 +66,7 @@ def torus_distance(x, y, axes, length):
 
 def check_particles_in_their_cells(mesh, ptcls):
     cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
-    dist = reference_distance(mesh, cells, ptcls.x().data())
+    dist = reference_distance(mesh, cells, ptcls.x().array)
     return np.all(dist <= containment_tol(mesh))
 
 
@@ -106,9 +106,9 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
     ptcls = leopart.Particles(comm, x, cells)
     ids = np.asarray(ptcls.global_ids())
     ptcls.add_field("id", [1], np.int64)
-    ptcls.field("id").data()[:, 0] = ids
+    ptcls.field("id").array[:, 0] = ids
     ptcls.add_field("x0", [gdim])
-    ptcls.field("x0").data()[:] = ptcls.x().data()
+    ptcls.field("x0").array[:] = ptcls.x().array
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
@@ -118,7 +118,7 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
 
     shift = np.zeros(gdim, dtype=dtype)
     shift[axes] = 0.5 / n
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     xp += shift
     expected = by_id(comm, ptcls, xp.copy())
     num_crossing = comm.allreduce(
@@ -131,12 +131,12 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
         op=MPI.SUM)
     assert num_fallback == 0
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
-    assert all_ranks(comm, np.array_equal(ptcls.field("id").data()[:, 0],
+    assert all_ranks(comm, np.array_equal(ptcls.field("id").array[:, 0],
                                           ptcls.global_ids()))
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))
 
     # Positions are in the domain, where the periodic move puts them
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     tol = position_tol(dtype)
     assert all_ranks(comm, np.all((xp >= -tol) & (xp <= 1.0 + tol)))
     after = by_id(comm, ptcls, xp)
@@ -144,7 +144,7 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
 
     # The translated field moved with the positions: it is still the
     # position before the move
-    x0 = ptcls.field("x0").data()
+    x0 = ptcls.field("x0").array
     assert all_ranks(comm, np.all(np.abs(xp - shift - x0) < tol))
 
 
@@ -178,7 +178,7 @@ def test_relocate_translates_fields_by_the_translation(dtype):
 
     # Not a power of two, so that the positions below 1 use their last
     # bits
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     xp[:, 0] -= dtype(0.7 / n)
     num_crossing = comm.allreduce(int(np.count_nonzero(xp[:, 0] < 1.0)),
                                   op=MPI.SUM)
@@ -187,7 +187,7 @@ def test_relocate_translates_fields_by_the_translation(dtype):
         ptcls.relocate(mesh, tree, global_tree,
                        periodic=periodic, translated_fields=["u"]),
         op=MPI.SUM) == 0
-    u = np.concatenate(comm.allgather(ptcls.field("u").data()))
+    u = np.concatenate(comm.allgather(ptcls.field("u").array))
     assert np.count_nonzero(u[:, 0]) == num_crossing
     assert np.all(np.isin(u[:, 0], (0.0, 1.0)))
     assert not np.any(u[:, 1])
@@ -211,7 +211,7 @@ def test_relocate_crosses_to_processes_that_are_not_neighbours(cell_type,
     x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
     ptcls.add_field("rank", [1], np.int32)
-    ptcls.field("rank").data()[:] = comm.rank
+    ptcls.field("rank").array[:] = comm.rank
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
@@ -221,14 +221,14 @@ def test_relocate_crosses_to_processes_that_are_not_neighbours(cell_type,
 
     h = length[0] / n[0]
     shift = np.array([0.5 * h, 0.0], dtype=dtype)
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     xp += shift
     expected = by_id(comm, ptcls, xp.copy())
     assert ptcls.relocate(mesh, tree, global_tree,
                           periodic=periodic) == 0
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))
-    after = by_id(comm, ptcls, ptcls.x().data())
+    after = by_id(comm, ptcls, ptcls.x().array)
     assert np.all(torus_distance(after, expected, [0], length)
                   < position_tol(dtype) * length[0])
 
@@ -246,7 +246,7 @@ def test_relocate_crosses_to_processes_that_are_not_neighbours(cell_type,
     neighbours = set(mesh.topology.index_map(tdim).owners)
     apart = all_ranks(comm, comm.rank not in upper
                       or not neighbours.intersection(lower))
-    crossed = np.isin(ptcls.field("rank").data()[:, 0], upper)
+    crossed = np.isin(ptcls.field("rank").array[:, 0], upper)
     num_crossed = comm.allreduce(
         int(np.count_nonzero(crossed)) if comm.rank in lower else 0,
         op=MPI.SUM)
@@ -271,7 +271,7 @@ def test_relocate_deletes_particles_leaving_through_other_facets(dtype):
     periodic = leopart.relocate.PeriodicFacetPairing(
         mesh, tree, global_tree, facets, translations)
 
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     xp[:, 1] += 0.5 / 8
     num_leaving = comm.allreduce(int(np.count_nonzero(xp[:, 1] > 1.0)),
                                  op=MPI.SUM)
@@ -296,7 +296,7 @@ def test_relocate_subset_crosses_periodic_facets(dtype):
     periodic = leopart.relocate.PeriodicFacetPairing(
         mesh, tree, global_tree, facets, translations)
 
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     moving = np.flatnonzero(np.any(xp > 1.0 - 0.5 / 8, axis=1)).astype(
         np.int32)
     xp[moving] += 0.5 / 8
@@ -381,7 +381,7 @@ def test_rk_crosses_periodic_facets(cell_type, tableau, dtype):
 
     x, cells = leopart.generation.mesh_fill(mesh, 2, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    start = by_id(comm, ptcls, ptcls.x().data().copy())
+    start = by_id(comm, ptcls, ptcls.x().array.copy())
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
     tableau.check_and_create_fields(ptcls)
 
@@ -398,7 +398,7 @@ def test_rk_crosses_periodic_facets(cell_type, tableau, dtype):
 
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))
-    after = by_id(comm, ptcls, ptcls.x().data())
+    after = by_id(comm, ptcls, ptcls.x().array)
     expected = start + num_steps * dt * velocity
     assert np.all(torus_distance(after, expected, axes, length)
                   < 1e3 * np.finfo(dtype).eps)

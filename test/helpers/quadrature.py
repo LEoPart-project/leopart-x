@@ -46,11 +46,11 @@ def quadrature_particles(mesh, degree):
     particle_cells = np.repeat(cells, X.shape[0])
     p = leopart.Particles(mesh.comm, x, particle_cells)
     assert np.array_equal(p.particle_to_cell(), particle_cells)
-    assert np.array_equal(p.x().data(), x)
+    assert np.array_equal(p.x().array, x)
 
     p.add_field("w", [1])
     detJ = evaluate_at_quadrature_particles(
         ufl.JacobianDeterminant(mesh), mesh, X)
-    p.field("w").data()[:] = np.abs(detJ) * np.tile(
+    p.field("w").array[:] = np.abs(detJ) * np.tile(
         weights, num_cells)[:, None]
     return p, X

@@ -30,7 +30,7 @@ def create_particles(mesh, np_per_cell, fields):
     rng = np.random.default_rng(7 + mesh.comm.rank)
     for name, shape in fields.items():
         p.add_field(name, list(shape))
-        data = p.field(name).data()
+        data = p.field(name).array
         data[:] = rng.random(data.shape)
     return p
 
@@ -81,7 +81,7 @@ def eval_at_particles(f, p):
     """The function at the particles' positions, evaluated by DOLFINx
     point by point, in double precision. Of a mixed space, the values
     of its parts, one part after another."""
-    x = p.x().data()
+    x = p.x().array
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
     cells = p.particle_to_cell()
@@ -235,7 +235,7 @@ def test_weights_tensors_functions_and_constants(cell_type, dtype):
     M = leopart.forms.form(
         m_p * ufl.dot(w0, ufl.dot(t_p, w1)) * dp)
 
-    m, vp, tp = (p.field(name).data().astype(np.float64)
+    m, vp, tp = (p.field(name).array.astype(np.float64)
                  for name in ("m", "v", "t"))
     tp = tp.reshape(-1, gdim, gdim)
     w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
@@ -292,8 +292,8 @@ def test_spatial_coordinate(cell_type, dtype, degree):
         return A
 
     def sums():
-        xp = p.x().data()[:, :gdim].astype(np.float64)
-        m = p.field("m").data()[:, 0].astype(np.float64)
+        xp = p.x().array[:, :gdim].astype(np.float64)
+        m = p.field("m").array[:, 0].astype(np.float64)
         w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
         return (
             particle_sum(comm, (1 + np.sum(xp**2, axis=1))
@@ -319,7 +319,7 @@ def test_spatial_coordinate(cell_type, dtype, degree):
     num_cells = mesh.topology.index_map(tdim).size_local
     midpoints = dolfinx.mesh.compute_midpoints(
         mesh, tdim, np.arange(num_cells, dtype=np.int32))
-    xp = p.x().data()[:, :gdim]
+    xp = p.x().array[:, :gdim]
     xp += 0.5 * (midpoints[p.particle_to_cell(), :gdim] - xp)
     moved = sums()
     assert action(matrix(), w0, w1) == pytest.approx(
@@ -351,7 +351,7 @@ def test_test_and_trial_spaces_of_different_blocks(cell_type):
     e = ufl.as_vector([1.0] * gdim)
     w, r = smooth_function(V, 0), smooth_function(Q, 1)
     exact = particle_sum(comm, eval_at_particles(r, p)[:, 0] * np.sum(
-        p.field("v").data() * eval_at_particles(w, p), axis=1))
+        p.field("v").array * eval_at_particles(w, p), axis=1))
 
     # (test, trial) in (V, Q) and in (Q, V)
     for test, trial in ((w, r), (r, w)):
@@ -395,7 +395,8 @@ def test_symmetric_tensor_space():
     assert action(A, w0, w1) == pytest.approx(
         particle_sum(comm, w0_p * w1_p), rel=1e-12)
     assert dot(b, w0) == pytest.approx(
-        particle_sum(comm, p.field("t").data() * w0_p), rel=1e-12)
+        particle_sum(comm, p.field("t").array.reshape(w0_p.shape) * w0_p),
+        rel=1e-12)
 
 
 def test_derivatives_of_a_functional():
@@ -414,7 +415,7 @@ def test_derivatives_of_a_functional():
     residual = ufl.derivative(misfit, uh, v)
     jacobian = ufl.derivative(residual, uh, u)
 
-    m, phi = (p.field(name).data()[:, 0] for name in ("m", "phi"))
+    m, phi = (p.field(name).array[:, 0] for name in ("m", "phi"))
     w0, w1 = smooth_function(V, 1), smooth_function(V, 2)
     uh_p, w0_p, w1_p = (eval_at_particles(f, p)[:, 0] for f in (uh, w0, w1))
     assert assemble_scalar(leopart.forms.form(misfit)) == pytest.approx(
@@ -448,17 +449,17 @@ def test_particles_are_read_at_each_assembly():
                 assemble_scalar(M))
 
     assert sums() == pytest.approx(
-        3 * [particle_sum(comm, p.field("m").data())])
+        3 * [particle_sum(comm, p.field("m").array)])
 
     # Every other particle deleted, a cell emptied, and the field
     # changed
-    num_local = p.field("m").data().shape[0]
+    num_local = p.field("m").array.shape[0]
     p.delete_particles(np.arange(0, num_local, 2, dtype=np.int32))
     offsets = p.cell_offsets()
     if len(offsets) > 1:
         p.delete_particles(np.arange(offsets[0], offsets[1], dtype=np.int32))
-    p.field("m").data()[:] = 2.0
-    num_remaining = comm.allreduce(p.field("m").data().shape[0], op=MPI.SUM)
+    p.field("m").array[:] = 2.0
+    num_remaining = comm.allreduce(p.field("m").array.shape[0], op=MPI.SUM)
     assert sums() == pytest.approx(3 * [2 * num_remaining])
 
 
@@ -742,7 +743,7 @@ def test_function_of_mixed_space(kind):
     dp = leopart.forms.particle_measure(mesh, p)
     m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
     w = smooth_function(W, 0)
-    m, w_p = p.field("m").data()[:, 0], eval_at_particles(w, p)
+    m, w_p = p.field("m").array[:, 0], eval_at_particles(w, p)
 
     split = ufl.split(w)
     u, q = split[:2] if kind == "taylor-hood" else ufl.split(split[0])
@@ -783,12 +784,12 @@ def test_mixed_space(kind, cell_type, dtype):
 
     w0, w1 = smooth_function(W, 0), smooth_function(W, 1)
     w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
-    m = p.field("m").data()[:, 0].astype(np.float64)
-    t = p.field("t").data().astype(np.float64).reshape(-1, size, size)
+    m = p.field("m").array[:, 0].astype(np.float64)
+    t = p.field("t").array.astype(np.float64).reshape(-1, size, size)
     assert action(A, w0, w1) == pytest.approx(particle_sum(
         comm, m * np.einsum("pi,pij,pj->p", w0_p, t, w1_p)), rel=rtol(dtype))
     assert dot(b, w0) == pytest.approx(particle_sum(
-        comm, p.field("v").data() * w0_p), rel=rtol(dtype))
+        comm, p.field("v").array * w0_p), rel=rtol(dtype))
 
 
 def test_subspaces_of_mixed_space():
@@ -805,7 +806,7 @@ def test_subspaces_of_mixed_space():
 
     w0, w1 = smooth_function(W, 0), smooth_function(W, 1)
     w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
-    v_data = p.field("v").data()
+    v_data = p.field("v").array
     full = ufl.inner(ufl.TrialFunction(W), ufl.TestFunction(W)) * ufl.dx
     for form, values in (
             (ufl.inner(u, v) * dp, np.sum(w0_p[:, :2] * w1_p[:, :2], axis=1)),
@@ -841,7 +842,7 @@ def test_derivatives_with_respect_to_function_of_mixed_space():
 
     w0, w1 = smooth_function(W, 1), smooth_function(W, 2)
     w_p, w0_p, w1_p = (eval_at_particles(f, p) for f in (w, w0, w1))
-    m = p.field("m").data()[:, 0]
+    m = p.field("m").array[:, 0]
 
     def u_dot(f, g):
         return np.sum(f[:, :2] * g[:, :2], axis=1)
@@ -884,7 +885,7 @@ def test_mixed_space_with_symmetric_tensor_space():
         w.sub(1).interpolate(lambda x, shift=shift: tensor(x, shift))
         w.x.scatter_forward()
     w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
-    t = p.field("t").data()
+    t = p.field("t").array.reshape(-1, 4)
     values = (w0_p[:, 0] * w1_p[:, 0]
               + np.sum(w0_p[:, 1:] * w1_p[:, 1:], axis=1)
               + w1_p[:, 0] * np.sum(t * w0_p[:, 1:], axis=1))
@@ -921,7 +922,7 @@ def test_test_and_trial_spaces_of_different_bases(cell_type, dtype):
     dp = leopart.forms.particle_measure(mesh, p)
     m_p = leopart.forms.ParticleCoefficient(mesh, p, "m")
     w, r = smooth_function(V, 0), smooth_function(Q, 1)
-    exact = particle_sum(comm, p.field("m").data()[:, 0].astype(np.float64)
+    exact = particle_sum(comm, p.field("m").array[:, 0].astype(np.float64)
                          * eval_at_particles(w, p)[:, 0]
                          * eval_at_particles(r, p)[:, 0])
 
@@ -977,7 +978,7 @@ def function_as_field(p, name, f, gradient=False):
         p.add_field(name, list(shape) or [1], f.x.array.dtype)
     evaluate = (leopart.transfer.evaluate_gradient_at_particles if gradient
                 else leopart.transfer.evaluate_at_particles)
-    p.field(name).data()[:] = evaluate(p, f)
+    p.field(name).array[:] = evaluate(p, f)
     return leopart.forms.ParticleCoefficient(f.function_space.mesh, p, name)
 
 
@@ -1059,7 +1060,7 @@ def test_functions_in_batches_of_cells(cell_type):
     f.x.array[:] = 1 + f.x.array**2
     centroids = dolfinx.mesh.compute_midpoints(
         mesh, mesh.topology.dim, p.particle_to_cell())
-    p.x().data()[:] += 0.25 * (centroids - p.x().data())
+    p.x().array[:] += 0.25 * (centroids - p.x().array)
     function_as_field(p, "f", f)
     function_as_field(p, "grad_f", f, True)
     for form, reference in forms:

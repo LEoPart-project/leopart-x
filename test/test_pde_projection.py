@@ -126,7 +126,7 @@ def test_monolithic_reproduces_function_at_rest(cell_type, k, kt, theta):
     psi0 = dolfinx.fem.Function(W)
     psi0.interpolate(lambda x: polynomial(x, k))
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    p.field("psi").data()[:, 0] = polynomial(p.x().data().T, k)
+    p.field("psi").array[:, 0] = polynomial(p.x().array.T, k)
 
     a = dolfinx.fem.Constant(mesh, np.zeros(mesh.geometry.dim))
     forms = leopart.projection.pde_projection_forms(
@@ -157,7 +157,7 @@ def test_monolithic_conserves_mass(cell_type, k, kt, theta):
     psi0 = dolfinx.fem.Function(W)
     psi0.interpolate(lambda x: 1 + np.sin(2 * x[0]) * np.cos(x[1]))
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    field = p.field("psi").data()
+    field = p.field("psi").array
     field[:] = np.random.default_rng(7 + mesh.comm.rank).random(field.shape)
 
     forms = leopart.projection.pde_projection_forms(
@@ -221,7 +221,7 @@ def random_problem(cell_type, k, kt, theta, dtype=np.float64, **kwargs):
     psi0 = dolfinx.fem.Function(W, dtype=dtype)
     psi0.interpolate(lambda x: 1 + np.sin(2 * x[0]) * np.cos(x[1]))
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    field = p.field("psi").data()
+    field = p.field("psi").array
     field[:] = np.random.default_rng(7 + mesh.comm.rank).random(field.shape)
     forms = leopart.projection.pde_projection_forms(
         W, T, Wbar, psi0, swirl(mesh), 0.1, theta, 1e-6)
@@ -400,7 +400,7 @@ def test_small_cells_are_not_singular():
     psi0 = dolfinx.fem.Function(W)
     psi0.interpolate(lambda x: 1 + 1e4 * x[0])
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    p.field("psi").data()[:, 0] = 1 + 1e4 * p.x().data()[:, 0]
+    p.field("psi").array[:, 0] = 1 + 1e4 * p.x().array[:, 0]
     a = dolfinx.fem.Constant(mesh, np.zeros(3))
     forms = leopart.projection.pde_projection_forms(
         W, T, Wbar, psi0, a, 1e-3, 0.5, 1e-6)
@@ -431,7 +431,7 @@ class Advection:
         self.p = p = create_particles(
             W, np_per_dof * W.dofmap.dof_layout.num_dofs)
         self.tableau.check_and_create_fields(p)
-        p.field("psi").data()[:, 0] = sample(p.x().data().T)
+        p.field("psi").array[:, 0] = sample(p.x().array.T)
 
         self.psi0 = dolfinx.fem.Function(W)
         self.psi, self.lam, self.psibar = (
@@ -521,7 +521,7 @@ def test_matches_local_projection_when_constraint_is_inactive(cell_type, k):
     mesh = create_mesh(cell_type, 2)
     W, T, Wbar, entity_map = create_spaces(mesh, k, 0)
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    field = p.field("psi").data()
+    field = p.field("psi").array
     field[:] = np.random.default_rng(11 + mesh.comm.rank).random(field.shape)
     psi0 = dolfinx.fem.Function(W)
     leopart.transfer.transfer_to_function(psi0, p, p.field("psi"))

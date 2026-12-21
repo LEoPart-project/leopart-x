@@ -66,13 +66,13 @@ class Relocate(common.Benchmark):
         ptcls = common.fill_mesh(
             mesh, common.default_np_per_cell(args, DEFAULT_PPC))
         for i in range(args.num_fields):
-            ptcls.add_field(f"f{i}", [1])
-            ptcls.field(f"f{i}").data()[:] = float(i)
+            ptcls.add_field(f"f{i}", ())
+            ptcls.field(f"f{i}").array[:] = float(i)
         return ptcls
 
     def prepare(self, mesh, args, state):
         ptcls = state["ptcls"]
-        x = ptcls.x().data()
+        x = ptcls.x().array
         x[:] = MOTIONS[args.motion](x, mesh.geometry.dim, 1.0 / state["n"])
 
     def run(self, mesh, args, state):
