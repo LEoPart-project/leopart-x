@@ -1,9 +1,7 @@
-# LEoPart-x
+# LEoPart-x: Particles for [DOLFINx](https://github.com/FEniCS/dolfinx)
 
 ![](https://github.com/LEoPart-project/leopart-x/actions/workflows/ccpp.yml/badge.svg)
 [![nightly](https://github.com/LEoPart-project/leopart-x/actions/workflows/nightly.yml/badge.svg)](https://github.com/LEoPart-project/leopart-x/actions/workflows/nightly.yml)
-
-**Particles for [DOLFINx](https://github.com/FEniCS/dolfinx).**
 
 <table>
   <tr>
