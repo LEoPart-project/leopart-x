@@ -82,8 +82,8 @@ pprint("Number of particles:",
 
 # The field, with a value for each particle, set from the particles'
 # positions
-ptcls.add_field("phi", [1])
-ptcls.field("phi").data()[:, 0] = phi0_f(ptcls.x().data().T)
+phi_p = ptcls.add_field("phi", [1])
+phi_p.interpolate(phi0_f)
 
 # The spaces of the projection and of the Lagrange multiplier on the
 # mesh, and of the flux variable on the mesh of the facets
@@ -112,7 +112,7 @@ forms = leopart.projection.pde_projection_forms(
     W, T, Wbar, phi_previous, u, dt, theta=0.5, beta=1e-6)
 condensation = leopart.projection.PDEStaticCondensation(
     dolfinx.fem.form(list(forms), entity_maps=[entity_map]), ptcls,
-    ptcls.field("phi"))
+    phi_p)
 
 # The system of the flux variable and its solver
 A = condensation.create_matrix_petsc()
@@ -140,7 +140,7 @@ def project():
 
     # The local projection of the same particles (used here only for comparison)
     leopart.transfer.transfer_to_function(
-        phi_local, ptcls, ptcls.field("phi"))
+        phi_local, ptcls, phi_p)
 
 
 def integral(f):

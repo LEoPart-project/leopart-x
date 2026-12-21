@@ -68,12 +68,11 @@ pprint(f"num particles: {xp.shape[0]}")
 # Each particle carries the field, its gradient and a mass. With the
 # masses summing to the area that the particles cover, a sum over the
 # particles approximates the integral over it.
-ptcls.add_field("phi", [1])
-ptcls.add_field("grad_phi", [2])
-ptcls.add_field("mass", [1])
-ptcls.field("phi").data()[:, 0] = phi_f(ptcls.x().data().T)
-ptcls.field("grad_phi").data()[:] = grad_phi_f(ptcls.x().data().T).T
-ptcls.field("mass").data()[:] = (1.0 - np.pi * 0.15**2) / num_particles
+phi_p = ptcls.add_field("phi", [1])
+phi_p.interpolate(phi_f)
+ptcls.add_field("grad_phi", [2]).interpolate(grad_phi_f)
+ptcls.add_field("mass", [1]).data()[:] = \
+    (1.0 - np.pi * 0.15**2) / num_particles
 
 # The measure of a sum over the particles, and the fields as
 # coefficients that have a value at each particle
@@ -189,7 +188,7 @@ if mesh.comm.size == 1:
         pprint("PyVista is needed to plot the projection")
     else:
         points = pyvista.PolyData(np.array(ptcls.x().data()))
-        points["phi"] = np.array(ptcls.field("phi").data()[:, 0])
+        points["phi"] = np.array(phi_p.data()[:, 0])
         grid = pyvista.UnstructuredGrid(*dolfinx.plot.vtk_mesh(V))
         grid.point_data["phi"] = phi.x.array
         grid.point_data["error"] = np.abs(phi.x.array - phi_exact.x.array)

@@ -111,6 +111,53 @@ def test_add_field_with_dtype(dtype):
     assert not np.any(f.data())
 
 
+def test_add_field_returns_the_field():
+    p = leopart.Particles(MPI.COMM_SELF, np.zeros((4, 3)), i32([0] * 4))
+    f = p.add_field("f", [2], np.int32)
+    assert f.name == "f"
+    f.data()[:] = 3
+    assert np.all(p.field("f").data() == 3)
+
+
+@pytest.mark.parametrize("xdim", [2, 3])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_interpolate_function_of_positions(xdim, dtype):
+    n = 7
+    x = np.random.default_rng(3).random((n, xdim)).astype(dtype)
+    p = leopart.Particles(MPI.COMM_SELF, x, i32([0] * n))
+    x = p.x().data().copy()
+    shapes = []
+
+    def scalar(x):
+        shapes.append((x.shape, x.dtype))
+        return 2 * x[0] - x[1] + x[2]
+
+    s = p.add_field("s", [1])
+    s.interpolate(scalar)
+    assert shapes == [((3, n), dtype)]
+    x2 = x[:, 2] if xdim == 3 else 0
+    assert np.array_equal(s.data()[:, 0], 2 * x[:, 0] - x[:, 1] + x2)
+    if xdim == 3:
+        s.interpolate(lambda x: x[2])
+        assert np.array_equal(s.data()[:, 0], x[:, 2])
+
+    # Values of shape (value size, number of particles), in the order
+    # of the field's components, and cast to its type
+    t = p.add_field("t", [2, 2], np.int32)
+    t.interpolate(lambda x: np.stack([10 * x[0], x[1], -x[0], 5 * x[1]]))
+    assert np.array_equal(t.data(), np.c_[
+        10 * x[:, 0], x[:, 1], -x[:, 0], 5 * x[:, 1]].astype(np.int32))
+    s.interpolate(lambda x: x[:1])
+    assert np.array_equal(s.data()[:, 0], x[:, 0])
+
+    # Into the positions, from the positions before the call
+    p.x().interpolate(lambda x: x[:xdim][::-1] + 1)
+    assert np.array_equal(p.x().data(), x[:, ::-1] + 1)
+
+    with pytest.raises(ValueError, match="reshape"):
+        t.interpolate(scalar)
+
+
 def test_add_field_rejects_unsupported_dtype():
     p = leopart.Particles(MPI.COMM_SELF, np.zeros((1, 3)), i32([0]))
     for dtype in [np.uint8, np.complex128, bool]:

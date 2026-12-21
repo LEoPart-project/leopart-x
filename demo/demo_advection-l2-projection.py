@@ -75,8 +75,8 @@ pprint("Number of particles:",
 
 # The field, with a value for each particle, set from the particles'
 # positions
-ptcls.add_field("phi", [1])
-ptcls.field("phi").data()[:, 0] = phi0_f(ptcls.x().data().T)
+phi_p = ptcls.add_field("phi", [1])
+phi_p.interpolate(phi0_f)
 
 # The projections of the field
 W = dolfinx.fem.functionspace(mesh, ("DG", 1))
@@ -86,9 +86,9 @@ phi_start = dolfinx.fem.Function(W)
 
 
 def project():
-    leopart.transfer.transfer_to_function(phi, ptcls, ptcls.field("phi"))
+    leopart.transfer.transfer_to_function(phi, ptcls, phi_p)
     leopart.transfer.transfer_to_function_constrained(
-        phi_bounded, ptcls, ptcls.field("phi"), 0.0, 1.0)
+        phi_bounded, ptcls, phi_p, 0.0, 1.0)
     # The projections set the DoFs of the cells a process owns
     phi.x.scatter_forward()
     phi_bounded.x.scatter_forward()
