@@ -101,6 +101,11 @@ def test_add_field():
     s.array[:] = 5
     assert np.all(p.field("u")._cpp_object.data()[:, 5] == 4)
     assert np.all(p.field("s").array == 5)
+    # Assigning to the property copies into the particles' data
+    s.array += 2
+    assert np.all(p.field("s").array == 7)
+    u.array = 3
+    assert np.all(p.field("u")._cpp_object.data() == 3)
     with pytest.raises(IndexError):
         p.field("r")
     with pytest.raises(ValueError, match="already in use"):

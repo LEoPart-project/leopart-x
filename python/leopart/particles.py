@@ -67,6 +67,12 @@ class Field:
         data = self._cpp_object.data()
         return data.reshape(data.shape[0], *self.value_shape)
 
+    @array.setter
+    def array(self, values: npt.ArrayLike) -> None:
+        """Copy values into the field: this is what makes
+        `field.array += values` work."""
+        self.array[:] = values
+
     def interpolate(
             self, u: Expression | Callable[[npt.NDArray], npt.ArrayLike],
     ) -> None:
