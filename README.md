@@ -63,16 +63,42 @@ leopart.transfer.transfer_to_function(phi, particles, phi_p)
 
 ## Install
 
+In a [DOLFINx `v0.11.0`](https://github.com/FEniCS/dolfinx/releases/tag/v0.11.0)
+Docker container:
+
 ```bash
 docker run -ti dolfinx/dolfinx:v0.11.0
 git clone https://github.com/LEoPart-project/leopart-x.git
 pip3 install --no-build-isolation ./leopart-x
 ```
 
-## More
+Elsewhere, LEoPart-x needs:
 
-- [Demos](demo/README.md)
-- [Documentation, dependencies and tests](doc/README.md)
+- [Python](https://www.python.org/) >= 3.11
+- [DOLFINx](https://github.com/FEniCS/dolfinx) 0.11 (C++ library and Python
+  interface) and [Basix](https://github.com/FEniCS/basix)
+- [nanobind](https://github.com/wjakob/nanobind) and
+  [scikit-build-core](https://github.com/scikit-build/scikit-build-core)
+  (build only)
+
+Build without build isolation, as above, so that LEoPart-x uses the
+nanobind that DOLFINx's Python interface was built with, and DOLFINx
+objects can be passed to it.
+
+## Test
+
+```bash
+cd test
+python3 -m pytest .
+mpirun -np 2 python3 -m pytest .
+```
+
+## Documentation
+
+- The [demos](demo/) show the library in use, and document themselves.
+- The Python modules are documented in their docstrings:
+  `python3 -c "import leopart.forms; help(leopart.forms)"`
+- Run `doxygen` in `doc/` to build the documentation of the C++ interface.
 
 ## Citing
 
