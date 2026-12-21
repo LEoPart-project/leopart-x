@@ -51,7 +51,8 @@ to a field. For any other update of a field, `leopart.forms.expression`
 compiles an expression written in UFL, in fields of the particles,
 functions of the mesh and their gradients, positions and constants, such
 as a constitutive law, and the field's `interpolate` evaluates it at
-each particle.
+each particle. See `demo_vibrating-bar.py`, an introduction to the
+material point method.
 
 ## Documentation
 
