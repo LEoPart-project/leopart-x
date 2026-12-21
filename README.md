@@ -92,21 +92,6 @@ Build without build isolation, as above, so that LEoPart-x uses the
 nanobind that DOLFINx's Python interface was built with, and DOLFINx
 objects can be passed to it.
 
-## Test
-
-```bash
-cd test
-python3 -m pytest .
-mpirun -np 2 python3 -m pytest .
-```
-
-## Documentation
-
-- The [demos](demo/) show the library in use, and document themselves.
-- The Python modules are documented in their docstrings:
-  `python3 -c "import leopart.forms; help(leopart.forms)"`
-- Run `doxygen` in `doc/` to build the documentation of the C++ interface.
-
 ## Citing
 
 <details>
