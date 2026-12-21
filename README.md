@@ -3,96 +3,67 @@
 ![](https://github.com/LEoPart-project/leopart-x/actions/workflows/ccpp.yml/badge.svg)
 [![nightly](https://github.com/LEoPart-project/leopart-x/actions/workflows/nightly.yml/badge.svg)](https://github.com/LEoPart-project/leopart-x/actions/workflows/nightly.yml)
 
-LEoPart-x (**L**agrangian-**E**ulerian **o**n **Part**icles-x) integrates
-particle functionality into the open-source finite element library
-[DOLFINx](https://github.com/FEniCS/dolfinx), a component of
-[the FEniCS project](https://fenicsproject.org).
+**Particles for [DOLFINx](https://github.com/FEniCS/dolfinx).**
 
-LEoPart-x is developed and tested against
-[DOLFINx `v0.11.0`](https://github.com/FEniCS/dolfinx/releases/tag/v0.11.0).
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="https://raw.githubusercontent.com/LEoPart-project/leopart-x/assets/hero.gif" width="100%" alt="An image carried by particles in a swirling flow, and back"><br>
+      <a href="demo/demo_image/demo_image.py">Particles carry data</a>
+    </td>
+    <td width="50%" align="center">
+      <img src="https://raw.githubusercontent.com/LEoPart-project/leopart-x/assets/parallel.gif" width="100%" alt="Particles coloured by the process they started on, crossing between four processes"><br>
+      <a href="demo/demo_particle-io.py">across MPI processes</a>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="https://raw.githubusercontent.com/LEoPart-project/leopart-x/assets/projection.gif" width="100%" alt="A field of the particles beside its projection onto a finite element function"><br>
+      <a href="demo/demo_advection-l2-projection.py">Particle fields become finite element functions</a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="https://raw.githubusercontent.com/LEoPart-project/leopart-x/assets/bounded.png" width="100%" alt="A slice of a projection with and without bounds"><br>
+      <a href="demo/demo_advection-l2-projection.py">within bounds</a>
+    </td>
+    <td width="50%" align="center">
+      <img src="https://raw.githubusercontent.com/LEoPart-project/leopart-x/assets/conservation.png" width="100%" alt="The change of mass of two projections over time"><br>
+      <a href="demo/demo_advection-pde-projection.py">conserving mass</a>
+    </td>
+  </tr>
+</table>
 
-## From particles to functions of the mesh
+```python
+from mpi4py import MPI
+import numpy as np
+import dolfinx
+import leopart
 
-A field of the particles becomes a function of the mesh by a projection.
-LEoPart-x has four routes to one, and the demos in `demo/` show three
-of them.
+mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 32, 32)
 
-- **Local projection**: `leopart.transfer.transfer_to_function`. The least
-  squares fit of the field in each cell, solved cell by cell, onto a
-  discontinuous space. `transfer_to_function_constrained` bounds the
-  result. The first to reach for: it needs no global solve. See
-  `demo_advection-l2-projection.py`, which shows both.
-- **The particles' mass matrix and load vector**:
-  `leopart.forms.mass_form` and `leopart.forms.load_form`. The matrix
-  and the right-hand side of the same fit, assembled into DOLFINx
-  matrices and vectors. For a continuous space, or to add the
-  particles' terms to the system of another problem, when those two
-  terms are all that is needed.
-- **Forms of sums over particles**: `leopart.forms`. A sum over the
-  particles written in UFL, with test and trial functions, functions
-  of the mesh, the gradients of both, fields of the particles, their
-  positions and constants in its integrand, compiled and assembled
-  into DOLFINx matrices, vectors and scalars. For weighted or coupled
-  particle terms, terms in gradients, and functionals of the
-  particles.
-  See `demo_particle-forms.py`.
-- **PDE-constrained projection**: `leopart.projection`. The fit of a
-  scalar field among the functions that satisfy a discrete advection
-  equation, which conserves the field's integral over a mesh with no
-  flux through its boundary. Its system is condensed cell by cell to
-  one for a variable on the facets.
-  See `demo_advection-pde-projection.py`.
+# Particles, 15 to a cell, carrying a field
+x, cells = leopart.generation.mesh_fill(mesh, 15)
+particles = leopart.Particles(mesh.comm, np.c_[x, np.zeros(len(x))], cells)
+phi_p = particles.add_field("phi", ())
+phi_p.interpolate(lambda x: np.sin(np.pi * x[0]))
 
-The other way, `leopart.transfer.transfer_to_particles` evaluates a
-function of the mesh at the particles, and
-`leopart.transfer.transfer_gradient_to_particles` its gradient.
-`leopart.transfer.accumulate_to_particles` adds a multiple of a function
-to a field. For any other update of a field, `leopart.forms.expression`
-compiles an expression written in UFL, in fields of the particles,
-functions of the mesh and their gradients, positions and constants, such
-as a constitutive law, and the field's `interpolate` evaluates it at
-each particle.
+# Move them with a velocity field
+V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2, (2,)))
+u = dolfinx.fem.Function(V)
+u.interpolate(lambda x: (np.sin(np.pi * x[0]) * np.cos(np.pi * x[1]),
+                         -np.cos(np.pi * x[0]) * np.sin(np.pi * x[1])))
+tableau = leopart.advect.tableaus.order2.explicit_midpoint()
+tableau.check_and_create_fields(particles)
+trees = leopart.relocate.create_relocation_trees(mesh)
+leopart.advect.rk(mesh, *trees, particles, tableau, lambda t: u, 0.0, 0.1)
 
-## Documentation
-
-The Python modules are documented in their docstrings, and their
-arguments' types in their signatures:
-
-```bash
-python3 -c "import leopart.forms; help(leopart.forms)"
+# Project the field onto a finite element function
+phi = dolfinx.fem.Function(dolfinx.fem.functionspace(mesh, ("DG", 1)))
+leopart.transfer.transfer_to_function(phi, particles, phi_p)
 ```
 
-A doxygen page for the C++ interface can be generated by navigating to
-the `doc/` directory and typing
-
-```bash
-doxygen
-```
-
-## Dependencies
-
-- [Python](https://www.python.org/) >= 3.11
-- [DOLFINx](https://github.com/FEniCS/dolfinx) 0.11 (C++ library and Python
-  interface)
-- [Basix](https://github.com/FEniCS/basix)
-- [nanobind](https://github.com/wjakob/nanobind) and
-  [scikit-build-core](https://github.com/scikit-build/scikit-build-core)
-  (build only)
-
-## Installation
-
-LEoPart-x must be built with the same nanobind version as DOLFINx's Python
-interface so that DOLFINx objects (meshes, functions, ...) can be passed to
-LEoPart-x. Build without build isolation, against the nanobind and
-scikit-build-core already installed alongside DOLFINx:
-
-```bash
-pip3 install --no-build-isolation .
-```
-
-#### Docker
-
-Inside a `DOLFINx` Docker container
+## Install
 
 ```bash
 docker run -ti dolfinx/dolfinx:v0.11.0
@@ -100,17 +71,15 @@ git clone https://github.com/LEoPart-project/leopart-x.git
 pip3 install --no-build-isolation ./leopart-x
 ```
 
-#### Running the tests
+## More
 
-```bash
-cd test
-python3 -m pytest .
-mpirun -np 2 python3 -m pytest .
-```
+- [Demos](demo/README.md)
+- [Documentation, dependencies and tests](doc/README.md)
 
 ## Citing
 
-LEoPart is described in:
+<details>
+<summary>LEoPart: A particle library for FEniCS</summary>
 
 ```
 @article{Maljaars2020,
@@ -125,7 +94,10 @@ LEoPart is described in:
 }
 ```
 
-LEoPart for use with PDE-constrained projection is described in:
+</details>
+
+<details>
+<summary>PDE-constrained projection</summary>
 
 ```
 @article{Maljaars2019,
@@ -141,3 +113,7 @@ LEoPart for use with PDE-constrained projection is described in:
   year = {2019}
 }
 ```
+
+</details>
+
+<sub>Leopard image by Mark Kent, [CC BY-SA 2.0](https://www.flickr.com/photos/31343702@N06/5710239437).</sub>
