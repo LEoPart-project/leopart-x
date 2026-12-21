@@ -88,10 +88,6 @@ Elsewhere, LEoPart-x needs:
   [scikit-build-core](https://github.com/scikit-build/scikit-build-core)
   (build only)
 
-Build without build isolation, as above, so that LEoPart-x uses the
-nanobind that DOLFINx's Python interface was built with, and DOLFINx
-objects can be passed to it.
-
 ## Citing
 
 <details>
