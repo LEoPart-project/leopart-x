@@ -9,14 +9,15 @@ from __future__ import annotations
 
 import typing
 
+import numpy as np
+
 import leopart.cpp as _cpp
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from mpi4py import MPI
 
-    import numpy as np
     import numpy.typing as npt
 
     import dolfinx
@@ -27,19 +28,21 @@ if typing.TYPE_CHECKING:
 class Field:
     """A field of particles, with a value at each particle.
 
-    `Particles.field` and `Particles.x` create it, as a reference to the
-    particles' data and not a copy. Its value type is float32, float64,
-    int8, int32 or int64.
+    `Particles.add_field`, `Particles.field` and `Particles.x` create
+    it, as a reference to the particles' data and not a copy. Its value
+    type is float32, float64, int8, int32 or int64.
     """
 
     def __init__(self, field: _cpp.Field_float32 | _cpp.Field_float64
                  | _cpp.Field_int8 | _cpp.Field_int32
-                 | _cpp.Field_int64) -> None:
+                 | _cpp.Field_int64, particles: Particles) -> None:
         """
         Args:
             field: The C++ field.
+            particles: The particles whose field it is.
         """
         self._cpp_object = field
+        self._particles = particles
 
     @property
     def name(self) -> str:
@@ -71,30 +74,50 @@ class Field:
             return self._cpp_object.data()
         return self._cpp_object.data(p)
 
-    def interpolate(self, expression: Expression) -> None:
-        """Set the field to an expression at each particle.
+    def interpolate(
+            self, u: Expression | Callable[[npt.NDArray], npt.ArrayLike],
+    ) -> None:
+        """Set the field to an expression, or to a function of the
+        position, at each particle.
 
-        The particles, their fields, the functions and the constants are
-        read as they are now. The field may be one that the expression
-        reads, and may be the positions, `particles.x()`: a particle's
-        new value depends on the values before the call only. Moved
-        particles are not relocated.
+        A function is called once, as `dolfinx.fem.Function.interpolate`
+        calls one, with a copy of the positions of shape (3, number of
+        particles), the third row zero for particles with two position
+        components. It returns the values, of shape (value size, number
+        of particles) or, for a field of value size 1, (number of
+        particles,), which are cast to the field's value type.
+
+        For an expression, the particles, their fields, the functions
+        and the constants are read as they are now. The field may be
+        one that the expression reads. Either way, the field may be the
+        positions, `particles.x()`: a particle's new value depends on
+        the values before the call only. Moved particles are not
+        relocated.
 
         Args:
-            expression: An expression that `leopart.forms.expression`
-                compiled for the field's particles, with as many
-                components as the field, which are set in row-major
-                order.
+            u: An expression that `leopart.forms.expression` compiled
+                for the field's particles, with as many components as
+                the field, which are set in row-major order, or a
+                function of the positions.
 
         Raises:
-            RuntimeError: If the field has another number of components
-                or of particles, a field in the expression is not of the
-                expression's scalar type, or the pull-back of a particle
-                to its cell does not converge.
+            ValueError: If a function returns values of another size.
+            RuntimeError: If, for an expression, the field has another
+                number of components or of particles, a field in the
+                expression is not of the expression's scalar type, or
+                the pull-back of a particle to its cell does not
+                converge.
             TypeError: If the field is not of the expression's scalar
                 type.
         """
-        expression._eval(self)
+        if not callable(u):
+            u._eval(self)
+            return
+        xp = self._particles.x().data()
+        x = np.zeros((3, xp.shape[0]), dtype=xp.dtype)
+        x[:xp.shape[1]] = xp.T
+        self.data()[:] = np.asarray(u(x)).reshape(
+            self.value_size, xp.shape[0]).T
 
 
 class Particles:
@@ -127,10 +150,10 @@ class Particles:
 
     def x(self) -> Field:
         """The positions, as a field"""
-        return Field(self._cpp_object.x())
+        return Field(self._cpp_object.x(), self)
 
     def add_field(self, name: str, shape: Sequence[int],
-                  dtype: npt.DTypeLike | None = None) -> None:
+                  dtype: npt.DTypeLike | None = None) -> Field:
         """Add a field, with its values zero.
 
         Args:
@@ -138,8 +161,12 @@ class Particles:
             shape: The shape of a particle's value.
             dtype: The value type of the field, one of those of `Field`.
                 That of the positions if `None`.
+
+        Returns:
+            The field.
         """
         self._cpp_object.add_field(name, shape, dtype)
+        return self.field(name)
 
     def field(self, name: str) -> Field:
         """The field with the given name.
@@ -147,7 +174,7 @@ class Particles:
         It stays valid when fields are added, but views of its data do
         not survive adding, deleting or relocating particles.
         """
-        return Field(self._cpp_object.field(name))
+        return Field(self._cpp_object.field(name), self)
 
     def field_exists(self, name: str) -> bool:
         """Whether there is a field with the given name"""
