@@ -115,7 +115,7 @@ def current_rss():
     """Current resident set size in bytes, or None if unavailable."""
     statm = pathlib.Path("/proc/self/statm")
     if statm.exists():
-        resident_pages = int(statm.read_text().split()[1])
+        resident_pages = int(statm.read_text(encoding="utf-8").split()[1])
         return resident_pages * os.sysconf("SC_PAGE_SIZE")
     return None
 
@@ -123,7 +123,7 @@ def current_rss():
 def reset_peak_rss():
     """Reset the RSS high-water mark. Returns True if supported (Linux)."""
     try:
-        pathlib.Path("/proc/self/clear_refs").write_text("5")
+        pathlib.Path("/proc/self/clear_refs").write_text("5", encoding="utf-8")
     except OSError:
         return False
     return True
@@ -133,7 +133,7 @@ def peak_rss():
     """RSS high-water mark in bytes."""
     status = pathlib.Path("/proc/self/status")
     if status.exists():
-        for line in status.read_text().splitlines():
+        for line in status.read_text(encoding="utf-8").splitlines():
             if line.startswith("VmHWM:"):
                 return int(line.split()[1]) * 1024
     maxrss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
