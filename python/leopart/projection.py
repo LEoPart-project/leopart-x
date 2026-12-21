@@ -225,6 +225,7 @@ class PDEStaticCondensation:
         pattern = sc.create_sparsity_pattern()
         pattern.finalize()
         A = dolfinx.la.matrix_csr(pattern)
+        (or A = sc.create_matrix_petsc())
         sc.assemble(A, b)
         (solve A psibar = b)
         sc.backsubstitute(psibar, psi, lam)
@@ -282,6 +283,23 @@ class PDEStaticCondensation:
             self._Wbar.mesh.comm, [index_map, index_map], [1, 1])
         self._cpp.insert_sparsity(pattern)
         return pattern
+
+    def create_matrix_petsc(self, kind: str | None = None) -> PETSc.Mat:
+        """A PETSc matrix that the system of the flux variable can be
+        assembled into, with the sparsity pattern of
+        `create_sparsity_pattern`.
+
+        Args:
+            kind: The PETSc matrix type. See
+                `dolfinx.fem.petsc.create_matrix`.
+
+        Returns:
+            The matrix, which the caller destroys.
+        """
+        pattern = self.create_sparsity_pattern()
+        pattern.finalize()
+        return dolfinx.cpp.la.petsc.create_matrix(
+            self._Wbar.mesh.comm, pattern, kind)
 
     def assemble(
             self, A: dolfinx.la.MatrixCSR | PETSc.Mat,

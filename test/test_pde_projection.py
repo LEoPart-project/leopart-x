@@ -187,9 +187,7 @@ def solve_condensed(forms, entity_map, p, spaces):
     Wbar = spaces[2]
     sc = leopart.projection.PDEStaticCondensation(
         compiled(forms, entity_map), p, p.field("psi"))
-    pattern = sc.create_sparsity_pattern()
-    pattern.finalize()
-    A = dolfinx.cpp.la.petsc.create_matrix(Wbar.mesh.comm, pattern)
+    A = sc.create_matrix_petsc()
     A.zeroEntries()
     b = dolfinx.fem.petsc.create_vector(Wbar)
     with b.localForm() as b_local:
