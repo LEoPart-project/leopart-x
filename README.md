@@ -1,7 +1,14 @@
-# LEoPart-x: Particles for [DOLFINx](https://github.com/FEniCS/dolfinx)
+# LEoPart-x
 
 ![](https://github.com/LEoPart-project/leopart-x/actions/workflows/ccpp.yml/badge.svg)
 [![nightly](https://github.com/LEoPart-project/leopart-x/actions/workflows/nightly.yml/badge.svg)](https://github.com/LEoPart-project/leopart-x/actions/workflows/nightly.yml)
+
+LEoPart-x (Lagrangian-Eulerian on Particles): particles for the finite
+element library [DOLFINx](https://github.com/FEniCS/dolfinx).
+
+LEoPart-x moves particles through a mesh, in parallel. It enables
+transfer of particle data to finite element functions and finite element
+functions to particle data.
 
 <table>
   <tr>
