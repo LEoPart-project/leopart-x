@@ -21,13 +21,6 @@ void declare_field(nb::module_& m)
     = "Field_" + std::string(leopart::value_type_name<T>());
   nb::class_<Field<T>>(m, pyname.c_str())
       .def("data",
-          [](Field<T>& self, std::size_t p)
-          {
-            std::span<T> array = self.data(p);
-            return nb::ndarray<T, nb::numpy>(array.data(), {array.size()});
-          },
-          nb::rv_policy::reference_internal, nb::arg("p"))
-      .def("data",
           [](Field<T>& self)
           {
             const std::size_t value_size = self.value_size();

@@ -200,9 +200,9 @@ class Form:
         coefficients = [
             (c.function._cpp_object, c.gradient)
             if isinstance(c, _FunctionValues)
-            else self._particles.x().data()[:, :gdim]
+            else self._particles.x().array[:, :gdim]
             if isinstance(c, ufl.SpatialCoordinate)
-            else self._particles.field(c.name).data()
+            else self._particles.field(c.name)._cpp_object.data()
             for c in self._coefficients]
         constants = np.concatenate(
             [np.ravel(c.value) for c in self._constants]

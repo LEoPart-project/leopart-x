@@ -145,12 +145,12 @@ def create_tagged_particles(mesh, np_per_cell):
     ptcls.add_field("w32", [3], np.float32)
     ptcls.add_field("iw", [4], np.int32)
     ptcls.add_field("i8", [5], np.int8)
-    ptcls.field("gid").data()[:, 0] = gid
-    ptcls.field("x0").data()[:] = x
-    ptcls.field("w").data()[:] = payload(gid)
-    ptcls.field("w32").data()[:] = payload32(gid)
-    ptcls.field("iw").data()[:] = int_payload(gid)
-    ptcls.field("i8").data()[:] = int8_payload(gid)
+    ptcls.field("gid").array[:, 0] = gid
+    ptcls.field("x0").array[:] = x
+    ptcls.field("w").array[:] = payload(gid)
+    ptcls.field("w32").array[:] = payload32(gid)
+    ptcls.field("iw").array[:] = int_payload(gid)
+    ptcls.field("i8").array[:] = int8_payload(gid)
 
     return ptcls, comm.allreduce(n_local, op=MPI.SUM)
 
@@ -216,13 +216,13 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
     to where it should now be."""
     comm = mesh.comm
     pidxs = active_indices(ptcls)
-    gid = ptcls.field("gid").data()[pidxs, 0]
-    x = ptcls.x().data()[pidxs]
-    x0 = ptcls.field("x0").data()[pidxs]
-    w = ptcls.field("w").data()[pidxs]
-    w32 = ptcls.field("w32").data()[pidxs]
-    iw = ptcls.field("iw").data()[pidxs]
-    i8 = ptcls.field("i8").data()[pidxs]
+    gid = ptcls.field("gid").array[pidxs, 0]
+    x = ptcls.x().array[pidxs]
+    x0 = ptcls.field("x0").array[pidxs]
+    w = ptcls.field("w").array[pidxs]
+    w32 = ptcls.field("w32").array[pidxs]
+    iw = ptcls.field("iw").array[pidxs]
+    i8 = ptcls.field("i8").array[pidxs]
 
     # Every particle exists exactly once across all ranks
     all_gid = np.sort(np.concatenate(comm.allgather(gid)))
@@ -293,7 +293,7 @@ def test_relocation_conserves_particles(cell_type, motion, n_steps, dtype,
 
     for _ in range(n_steps):
         pidxs = active_indices(ptcls)
-        x = ptcls.x().data()
+        x = ptcls.x().array
         x[pidxs] = move(x[pidxs], gdim)
         getattr(ptcls, relocation)(mesh, tree, global_tree,
                                    pidxs)
@@ -336,7 +336,7 @@ def test_new_particles_start_with_zero_data(cell_type, dtype):
     comm = mesh.comm
     np_per_cell = 4
     ptcls, n_global = create_tagged_particles(mesh, np_per_cell)
-    ptcls.field("w").data()[:] = 7.0
+    ptcls.field("w").array[:] = 7.0
 
     emptied_cell = 0
     delete_cell_particles(ptcls, emptied_cell)
@@ -345,7 +345,7 @@ def test_new_particles_start_with_zero_data(cell_type, dtype):
 
     pidxs = active_indices(ptcls)
     cells = particle_cells(ptcls, pidxs)
-    w = ptcls.field("w").data()[pidxs]
+    w = ptcls.field("w").array[pidxs]
     new = cells == emptied_cell
     assert_on_all_ranks(
         comm, np.count_nonzero(new) == np_per_cell,
@@ -355,7 +355,7 @@ def test_new_particles_start_with_zero_data(cell_type, dtype):
     # and not reusing the deleted particles' IDs
     gids = ptcls.global_ids()[pidxs]
     assert_on_all_ranks(
-        comm, np.array_equal(gids[~new], ptcls.field("gid").data()[~new, 0]),
+        comm, np.array_equal(gids[~new], ptcls.field("gid").array[~new, 0]),
         "Existing particles' global IDs changed")
     new_gids = np.sort(np.concatenate(comm.allgather(gids[new])))
     assert np.array_equal(
@@ -407,7 +407,7 @@ def test_projection_reproduces_polynomials(cell_type, k, shape, dtype):
     x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     ptcls = leopart.Particles(mesh.comm, pad_to_3d(x), cells)
     ptcls.add_field("v", list(shape))
-    ptcls.field("v").data()[:] = f(ptcls.x().data().T).T
+    ptcls.field("v").array[:] = f(ptcls.x().array.T).T
 
     u = dolfinx.fem.Function(Q, dtype=dtype)
     leopart.transfer.transfer_to_function(u, ptcls, ptcls.field("v"))
@@ -450,7 +450,7 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
     u = {}
     for name, ptcls in (("a", ptcls_a), ("b", ptcls_b)):
         ptcls.add_field("v", [1])
-        ptcls.field("v").data()[:, 0] = g(ptcls.x().data().T)
+        ptcls.field("v").array[:, 0] = g(ptcls.x().array.T)
         u[name] = dolfinx.fem.Function(Q, dtype=dtype)
         leopart.transfer.transfer_to_function(
             u[name], ptcls, ptcls.field("v"))
@@ -489,12 +489,12 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
         leopart.transfer.transfer_to_particles(
             ptcls, ptcls.field("vh"), u["a"])
     # Match the particles of a and b by position
-    order_a = np.lexsort(ptcls_a.x().data().T)
-    order_b = np.lexsort(ptcls_b.x().data().T)
-    assert np.array_equal(ptcls_a.x().data()[order_a],
-                          ptcls_b.x().data()[order_b])
-    vh_a = ptcls_a.field("vh").data()[order_a, 0]
-    vh_b = ptcls_b.field("vh").data()[order_b, 0]
+    order_a = np.lexsort(ptcls_a.x().array.T)
+    order_b = np.lexsort(ptcls_b.x().array.T)
+    assert np.array_equal(ptcls_a.x().array[order_a],
+                          ptcls_b.x().array[order_b])
+    vh_a = ptcls_a.field("vh").array[order_a, 0]
+    vh_b = ptcls_b.field("vh").array[order_b, 0]
     assert_on_all_ranks(
         mesh.comm,
         np.allclose(vh_a, vh_b, rtol=rtol_interpolation, atol=1e-14),

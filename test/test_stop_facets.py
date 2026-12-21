@@ -49,7 +49,7 @@ def boundary_facets(mesh, marker=None):
 
 def particles_in_their_cells(mesh, ptcls):
     cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
-    dist = reference_distance(mesh, cells, ptcls.x().data())
+    dist = reference_distance(mesh, cells, ptcls.x().array)
     return np.all(dist <= containment_tol(mesh))
 
 
@@ -99,7 +99,7 @@ def create_particles(mesh, np_per_cell=5):
     x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     ptcls = leopart.Particles(mesh.comm, x, cells)
     ptcls.add_field("id", [1], np.int64)
-    ptcls.field("id").data()[:, 0] = np.asarray(ptcls.global_ids())
+    ptcls.field("id").array[:, 0] = np.asarray(ptcls.global_ids())
     return ptcls
 
 
@@ -129,7 +129,7 @@ def test_relocate_stops_particles_at_the_boundary(cell_type, dtype):
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
     shift = (np.array([1.5, 0.7, 0.3][:gdim]) / n).astype(dtype)
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     xp += shift
     ids, target = by_id(comm, ptcls, xp.copy())
     leaving = np.any(target > 1.0, axis=1)
@@ -144,10 +144,10 @@ def test_relocate_stops_particles_at_the_boundary(cell_type, dtype):
             >= np.count_nonzero(leaving))
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
-    assert all_ranks(comm, np.array_equal(ptcls.field("id").data()[:, 0],
+    assert all_ranks(comm, np.array_equal(ptcls.field("id").array[:, 0],
                                           ptcls.global_ids()))
 
-    ids_after, after = by_id(comm, ptcls, ptcls.x().data())
+    ids_after, after = by_id(comm, ptcls, ptcls.x().array)
     assert np.array_equal(ids_after, ids)
     assert np.array_equal(after[~leaving], target[~leaving])
     tol = 64 * np.finfo(dtype).eps
@@ -172,7 +172,7 @@ def test_stopped_particles_move_normal_to_an_axis_aligned_facet(
     comm = mesh.comm
     ptcls = create_particles(mesh)
 
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     xp[:, 0] += dtype(0.5 / n)
     ids, target = by_id(comm, ptcls, xp.copy())
 
@@ -180,7 +180,7 @@ def test_stopped_particles_move_normal_to_an_axis_aligned_facet(
     relocate(ptcls, mesh, tree, global_tree, with_pidxs,
              stop_facets=boundary_facets(mesh))
 
-    ids_after, after = by_id(comm, ptcls, ptcls.x().data())
+    ids_after, after = by_id(comm, ptcls, ptcls.x().array)
     assert np.array_equal(ids_after, ids)
     expected = target.copy()
     expected[:, 0] = np.minimum(expected[:, 0], 1.0)
@@ -200,7 +200,7 @@ def test_particles_leaving_through_other_facets_are_deleted(cell_type,
     comm = mesh.comm
     ptcls = create_particles(mesh)
 
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     xp[:, :2] += dtype(0.5 / n)
     ids, target = by_id(comm, ptcls, xp.copy())
     kept = ids[target[:, 1] <= 1.0]
@@ -213,7 +213,7 @@ def test_particles_leaving_through_other_facets_are_deleted(cell_type,
     walls = boundary_facets(mesh, lambda x: np.isclose(x[0], 1.0))
     ptcls.relocate(mesh, tree, global_tree, stop_facets=walls)
 
-    ids_after, _ = by_id(comm, ptcls, ptcls.x().data())
+    ids_after, _ = by_id(comm, ptcls, ptcls.x().array)
     assert np.all(np.isin(kept, ids_after))
     assert not np.any(np.isin(deleted, ids_after))
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
@@ -248,14 +248,14 @@ def test_particles_found_in_the_mesh_do_not_stop(dtype):
     ptcls = leopart.Particles(comm, x, cell.astype(np.int32))
 
     target = np.array([0.56, 0.49], dtype=dtype)
-    ptcls.x().data()[:] = target
+    ptcls.x().array[:] = target
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     num_fell_back = ptcls.relocate(mesh, tree, global_tree,
                                    stop_facets=boundary_facets(mesh))
 
     assert comm.allreduce(num_fell_back, op=MPI.SUM) == 1
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == 1
-    assert all_ranks(comm, np.all(ptcls.x().data() == target))
+    assert all_ranks(comm, np.all(ptcls.x().array == target))
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
 
 
@@ -278,7 +278,7 @@ def test_stop_facets_with_periodic_facets(with_pidxs, cell_type, dtype):
     periodic = periodic_in_x(mesh, tree, global_tree)
 
     shift = dtype(0.9 / n)
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     xp += shift
     ids, target = by_id(comm, ptcls, xp.copy())
     crossing = target[:, 0] > 1.0
@@ -291,7 +291,7 @@ def test_stop_facets_with_periodic_facets(with_pidxs, cell_type, dtype):
 
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
-    ids_after, after = by_id(comm, ptcls, ptcls.x().data())
+    ids_after, after = by_id(comm, ptcls, ptcls.x().array)
     assert np.array_equal(ids_after, ids)
     tol = 64 * np.finfo(dtype).eps
     inside = ~crossing & ~stopping
@@ -340,9 +340,9 @@ def test_rk_stops_particles_at_a_wall(cell_type, tableau, dtype):
                 == num_particles)
 
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
-    assert all_ranks(comm, np.all(np.abs(ptcls.x().data()[:, 0] - 1.0)
+    assert all_ranks(comm, np.all(np.abs(ptcls.x().array[:, 0] - 1.0)
                                   <= 64 * np.finfo(dtype).eps))
-    assert all_ranks(comm, np.array_equal(ptcls.field("id").data()[:, 0],
+    assert all_ranks(comm, np.array_equal(ptcls.field("id").array[:, 0],
                                           ptcls.global_ids()))
 
 
@@ -380,9 +380,9 @@ def test_rk_stops_particles_with_periodic_facets(cell_type, tableau, dtype):
                 == num_particles)
 
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
-    assert all_ranks(comm, np.all(np.abs(ptcls.x().data()[:, 1] - 1.0)
+    assert all_ranks(comm, np.all(np.abs(ptcls.x().array[:, 1] - 1.0)
                                   <= 64 * np.finfo(dtype).eps))
-    assert all_ranks(comm, np.array_equal(ptcls.field("id").data()[:, 0],
+    assert all_ranks(comm, np.array_equal(ptcls.field("id").array[:, 0],
                                           ptcls.global_ids()))
 
 
@@ -404,9 +404,9 @@ def test_stopped_particles_are_nearest_in_reference_coordinates(cell_type,
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
     ptcls.add_field("target", [gdim], dtype)
-    xp = ptcls.x().data()
+    xp = ptcls.x().array
     xp += (np.array([1.5, 0.7, 0.3][:gdim]) / n).astype(dtype)
-    ptcls.field("target").data()[:] = xp
+    ptcls.field("target").array[:] = xp
     assert comm.allreduce(np.count_nonzero(np.any(xp > 1.0, axis=1)),
                           op=MPI.SUM) > 0
 
@@ -416,7 +416,7 @@ def test_stopped_particles_are_nearest_in_reference_coordinates(cell_type,
 
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
-    x, target = ptcls.x().data(), ptcls.field("target").data()
+    x, target = ptcls.x().array, ptcls.field("target").array
     left = np.any(target > 1.0, axis=1)
     assert all_ranks(comm, np.array_equal(x[~left], target[~left]))
 

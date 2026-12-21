@@ -79,7 +79,7 @@ def test_advect_exact_space(tableau, dtype):
             np.zeros(xp_arr.shape[0], dtype=np.int32))
         ptcls.add_field("idx", [1])
         if mesh.comm.rank == 0:
-            ptcls.field("idx").data().T[:] = np.arange(xp.shape[0],
+            ptcls.field("idx").array.T[:] = np.arange(xp.shape[0],
                                                        dtype=np.double)
         ptcls.relocate_bbox(mesh, tree, global_tree)
         tableau.check_and_create_fields(ptcls)
@@ -90,8 +90,8 @@ def test_advect_exact_space(tableau, dtype):
             leopart.advect.rk(mesh, tree, global_tree, ptcls,
                               tableau, lambda t: u, t, dt)
 
-        idxs = ptcls.field("idx").data()[:, 0].astype(int)
-        l2_err = np.linalg.norm(ptcls.x().data() - xp[idxs], axis=1)
+        idxs = ptcls.field("idx").array[:, 0].astype(int)
+        l2_err = np.linalg.norm(ptcls.x().array - xp[idxs], axis=1)
         idxs = np.concatenate(mesh.comm.allgather(idxs))
         l2_err = np.concatenate(mesh.comm.allgather(l2_err))
         l2_errors[idxs, run_num] = l2_err
@@ -258,11 +258,11 @@ def test_low_storage_step_does_not_read_the_register(dtype):
         xp = np.c_[xp, np.zeros_like(xp[:, 0])]
         ptcls = leopart.Particles(mesh.comm, xp, p2c)
         tableau.check_and_create_fields(ptcls)
-        ptcls.field(tableau.field_name_dx()).data()[:] = fill
+        ptcls.field(tableau.field_name_dx()).array[:] = fill
         leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
                           lambda t: u, 0.0, 0.01)
         ids = np.argsort(ptcls.global_ids())
-        positions.append(ptcls.x().data()[ids].copy())
+        positions.append(ptcls.x().array[ids].copy())
     assert np.all(np.isfinite(positions[1]))
     assert np.array_equal(positions[0], positions[1])
     # Positions keep their third component on a 2D mesh

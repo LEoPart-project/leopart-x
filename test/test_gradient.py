@@ -116,11 +116,11 @@ def test_transfer_gradient_to_particles():
     f = smooth_function(V, 0)
     p, _X = quadrature_particles(mesh, 3)
     p.add_field("grad", [2, 2])
-    p.field("grad").data()[:] = -1
+    p.field("grad").array[:] = -1
     leopart.transfer.transfer_gradient_to_particles(
         p, p.field("grad"), f)
     assert np.array_equal(
-        p.field("grad").data(),
+        p.field("grad").array.reshape(-1, 4),
         leopart.transfer.evaluate_gradient_at_particles(p, f))
 
     # The field holds the gradient and nothing else

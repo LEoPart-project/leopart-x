@@ -17,18 +17,12 @@ x, p2c = leopart.generation.mesh_fill(mesh, 25)
 x = np.c_[x, np.zeros_like(x[:, 0])]
 ptcls = leopart.Particles(mesh.comm, x, p2c)
 
-xp = ptcls.x().data()
+xp = ptcls.x().array
 
-ptcls.add_field("rank", [1])
-ptcls.field("rank").data().T[:] = mesh.comm.rank
-
-ptcls.add_field("scalar", [1])
-ptcls.field("scalar").data().T[:] = \
+ptcls.add_field("rank", ()).array[:] = mesh.comm.rank
+ptcls.add_field("scalar", ()).array[:] = \
     np.sin(np.pi * xp[:, 0]) * np.sin(np.pi * xp[:, 1])
-
-ptcls.add_field("vector", [2])
-ptcls.field("vector").data()[:] = np.stack((
-    np.sin(xp[:, 0]), np.sin(xp[:, 1]))).T
+ptcls.add_field("vector", [2]).array[:] = np.sin(xp[:, :2])
 
 fi = leopart.io.XDMFParticlesFile(MPI.COMM_WORLD, "example.xdmf", "w")
 

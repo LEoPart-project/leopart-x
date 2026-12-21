@@ -84,7 +84,7 @@ def test_xdmf_output(tempdir, dtype, gdim):
         # Values identifying the particle and the component
         ids = ptcls.global_ids()
         for name, (_, value_size) in field_types.items():
-            ptcls.field(name).data()[:] = scale * (
+            ptcls.field(name).array[:] = scale * (
                 (ids[:, None] % 30) + np.arange(value_size)[None, :] - 3)
 
     # Two steps at the same time, and one with no fields
@@ -97,9 +97,9 @@ def test_xdmf_output(tempdir, dtype, gdim):
             set_fields(scale)
             fi.write_particles(ptcls, t, step_names)
             assert fi.step_count == step + 1
-            data = {name: gather(comm, ptcls.field(name).data())
+            data = {name: gather(comm, ptcls.field(name).array)
                     for name in step_names}
-            data["x"] = gather(comm, ptcls.x().data())
+            data["x"] = gather(comm, ptcls.x().array)
             data["global_ids"] = gather(comm, ptcls.global_ids())
             expected.append((data, t))
 
@@ -131,7 +131,7 @@ def test_xdmf_output_empty_processes(tempdir):
     x = np.arange(3.0 * n).reshape((n, 3))
     ptcls = leopart.Particles(comm, x, np.zeros(n, dtype=np.int32))
     ptcls.add_field("v", [3])
-    ptcls.field("v").data()[:] = -x
+    ptcls.field("v").array[:] = -x
 
     filename = pathlib.Path(tempdir) / "particles.xdmf"
     fi = leopart.io.XDMFParticlesFile(comm, filename, "w")

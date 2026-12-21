@@ -35,13 +35,13 @@ else:
 p2c = np.zeros(xp.shape[0], dtype=np.int32)
 ptcls = leopart.Particles(mesh.comm, xp, p2c)
 ptcls.add_field("data", [3])
-ptcls.add_field("r", [1])
-ptcls.add_field("c", [1])
+ptcls.add_field("r", ())
+ptcls.add_field("c", ())
 if mesh.comm.rank == 0:
-    ptcls.field("data").data()[:] = data.reshape((-1, 3))
+    ptcls.field("data").array[:] = data.reshape((-1, 3))
     indices = np.indices(img_size)
-    ptcls.field("r").data().T[:] = indices[0].ravel()
-    ptcls.field("c").data().T[:] = indices[1].ravel()
+    ptcls.field("r").array[:] = indices[0].ravel()
+    ptcls.field("c").array[:] = indices[1].ravel()
 
 # Distribute data across processes
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
@@ -52,14 +52,14 @@ ptcls.drop_search_neighbourhood()
 # Compute grayscale of data and add artificial noise
 gray_label = "gray"
 noise_label = "noise"
-ptcls.add_field(gray_label, [1])
-ptcls.add_field(noise_label, [1])
+ptcls.add_field(gray_label, ())
+ptcls.add_field(noise_label, ())
 
-ptcl_data = ptcls.field("data").data()
+ptcl_data = ptcls.field("data").array
 grayscale = np.dot(ptcl_data, np.array([0.299, 0.587, 0.114])) / 255.0
 noise = np.random.default_rng(1).normal(0.0, 0.05, grayscale.shape)
-ptcls.field(gray_label).data().T[:] = grayscale
-ptcls.field(noise_label).data().T[:] = np.clip(grayscale + noise, 0.0, 1.0)
+ptcls.field(gray_label).array[:] = grayscale
+ptcls.field(noise_label).array[:] = np.clip(grayscale + noise, 0.0, 1.0)
 
 # DG0 continuum for image data
 DG0 = dolfinx.fem.functionspace(mesh, ("DG", 0))
@@ -102,12 +102,12 @@ def create_timestamp(t):
 
 def record_snapshot(name):
     uname = "u_" + name
-    ptcls.add_field(uname, [1])
+    ptcls.add_field(uname, ())
     leopart.transfer.transfer_to_particles(ptcls, ptcls.field(uname), uh)
 
     pmd_name = "pmd_" + name
     pmd_dg0.interpolate(pmd_expr)
-    ptcls.add_field(pmd_name, [1])
+    ptcls.add_field(pmd_name, ())
     leopart.transfer.transfer_to_particles(
         ptcls, ptcls.field(pmd_name), pmd_dg0)
 
@@ -160,19 +160,19 @@ for n in range(max_steps):
         t_snapshots += [t]
 
 # Gather data on process 0
-r = mesh.comm.gather(ptcls.field("r").data())
-c = mesh.comm.gather(ptcls.field("c").data())
+r = mesh.comm.gather(ptcls.field("r").array)
+c = mesh.comm.gather(ptcls.field("c").array)
 if mesh.comm.rank == 0:
     r, c = (np.asarray(np.concatenate(x), dtype=int) for x in (r, c))
 
 
 def gather_img_rank0(field_name, dtype):
     value_shape = ptcls.field(field_name).value_shape
-    data = mesh.comm.gather(ptcls.field(field_name).data())
+    data = mesh.comm.gather(ptcls.field(field_name).array)
     img = None
     if mesh.comm.rank == 0:
         data = np.concatenate(data)
-        img = np.zeros((*img_size, value_shape[0]), dtype=dtype)
+        img = np.zeros((*img_size, *value_shape), dtype=dtype)
         img[r.ravel(), c.ravel(), ...] = data
     return img
 
