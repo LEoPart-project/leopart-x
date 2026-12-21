@@ -11,6 +11,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 
+import matplotlib.collections  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 import matplotlib.tri  # noqa: E402
 import numpy as np  # noqa: E402
@@ -55,6 +56,27 @@ def panels(n, size=3.6, dpi=100):
     fig.subplots_adjust(left=0.02, right=0.98, bottom=0.02, top=0.98,
                         wspace=0.04)
     return fig, axs
+
+
+def draw_mesh(ax, cell_x, cell_rank=None):
+    """Draw the edges of triangles, given as the positions of the three
+    vertices of each, over what the axes hold. With the rank of the
+    owner of each triangle, the edges between the triangles of two
+    processes are drawn heavier."""
+    edges = {}
+    for i, tri in enumerate(np.round(cell_x, 9)):
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            key = tuple(sorted((tuple(tri[a]), tuple(tri[b]))))
+            edges.setdefault(key, []).append(i)
+    ax.add_collection(matplotlib.collections.LineCollection(
+        list(edges), colors=foreground, linewidths=0.5, alpha=0.45,
+        zorder=3))
+    if cell_rank is not None:
+        between = [e for e, c in edges.items()
+                   if len(c) == 2 and cell_rank[c[0]] != cell_rank[c[1]]]
+        ax.add_collection(matplotlib.collections.LineCollection(
+            between, colors=foreground, linewidths=1.6, zorder=4,
+            capstyle="round"))
 
 
 def dg1_triangulation(V):

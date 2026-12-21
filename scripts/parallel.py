@@ -6,7 +6,7 @@
 # Particles coloured by the process that owned them at the start, as
 # they turn about the centre of the square and back, crossing from the
 # cells of one process to those of another. The cells of each process
-# are shaded behind them.
+# are shaded behind them, and the mesh and its partition drawn over them.
 #
 # Run on four processes:
 #   mpirun -n 4 python3 parallel.py
@@ -57,6 +57,7 @@ if comm.rank == 0:
                  np.arange(3 * len(cell_x)).reshape(-1, 3),
                  facecolors=cell_rank, cmap=cmap, vmin=-0.5,
                  vmax=comm.size - 0.5, alpha=0.22, linewidth=0)
+    common.draw_mesh(ax, cell_x, cell_rank)
     dots = ax.scatter([], [], c=[], s=3.2, linewidths=0, cmap=cmap,
                       vmin=-0.5, vmax=comm.size - 0.5)
     frames = []

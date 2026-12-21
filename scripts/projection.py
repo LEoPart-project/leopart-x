@@ -93,6 +93,9 @@ dots = axs[0].scatter(*ptcls.x().array[:, :2].T, c=phi_p.array, s=1.0,
 triangulation = common.dg1_triangulation(W)
 surface = axs[1].tripcolor(triangulation, phi_bounded.x.array,
                            shading="gouraud", cmap=cmap, vmin=0.0, vmax=1.0)
+cell_x = mesh.geometry.x[mesh.geometry.dofmaps[0], :2]
+for ax in axs:
+    common.draw_mesh(ax, cell_x)
 frames = [common.frame(fig)]
 
 n_steps = 60
