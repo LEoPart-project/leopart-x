@@ -74,25 +74,25 @@ def pad_to_3d(x):
 
 def active_indices(ptcls):
     """Process local indices of the particles that exist."""
-    return np.arange(ptcls.num_particles(), dtype=np.int32)
+    return np.arange(ptcls.num_particles, dtype=np.int32)
 
 
 def particle_cells(ptcls, pidxs):
     """Process local cell containing each of the given particles."""
-    return np.asarray(ptcls.particle_to_cell(), dtype=np.int32)[pidxs]
+    return np.asarray(ptcls.particle_to_cell, dtype=np.int32)[pidxs]
 
 
 def cell_particle_lists(ptcls):
     """Process local indices of the particles in each cell, as recorded
     by the cell offsets."""
-    offsets = ptcls.cell_offsets()
+    offsets = ptcls.cell_offsets
     return [np.arange(offsets[c], offsets[c + 1])
             for c in range(len(offsets) - 1)]
 
 
 def delete_cell_particles(ptcls, cell):
     """Delete every particle in a cell."""
-    offsets = ptcls.cell_offsets()
+    offsets = ptcls.cell_offsets
     ptcls.delete_particles(
         np.arange(offsets[cell], offsets[cell + 1], dtype=np.int32))
 
@@ -231,7 +231,7 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
     # Each particle kept its global ID, which create_tagged_particles
     # numbered in the same order as the particles' own
     assert_on_all_ranks(
-        comm, np.array_equal(ptcls.global_ids()[pidxs], gid),
+        comm, np.array_equal(ptcls.global_ids[pidxs], gid),
         "Particle global ID changed by relocation")
 
     # Each particle kept its position and its data
@@ -353,7 +353,7 @@ def test_new_particles_start_with_zero_data(cell_type, dtype):
 
     # New particles get new global IDs, following those already assigned
     # and not reusing the deleted particles' IDs
-    gids = ptcls.global_ids()[pidxs]
+    gids = ptcls.global_ids[pidxs]
     assert_on_all_ranks(
         comm, np.array_equal(gids[~new], ptcls.property("gid").array[~new, 0]),
         "Existing particles' global IDs changed")

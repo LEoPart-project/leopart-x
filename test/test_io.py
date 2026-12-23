@@ -82,7 +82,7 @@ def test_xdmf_output(tempdir, dtype, gdim):
 
     def set_properties(scale):
         # Values identifying the particle and the component
-        ids = ptcls.global_ids()
+        ids = ptcls.global_ids
         for name, (_, value_size) in property_types.items():
             ptcls.property(name).array[:] = scale * (
                 (ids[:, None] % 30) + np.arange(value_size)[None, :] - 3)
@@ -100,7 +100,7 @@ def test_xdmf_output(tempdir, dtype, gdim):
             data = {name: gather(comm, ptcls.property(name).array)
                     for name in step_names}
             data["x"] = gather(comm, ptcls.x.array)
-            data["global_ids"] = gather(comm, ptcls.global_ids())
+            data["global_ids"] = gather(comm, ptcls.global_ids)
             expected.append((data, t))
 
     if comm.rank != 0:

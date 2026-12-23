@@ -370,7 +370,7 @@ def test_singular_cell_raises():
     # has four functions that vanish on the boundary.
     spaces, entity_map, forms, p = random_problem(CellType.quadrilateral, 3,
                                                   0, 0.5)
-    offsets = p.cell_offsets()
+    offsets = p.cell_offsets
     if len(offsets) > 1 and offsets[1] > offsets[0]:
         p.delete_particles(np.arange(offsets[0], offsets[1], dtype=np.int32))
         with pytest.raises(RuntimeError, match="singular in cell 0"):

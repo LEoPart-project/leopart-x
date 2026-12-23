@@ -119,6 +119,7 @@ class PeriodicFacetPairing:
             mesh._cpp_object, tree._cpp_object, global_tree._cpp_object,
             facets, translations)
 
+    @property
     def facets(self) -> npt.NDArray[np.int32]:
         """A read-only view of the periodic facets of owned cells,
         sorted: those a walk can cross."""

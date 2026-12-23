@@ -84,7 +84,7 @@ def eval_at_particles(f, p):
     x = p.x.array
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
-    cells = p.particle_to_cell()
+    cells = p.particle_to_cell
     return np.hstack([
         g.eval(x3, cells).astype(np.float64).reshape(x.shape[0], -1)
         for g in parts(f)])
@@ -320,7 +320,7 @@ def test_spatial_coordinate(cell_type, dtype, degree):
     midpoints = dolfinx.mesh.compute_midpoints(
         mesh, tdim, np.arange(num_cells, dtype=np.int32))
     xp = p.x.array[:, :gdim]
-    xp += 0.5 * (midpoints[p.particle_to_cell(), :gdim] - xp)
+    xp += 0.5 * (midpoints[p.particle_to_cell, :gdim] - xp)
     moved = sums()
     assert action(matrix(), w0, w1) == pytest.approx(
         moved[0], rel=rtol(dtype))
@@ -455,7 +455,7 @@ def test_particles_are_read_at_each_assembly():
     # changed
     num_local = p.property("m").array.shape[0]
     p.delete_particles(np.arange(0, num_local, 2, dtype=np.int32))
-    offsets = p.cell_offsets()
+    offsets = p.cell_offsets
     if len(offsets) > 1:
         p.delete_particles(np.arange(offsets[0], offsets[1], dtype=np.int32))
     p.property("m").array[:] = 2.0
@@ -1060,7 +1060,7 @@ def test_functions_in_batches_of_cells(cell_type):
 
     f.x.array[:] = 1 + f.x.array**2
     centroids = dolfinx.mesh.compute_midpoints(
-        mesh, mesh.topology.dim, p.particle_to_cell())
+        mesh, mesh.topology.dim, p.particle_to_cell)
     p.x.array[:] += 0.25 * (centroids - p.x.array)
     function_as_property(p, "f", f)
     function_as_property(p, "grad_f", f, True)

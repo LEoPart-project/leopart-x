@@ -45,7 +45,7 @@ def quadrature_particles(mesh, degree):
         ufl.SpatialCoordinate(mesh), mesh, X)
     particle_cells = np.repeat(cells, X.shape[0])
     p = leopart.Particles(mesh.comm, x, particle_cells)
-    assert np.array_equal(p.particle_to_cell(), particle_cells)
+    assert np.array_equal(p.particle_to_cell, particle_cells)
     assert np.array_equal(p.x.array, x)
 
     p.add_property("w", [1])

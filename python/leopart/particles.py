@@ -156,6 +156,37 @@ class Particles:
         """The positions, as a property"""
         return Property(self._cpp_object.x(), self)
 
+    @property
+    def num_particles(self) -> int:
+        """The number of particles on this process"""
+        return self._cpp_object.num_particles()
+
+    @property
+    def num_cells(self) -> int:
+        """The number of cells that `cell_offsets` covers"""
+        return self._cpp_object.num_cells()
+
+    @property
+    def cell_offsets(self) -> npt.NDArray[np.int32]:
+        """A read-only view: the particles of cell c are
+        `offsets[c]:offsets[c + 1]`. Invalidated when particles are
+        added, deleted or relocated."""
+        return self._cpp_object.cell_offsets()
+
+    @property
+    def particle_to_cell(self) -> npt.NDArray[np.int32]:
+        """A read-only view of the cell of each particle. Invalidated
+        when particles are added, deleted or relocated."""
+        return self._cpp_object.particle_to_cell()
+
+    @property
+    def global_ids(self) -> npt.NDArray[np.int64]:
+        """A read-only view of the global ID of each particle, unique
+        over `comm` and kept by the particle when it is sorted or sent
+        to another process. Invalidated when particles are added,
+        deleted or relocated."""
+        return self._cpp_object.global_ids()
+
     def add_property(self, name: str, shape: Sequence[int],
                      dtype: npt.DTypeLike | None = None) -> Property:
         """Add a property, with its values zero.
@@ -215,32 +246,6 @@ class Particles:
                 array.
         """
         self._cpp_object.delete_particles(pidxs)
-
-    def num_particles(self) -> int:
-        """The number of particles on this process"""
-        return self._cpp_object.num_particles()
-
-    def num_cells(self) -> int:
-        """The number of cells that `cell_offsets` covers"""
-        return self._cpp_object.num_cells()
-
-    def cell_offsets(self) -> npt.NDArray[np.int32]:
-        """A read-only view: the particles of cell c are
-        `offsets[c]:offsets[c + 1]`. Invalidated when particles are
-        added, deleted or relocated."""
-        return self._cpp_object.cell_offsets()
-
-    def particle_to_cell(self) -> npt.NDArray[np.int32]:
-        """A read-only view of the cell of each particle. Invalidated
-        when particles are added, deleted or relocated."""
-        return self._cpp_object.particle_to_cell()
-
-    def global_ids(self) -> npt.NDArray[np.int64]:
-        """A read-only view of the global ID of each particle, unique
-        over `comm` and kept by the particle when it is sorted or sent
-        to another process. Invalidated when particles are added,
-        deleted or relocated."""
-        return self._cpp_object.global_ids()
 
     def relocate(
             self, mesh: dolfinx.mesh.Mesh,

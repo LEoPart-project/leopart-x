@@ -178,7 +178,7 @@ def test_is_read_at_each_evaluation():
     p.property("s").array[:] += 1.0
     check()
     # Fewer particles, and cells without any
-    cells = p.particle_to_cell()
+    cells = p.particle_to_cell
     p.delete_particles(np.flatnonzero(
         (cells % 3 == 0) | (np.arange(len(cells)) % 2 == 0)).astype(np.int32))
     check()

@@ -48,7 +48,7 @@ def boundary_facets(mesh, marker=None):
 
 
 def particles_in_their_cells(mesh, ptcls):
-    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
+    cells = np.asarray(ptcls.particle_to_cell, dtype=np.int32)
     dist = reference_distance(mesh, cells, ptcls.x.array)
     return np.all(dist <= containment_tol(mesh))
 
@@ -88,7 +88,7 @@ def skew(mesh):
 def by_id(comm, ptcls, values):
     """Global IDs of every particle on every process, sorted, and the
     values of each in that order"""
-    ids = np.concatenate(comm.allgather(np.asarray(ptcls.global_ids())))
+    ids = np.concatenate(comm.allgather(np.asarray(ptcls.global_ids)))
     values = np.concatenate(comm.allgather(np.asarray(values)))
     order = np.argsort(ids)
     return ids[order], values[order]
@@ -99,7 +99,7 @@ def create_particles(mesh, np_per_cell=5):
     x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     ptcls = leopart.Particles(mesh.comm, x, cells)
     ptcls.add_property("id", [1], np.int64)
-    ptcls.property("id").array[:, 0] = np.asarray(ptcls.global_ids())
+    ptcls.property("id").array[:, 0] = np.asarray(ptcls.global_ids)
     return ptcls
 
 
@@ -107,7 +107,7 @@ def relocate(ptcls, mesh, tree, global_tree, with_pidxs, **kwargs):
     """Relocate every particle, naming them all if with_pidxs"""
     args = (mesh, tree, global_tree)
     if with_pidxs:
-        args += (np.arange(ptcls.num_particles(), dtype=np.int32),)
+        args += (np.arange(ptcls.num_particles, dtype=np.int32),)
     return ptcls.relocate(*args, **kwargs)
 
 
@@ -126,7 +126,7 @@ def test_relocate_stops_particles_at_the_boundary(cell_type, dtype):
     mesh = create_box(cell_type, dtype, n)
     comm, gdim = mesh.comm, mesh.geometry.dim
     ptcls = create_particles(mesh)
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
 
     shift = (np.array([1.5, 0.7, 0.3][:gdim]) / n).astype(dtype)
     xp = ptcls.x.array
@@ -142,10 +142,10 @@ def test_relocate_stops_particles_at_the_boundary(cell_type, dtype):
     # Every particle that left fell back to the search before stopping
     assert (comm.allreduce(num_fell_back, op=MPI.SUM)
             >= np.count_nonzero(leaving))
-    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
+    assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) == num_particles
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
     assert all_ranks(comm, np.array_equal(ptcls.property("id").array[:, 0],
-                                          ptcls.global_ids()))
+                                          ptcls.global_ids))
 
     ids_after, after = by_id(comm, ptcls, ptcls.x.array)
     assert np.array_equal(ids_after, ids)
@@ -254,7 +254,7 @@ def test_particles_found_in_the_mesh_do_not_stop(dtype):
                                    stop_facets=boundary_facets(mesh))
 
     assert comm.allreduce(num_fell_back, op=MPI.SUM) == 1
-    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == 1
+    assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) == 1
     assert all_ranks(comm, np.all(ptcls.x.array == target))
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
 
@@ -272,7 +272,7 @@ def test_stop_facets_with_periodic_facets(with_pidxs, cell_type, dtype):
     mesh = create_box(cell_type, dtype, n)
     comm = mesh.comm
     ptcls = create_particles(mesh)
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     periodic = periodic_in_x(mesh, tree, global_tree)
@@ -289,7 +289,7 @@ def test_stop_facets_with_periodic_facets(with_pidxs, cell_type, dtype):
     relocate(ptcls, mesh, tree, global_tree, with_pidxs, periodic=periodic,
              stop_facets=boundary_facets(mesh))
 
-    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
+    assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) == num_particles
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
     ids_after, after = by_id(comm, ptcls, ptcls.x.array)
     assert np.array_equal(ids_after, ids)
@@ -326,7 +326,7 @@ def test_rk_stops_particles_at_a_wall(cell_type, tableau, dtype):
         [np.ones(x.shape[1])] + [np.zeros(x.shape[1])] * (gdim - 1)))
 
     ptcls = create_particles(mesh, 2)
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
     tableau.check_and_create_properties(ptcls)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     walls = boundary_facets(mesh, lambda x: np.isclose(x[0], 1.0))
@@ -336,14 +336,14 @@ def test_rk_stops_particles_at_a_wall(cell_type, tableau, dtype):
         leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
                           lambda t: u, step * dt, dt,
                           stop_facets=walls)
-        assert (comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+        assert (comm.allreduce(ptcls.num_particles, op=MPI.SUM)
                 == num_particles)
 
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
     assert all_ranks(comm, np.all(np.abs(ptcls.x.array[:, 0] - 1.0)
                                   <= 64 * np.finfo(dtype).eps))
     assert all_ranks(comm, np.array_equal(ptcls.property("id").array[:, 0],
-                                          ptcls.global_ids()))
+                                          ptcls.global_ids))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -365,7 +365,7 @@ def test_rk_stops_particles_with_periodic_facets(cell_type, tableau, dtype):
         [np.ones(x.shape[1])] * 2 + [np.zeros(x.shape[1])] * (gdim - 2)))
 
     ptcls = create_particles(mesh, 2)
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
     tableau.check_and_create_properties(ptcls)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     periodic = periodic_in_x(mesh, tree, global_tree)
@@ -376,14 +376,14 @@ def test_rk_stops_particles_with_periodic_facets(cell_type, tableau, dtype):
         leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
                           lambda t: u, step * dt, dt,
                           periodic=periodic, stop_facets=walls)
-        assert (comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+        assert (comm.allreduce(ptcls.num_particles, op=MPI.SUM)
                 == num_particles)
 
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
     assert all_ranks(comm, np.all(np.abs(ptcls.x.array[:, 1] - 1.0)
                                   <= 64 * np.finfo(dtype).eps))
     assert all_ranks(comm, np.array_equal(ptcls.property("id").array[:, 0],
-                                          ptcls.global_ids()))
+                                          ptcls.global_ids))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -401,7 +401,7 @@ def test_stopped_particles_are_nearest_in_reference_coordinates(cell_type,
     skew(mesh)
     comm, gdim = mesh.comm, mesh.geometry.dim
     ptcls = create_particles(mesh)
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
 
     ptcls.add_property("target", [gdim], dtype)
     xp = ptcls.x.array
@@ -414,13 +414,13 @@ def test_stopped_particles_are_nearest_in_reference_coordinates(cell_type,
     ptcls.relocate(mesh, tree, global_tree,
                    stop_facets=boundary_facets(mesh))
 
-    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
+    assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) == num_particles
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
     x, target = ptcls.x.array, ptcls.property("target").array
     left = np.any(target > 1.0, axis=1)
     assert all_ranks(comm, np.array_equal(x[~left], target[~left]))
 
-    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)[left]
+    cells = np.asarray(ptcls.particle_to_cell, dtype=np.int32)[left]
     P = reference_coordinates(mesh, cells, x[left])
     T = reference_coordinates(mesh, cells, target[left])
     vertices = basix.geometry(basix.CellType[cell_type.name])

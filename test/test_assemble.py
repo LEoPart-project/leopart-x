@@ -51,7 +51,7 @@ def eval_at_particles(f, p):
     x = p.x.array
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
-    return f.eval(x3, p.particle_to_cell())
+    return f.eval(x3, p.particle_to_cell)
 
 
 def smooth_function(V, dtype, shift):
@@ -262,7 +262,7 @@ def test_boundary_conditions_and_other_forms(dtype):
     p.property("v").array[:] = 1.0
 
     # A cell without particles adds nothing
-    offsets = p.cell_offsets()
+    offsets = p.cell_offsets
     if len(offsets) > 1 and offsets[1] > offsets[0]:
         p.delete_particles(np.arange(offsets[0], offsets[1], dtype=np.int32))
 

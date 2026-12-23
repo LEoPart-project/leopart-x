@@ -31,7 +31,7 @@ def eval_at_particles(f, p):
     x = p.x.array
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
-    return f.eval(x3, p.particle_to_cell())
+    return f.eval(x3, p.particle_to_cell)
 
 
 FAR_ORIGIN = 100.0
@@ -99,12 +99,12 @@ def test_find_deficient_cells(k, dtype, cell_type, shape):
 
     num_to_delete = 1
     for c in cells_to_cull:
-        offsets = ptcls.cell_offsets()
+        offsets = ptcls.cell_offsets
         np_cell = offsets[c + 1] - offsets[c]
         ptcls.delete_particles(
             np.arange(offsets[c], offsets[c] + num_to_delete,
                       dtype=np.int32))
-        offsets = ptcls.cell_offsets()
+        offsets = ptcls.cell_offsets
         assert offsets[c + 1] - offsets[c] == np_cell - num_to_delete
 
     u = dolfinx.fem.Function(Q, dtype=dtype)

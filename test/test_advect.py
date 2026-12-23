@@ -262,7 +262,7 @@ def test_low_storage_step_does_not_read_the_register(dtype):
         ptcls.property(tableau.property_name_dx()).array[:] = fill
         leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
                           lambda t: u, 0.0, 0.01)
-        ids = np.argsort(ptcls.global_ids())
+        ids = np.argsort(ptcls.global_ids)
         positions.append(ptcls.x.array[ids].copy())
     assert np.all(np.isfinite(positions[1]))
     assert np.array_equal(positions[0], positions[1])

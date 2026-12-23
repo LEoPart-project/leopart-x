@@ -65,8 +65,8 @@ def linear_function(mesh):
 def counts(ptcls, num_cells):
     """Number of particles in each of the first num_cells cells."""
     n = np.zeros(num_cells, dtype=np.int64)
-    offsets = ptcls.cell_offsets()
-    held = min(num_cells, ptcls.num_cells())
+    offsets = ptcls.cell_offsets
+    held = min(num_cells, ptcls.num_cells)
     n[:held] = np.diff(offsets)[:held]
     return n
 
@@ -91,7 +91,7 @@ def create_unbalanced_particles(mesh):
     ptcls.add_property("gid", [1], dtype=np.int64)
     ptcls.property("u").array[:] = 3.0
     ptcls.property("w").array[:] = 7.0
-    ptcls.property("gid").array[:, 0] = ptcls.global_ids()
+    ptcls.property("gid").array[:, 0] = ptcls.global_ids
     return ptcls, np_per_cell
 
 
@@ -105,9 +105,9 @@ def test_balance_bounds_counts_and_interpolates(cell_type, dtype, deformed):
     num_cells = num_owned_cells(mesh)
     f = linear_function(mesh)
     ptcls, n0 = create_unbalanced_particles(mesh)
-    gids0 = ptcls.global_ids().copy()
-    offsets0 = ptcls.cell_offsets().copy()
-    num_global0 = comm.allreduce(ptcls.num_particles())
+    gids0 = ptcls.global_ids.copy()
+    offsets0 = ptcls.cell_offsets.copy()
+    num_global0 = comm.allreduce(ptcls.num_particles)
 
     num_deleted, num_added = leopart.balance.particles_per_cell(
         ptcls, mesh, NP_MIN, NP_MAX, [("u", f)])
@@ -131,14 +131,14 @@ def test_balance_bounds_counts_and_interpolates(cell_type, dtype, deformed):
 
     # Existing particles keep their data and global IDs, and the
     # survivors of the cell cut down are every other one
-    gids = ptcls.global_ids()
+    gids = ptcls.global_ids
     u = ptcls.property("u").array
     assert_on_all_ranks(
         comm, np.all(u[old] == 3)
         and np.array_equal(gids[old], ptcls.property("gid").array[old, 0]),
         "Existing particles' data changed")
     if num_cells > 2:
-        kept = gids[ptcls.cell_offsets()[2]:ptcls.cell_offsets()[3]]
+        kept = gids[ptcls.cell_offsets[2]:ptcls.cell_offsets[3]]
         expected = gids0[offsets0[2]:offsets0[3]][0::2]
     else:
         kept = expected = np.empty(0)
@@ -173,7 +173,7 @@ def test_balance_within_bounds_changes_nothing(dtype):
     comm = mesh.comm
     x, cells = leopart.generation.mesh_fill(mesh, NP_PER_CELL, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    gids = ptcls.global_ids().copy()
+    gids = ptcls.global_ids.copy()
 
     changed = leopart.balance.particles_per_cell(
         ptcls, mesh, NP_MIN, NP_MAX)
@@ -181,7 +181,7 @@ def test_balance_within_bounds_changes_nothing(dtype):
     assert_on_all_ranks(
         comm, tuple(changed) == (0, 0)
         and np.array_equal(ptcls.x.array, x)
-        and np.array_equal(ptcls.global_ids(), gids),
+        and np.array_equal(ptcls.global_ids, gids),
         "Particles within the bounds changed")
 
 
