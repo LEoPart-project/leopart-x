@@ -188,7 +188,7 @@ if mesh.comm.size == 1:
     except ModuleNotFoundError:
         pprint("PyVista is needed to plot the projection")
     else:
-        points = pyvista.PolyData(np.array(ptcls.x().array))
+        points = pyvista.PolyData(np.array(ptcls.x.array))
         points["phi"] = np.array(phi_property.array)
         grid = pyvista.UnstructuredGrid(*dolfinx.plot.vtk_mesh(V))
         grid.point_data["phi"] = phi.x.array

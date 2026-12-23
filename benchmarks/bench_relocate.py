@@ -72,7 +72,7 @@ class Relocate(common.Benchmark):
 
     def prepare(self, mesh, args, state):
         ptcls = state["ptcls"]
-        x = ptcls.x().array
+        x = ptcls.x.array
         x[:] = MOTIONS[args.motion](x, mesh.geometry.dim, 1.0 / state["n"])
 
     def run(self, mesh, args, state):

@@ -93,7 +93,7 @@ class Property:
         For an expression, the particles, their properties, the functions
         and the constants are read as they are now. The property may be
         one that the expression reads. Either way, the property may be the
-        positions, `particles.x()`: a particle's new value depends on
+        positions, `particles.x`: a particle's new value depends on
         the values before the call only. Moved particles are not
         relocated.
 
@@ -116,7 +116,7 @@ class Property:
         if not callable(u):
             u._eval(self)
             return
-        xp = self._particles.x().array
+        xp = self._particles.x.array
         x = np.zeros((3, xp.shape[0]), dtype=xp.dtype)
         x[:xp.shape[1]] = xp.T
         self._cpp_object.data()[:] = np.asarray(u(x)).reshape(
@@ -151,6 +151,7 @@ class Particles:
         """The communicator over which global IDs are unique"""
         return self._cpp_object.comm
 
+    @property
     def x(self) -> Property:
         """The positions, as a property"""
         return Property(self._cpp_object.x(), self)
@@ -193,7 +194,7 @@ class Particles:
 
         Args:
             x: The positions, shape (number of new particles, the value
-                size of `x()`), of the dtype of the positions.
+                size of `x`), of the dtype of the positions.
             cells: The cell of each new particle, an int32 array.
             values: The new particles' values of properties, by the properties'
                 names: C-contiguous arrays of the property's dtype and of

@@ -126,7 +126,7 @@ def test_monolithic_reproduces_function_at_rest(cell_type, k, kt, theta):
     psi0 = dolfinx.fem.Function(W)
     psi0.interpolate(lambda x: polynomial(x, k))
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    p.property("psi").array[:, 0] = polynomial(p.x().array.T, k)
+    p.property("psi").array[:, 0] = polynomial(p.x.array.T, k)
 
     a = dolfinx.fem.Constant(mesh, np.zeros(mesh.geometry.dim))
     forms = leopart.projection.pde_projection_forms(
@@ -400,7 +400,7 @@ def test_small_cells_are_not_singular():
     psi0 = dolfinx.fem.Function(W)
     psi0.interpolate(lambda x: 1 + 1e4 * x[0])
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    p.property("psi").array[:, 0] = 1 + 1e4 * p.x().array[:, 0]
+    p.property("psi").array[:, 0] = 1 + 1e4 * p.x.array[:, 0]
     a = dolfinx.fem.Constant(mesh, np.zeros(3))
     forms = leopart.projection.pde_projection_forms(
         W, T, Wbar, psi0, a, 1e-3, 0.5, 1e-6)
@@ -431,7 +431,7 @@ class Advection:
         self.p = p = create_particles(
             W, np_per_dof * W.dofmap.dof_layout.num_dofs)
         self.tableau.check_and_create_properties(p)
-        p.property("psi").array[:, 0] = sample(p.x().array.T)
+        p.property("psi").array[:, 0] = sample(p.x.array.T)
 
         self.psi0 = dolfinx.fem.Function(W)
         self.psi, self.lam, self.psibar = (

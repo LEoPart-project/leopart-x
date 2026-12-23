@@ -17,7 +17,7 @@ x, p2c = leopart.generation.mesh_fill(mesh, 25)
 x = np.c_[x, np.zeros_like(x[:, 0])]
 ptcls = leopart.Particles(mesh.comm, x, p2c)
 
-xp = ptcls.x().array
+xp = ptcls.x.array
 
 ptcls.add_property("rank", ()).array[:] = mesh.comm.rank
 ptcls.add_property("scalar", ()).array[:] = \

@@ -200,7 +200,7 @@ class Form:
         coefficients = [
             (c.function._cpp_object, c.gradient)
             if isinstance(c, _FunctionValues)
-            else self._particles.x().array[:, :gdim]
+            else self._particles.x.array[:, :gdim]
             if isinstance(c, ufl.SpatialCoordinate)
             else self._particles.property(c.name)._cpp_object.data()
             for c in self._coefficients]

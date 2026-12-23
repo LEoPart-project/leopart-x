@@ -48,7 +48,7 @@ def create_particles(V):
 def eval_at_particles(f, p):
     """The function at the particles' positions, evaluated by DOLFINx
     point by point."""
-    x = p.x().array
+    x = p.x.array
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
     return f.eval(x3, p.particle_to_cell())
@@ -352,7 +352,7 @@ def test_form_reads_positions_at_each_assembly():
     first = assemble_form()
     x, _ = leopart.generation.mesh_fill(
         mesh, 2 * V.dofmap.dof_layout.num_dofs, seed=2)
-    p.x().array[:, :2] = x
+    p.x.array[:, :2] = x
     moved = assemble_form()
     if x.shape[0] > 0:
         assert not np.allclose(moved, first)

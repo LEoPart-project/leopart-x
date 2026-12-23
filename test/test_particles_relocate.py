@@ -101,7 +101,7 @@ def check_particles_in_their_cells(mesh, ptcls):
     """Each particle is in its cell, in the cell's reference coordinates
     and up to relocation's tolerance there"""
     cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
-    dist = reference_distance(mesh, cells, ptcls.x().array)
+    dist = reference_distance(mesh, cells, ptcls.x.array)
     assert np.all(dist <= containment_tol(mesh))
 
 
@@ -120,7 +120,7 @@ def test_relocate_walks_to_every_particle(cell_type, dtype, num_cells):
     num_particles = ptcls.num_particles()
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
-    xp = ptcls.x().array
+    xp = ptcls.x.array
     xp[:] = step(num_cells)(xp, mesh.geometry.dim, 1.0 / n)
     assert ptcls.relocate(mesh, tree, global_tree) == 0
     assert ptcls.num_particles() == num_particles
@@ -139,7 +139,7 @@ def test_relocate_walks_far_from_the_origin(cell_type, dtype):
     ptcls = leopart.Particles(mesh.comm, x, cells)
     num_particles = ptcls.num_particles()
 
-    xp = ptcls.x().array
+    xp = ptcls.x.array
     xp[:] = origin + step(1.0)(xp - dtype(origin), mesh.geometry.dim,
                                1.0 / n)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
@@ -160,7 +160,7 @@ def test_relocate_falls_back_after_long_walks(cell_type, dtype):
     ptcls = leopart.Particles(mesh.comm, x, cells)
     num_particles = ptcls.num_particles()
 
-    xp = ptcls.x().array
+    xp = ptcls.x.array
     xp[:] = reflect(xp, mesh.geometry.dim, 1.0 / n)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     assert ptcls.relocate(mesh, tree, global_tree) > 0
@@ -206,7 +206,7 @@ def test_relocate_hands_over_between_processes(cell_type, dtype, num_cells):
     ptcls.property("rank").array[:] = comm.rank
     ids_before = np.sort(np.concatenate(comm.allgather(ids)))
 
-    xp = ptcls.x().array
+    xp = ptcls.x.array
     xp[:] = step(num_cells)(xp, mesh.geometry.dim, 1.0 / n)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     num_fallback = comm.allreduce(
@@ -222,7 +222,7 @@ def test_relocate_hands_over_between_processes(cell_type, dtype, num_cells):
         for i, fdtype in enumerate(PROPERTY_DTYPES)))
 
     cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
-    xp = ptcls.x().array
+    xp = ptcls.x.array
     if mesh.geometry.dim == 2:
         xp = np.c_[xp, np.zeros(xp.shape[0], dtype=xp.dtype)]
     dist2 = dolfinx.geometry.squared_distance(mesh, tdim, cells, xp)
@@ -266,7 +266,7 @@ def test_relocate_hands_over_and_falls_back_together(cell_type, dtype,
     idle = ids % 3 == 0 if subset else np.zeros(ids.shape, dtype=bool)
     far = (ids % 2 == 0) & ~idle
     near = (ids % 2 == 1) & ~idle
-    xp = ptcls.x().array
+    xp = ptcls.x.array
     xp[far] = reflect(xp[far], gdim, 1.0 / n)
     xp[near] = step(1.0)(xp[near], gdim, 1.0 / n)
     near_ids = ids[near]
@@ -288,7 +288,7 @@ def test_relocate_hands_over_and_falls_back_together(cell_type, dtype,
         for i, fdtype in enumerate(PROPERTY_DTYPES)))
 
     cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
-    xp = ptcls.x().array
+    xp = ptcls.x.array
     if gdim == 2:
         xp = np.c_[xp, np.zeros(xp.shape[0], dtype=xp.dtype)]
     dist2 = dolfinx.geometry.squared_distance(mesh, tdim, cells, xp)
@@ -323,7 +323,7 @@ def test_relocate_warns_once_on_mesh_without_ghost_cells(capfd):
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     num_fallback = 0
     for _ in range(2):
-        xp = ptcls.x().array
+        xp = ptcls.x.array
         xp[:] = step(1.0)(xp, mesh.geometry.dim, 1.0 / n)
         num_fallback += comm.allreduce(
             ptcls.relocate(mesh, tree, global_tree), op=MPI.SUM)
@@ -379,7 +379,7 @@ def test_relocate_deletes_particles_leaving_the_mesh(cell_type, dtype,
     # Every third particle leaves the mesh through the boundary. In 2D,
     # every fifth that stays leaves the plane instead, by however little:
     # a mesh in the plane z = 0 contains no point off it.
-    xp = ptcls.x().array
+    xp = ptcls.x.array
     leaves = np.arange(xp.shape[0]) % 3 == 0
     xp[leaves, 0] += 2.0
     if gdim == 2:
@@ -713,7 +713,7 @@ def test_relocate_bbox_sends_particles_with_their_data(cell_type, dtype):
 
     relocate_and_check()
     for extent in [0.2, 1.0]:
-        xp = ptcls.x().array
+        xp = ptcls.x.array
         xp[:] = extent * rng.random(xp.shape)
         relocate_and_check()
 
@@ -770,7 +770,7 @@ def test_relocate_refined_moves_particles_into_child_cells(
     for i, fdtype in enumerate(PROPERTY_DTYPES):
         ptcls.property(f"f{i}").array[:] = property_values(ids, fdtype)
     cell_of_id = dict(zip(ids, np.asarray(ptcls.particle_to_cell())))
-    x_of_id = dict(zip(ids, ptcls.x().array.copy()))
+    x_of_id = dict(zip(ids, ptcls.x.array.copy()))
 
     mesh1, parent_cell, parent = refine(mesh, uniform)
     ptcls.relocate_refined(mesh1, parent_cell)
@@ -783,8 +783,8 @@ def test_relocate_refined_moves_particles_into_child_cells(
                        property_values(ids1, fdtype))
         for i, fdtype in enumerate(PROPERTY_DTYPES)))
     assert all_ranks(comm, np.array_equal(
-        ptcls.x().array, np.array([x_of_id[i] for i in ids1]).reshape(
-            ptcls.x().array.shape)))
+        ptcls.x.array, np.array([x_of_id[i] for i in ids1]).reshape(
+            ptcls.x.array.shape)))
     assert all_ranks(comm, np.array_equal(
         parent[cells1], [cell_of_id[i] for i in ids1]))
     assert all_ranks(comm, ptcls.num_cells()
@@ -832,7 +832,7 @@ def test_relocate_refined_keeps_particles_on_child_boundaries(cell_type,
     cells1 = np.asarray(ptcls.particle_to_cell())
     assert np.array_equal(parent[cells1], cell_of_id[ids1 - ids.min()])
 
-    xp = ptcls.x().array
+    xp = ptcls.x.array
     assigned = reference_distance(mesh1, cells1, xp)
     least = np.full(len(cells1), np.inf)
     for child in range(len(parent)):
@@ -872,6 +872,6 @@ def test_relocate_refined_on_manifold_mesh(dtype):
 
     assert ptcls.num_particles() == num_cells
     cells1 = np.asarray(ptcls.particle_to_cell())
-    x1 = ptcls.x().array
+    x1 = ptcls.x.array
     dist = dolfinx.geometry.squared_distance(mesh1, 2, cells1, x1)
     assert np.all(dist <= 1e-12)
