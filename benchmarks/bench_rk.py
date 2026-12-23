@@ -37,7 +37,7 @@ class RungeKutta(common.Benchmark):
         parser.add_argument(
             "--low-storage", action="store_true",
             help="Use the low-storage method of the order, which keeps "
-                 "one field whatever its number of stages; that of "
+                 "one property whatever its number of stages; that of "
                  "order 4 has five stages")
 
     def setup(self, mesh, args, state):
@@ -52,7 +52,7 @@ class RungeKutta(common.Benchmark):
     def create_particles(self, mesh, args, state):
         ptcls = common.fill_mesh(
             mesh, common.default_np_per_cell(args, DEFAULT_PPC))
-        state["tableau"].check_and_create_fields(ptcls)
+        state["tableau"].check_and_create_properties(ptcls)
         return ptcls
 
     def run(self, mesh, args, state):

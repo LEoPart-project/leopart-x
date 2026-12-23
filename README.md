@@ -23,8 +23,8 @@ functions to particle data.
   </tr>
   <tr>
     <td colspan="2" align="center">
-      <img src="https://raw.githubusercontent.com/LEoPart-project/leopart-x/assets/projection.gif" width="100%" alt="A field of the particles beside its projection onto a finite element function"><br>
-      <a href="demo/demo_advection-l2-projection.py">Particle fields become finite element functions and finite element functions become particle fields</a>
+      <img src="https://raw.githubusercontent.com/LEoPart-project/leopart-x/assets/projection.gif" width="100%" alt="A property of the particles beside its projection onto a finite element function"><br>
+      <a href="demo/demo_advection-l2-projection.py">Particle properties become finite element functions and finite element functions become particle properties</a>
     </td>
   </tr>
   <tr>
@@ -47,10 +47,10 @@ import leopart
 
 mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 32, 32)
 
-# Particles, 15 to a cell, carrying a field
+# Particles, 15 to a cell, carrying a property
 x, cells = leopart.generation.mesh_fill(mesh, 15)
 particles = leopart.Particles(mesh.comm, np.c_[x, np.zeros(len(x))], cells)
-phi_p = particles.add_field("phi", ())
+phi_p = particles.add_property("phi", ())
 phi_p.interpolate(lambda x: np.sin(np.pi * x[0]))
 
 # Move them with a velocity field
@@ -59,11 +59,11 @@ u = dolfinx.fem.Function(V)
 u.interpolate(lambda x: (np.sin(np.pi * x[0]) * np.cos(np.pi * x[1]),
                          -np.cos(np.pi * x[0]) * np.sin(np.pi * x[1])))
 tableau = leopart.advect.tableaus.order2.explicit_midpoint()
-tableau.check_and_create_fields(particles)
+tableau.check_and_create_properties(particles)
 trees = leopart.relocate.create_relocation_trees(mesh)
 leopart.advect.rk(mesh, *trees, particles, tableau, lambda t: u, 0.0, 0.1)
 
-# Project the field onto a finite element function
+# Project the property onto a finite element function
 phi = dolfinx.fem.Function(dolfinx.fem.functionspace(mesh, ("DG", 1)))
 leopart.transfer.transfer_to_function(phi, particles, phi_p)
 ```

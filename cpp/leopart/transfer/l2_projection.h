@@ -6,8 +6,8 @@
 #pragma once
 
 #include <leopart/transfer/pull_back.h>
-#include <leopart/Field.h>
 #include <leopart/Particles.h>
+#include <leopart/Property.h>
 #include <leopart/common/math.h>
 #include <leopart/common/timing.h>
 #include <leopart/common/utils.h>
@@ -30,7 +30,7 @@ namespace leopart::transfer
 namespace md = dolfinx::md;
 using leopart::utils::mdspan_t;
 
-/// Throw unless cell-local l_2 projection of the particle field onto the
+/// Throw unless cell-local l_2 projection of the particle property onto the
 /// space is well defined. The projection solves one small problem per
 /// cell, so it needs:
 ///  - a scalar-valued basis mapped by the identity (see
@@ -38,13 +38,13 @@ using leopart::utils::mdspan_t;
 ///  - DoFs that belong to a single cell. DoFs shared between cells, as
 ///    in a continuous space, would take the value from whichever cell
 ///    was solved last;
-///  - a field value size equal to the space's block size.
+///  - a property value size equal to the space's block size.
 ///
 /// @param V The function space to project onto
-/// @param field The particle field data to be projected
+/// @param property The particle property data to be projected
 template <std::floating_point T, std::floating_point U>
 void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
-                         const Field<T>& field)
+                         const Property<T>& property)
 {
   std::shared_ptr<const dolfinx::fem::FiniteElement<U>> element
       = V.element();
@@ -76,7 +76,7 @@ void check_l2_projection(const dolfinx::fem::FunctionSpace<U>& V,
     }
   }
 
-  check_field_value_size(*element, field);
+  check_property_value_size(*element, property);
 }
 
 /// Assemble the least squares problem of one cell: the matrix
@@ -121,7 +121,7 @@ void assemble_l2_cell(mdspan_t<const U, 2> phi, mdspan_t<const T, 2> values,
       A(j, i) = A(i, j);
 }
 
-/// Transfer the provided particle field data to the finite element
+/// Transfer the provided particle property data to the finite element
 /// function using local l_2 projection. In each cell, \p solve finds
 /// \f(x\f) from (as required by the user)
 ///
@@ -145,7 +145,7 @@ void assemble_l2_cell(mdspan_t<const U, 2> phi, mdspan_t<const T, 2> values,
 /// degenerate layout, and in single precision that would lose most of
 /// the solution's digits.
 ///
-/// @tparam T The function scalar type, and the field's value type
+/// @tparam T The function scalar type, and the property's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
 /// @tparam Solve bool(mdspan_t<double, 2> A, mdspan_t<double, 2> b),
@@ -154,7 +154,7 @@ void assemble_l2_cell(mdspan_t<const U, 2> phi, mdspan_t<const T, 2> values,
 /// solution, and may overwrite A. It returns false if it failed.
 /// @param f The finite element function
 /// @param pax The particles collection
-/// @param field The field data to be transferred
+/// @param property The property data to be transferred
 /// @param solve The solver of each cell's problem
 /// @param timer_name The name the timings are registered under: the
 /// whole call under the name itself, and its sections under the name
@@ -167,11 +167,11 @@ void assemble_l2_cell(mdspan_t<const U, 2> phi, mdspan_t<const T, 2> values,
 template <std::floating_point T, std::floating_point U, typename Solve>
 void transfer_to_function_l2_callback(
   std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
-  const Particles<U>& pax, const Field<T>& field, Solve&& solve,
+  const Particles<U>& pax, const Property<T>& property, Solve&& solve,
   const std::string& timer_name
   = "leopart::transfer::transfer_to_function_l2_callback")
 {
-  check_l2_projection<T, U>(*f->function_space(), field);
+  check_l2_projection<T, U>(*f->function_space(), property);
 
   dolfinx::common::Timer timer(timer_name);
   utils::SectionTimer timer_solve(timer_name + " assemble and solve");
@@ -194,7 +194,7 @@ void transfer_to_function_l2_callback(
   // check_l2_projection), so its values on the reference cell are
   // those on the cell: no DoF transformation or push-forward. Cells
   // past those the particles hold offsets for have none.
-  const std::span<const T> values = field.data();
+  const std::span<const T> values = property.data();
   TabulatedBatch<U> batch(*mesh, *element, pax.cell_offsets(), pax.x(),
                           timer_name);
 
@@ -244,7 +244,7 @@ void transfer_to_function_l2_callback(
   }
 }
 
-/// Transfer the provided particle field data to the finite element
+/// Transfer the provided particle property data to the finite element
 /// function using local l_2 projection.
 /// We solve the problem: find \f(u_h \in V\f) such that
 ///
@@ -260,38 +260,38 @@ void transfer_to_function_l2_callback(
 /// Each cell's problem is solved by Cholesky factorisation, once for
 /// all components of a blocked space.
 ///
-/// @tparam T The function scalar type, and the field's value type
+/// @tparam T The function scalar type, and the property's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
 /// @param f The finite element function
 /// @param pax The particles collection
-/// @param field The field data to be transferred
+/// @param property The property data to be transferred
 /// @throws std::runtime_error if a cell's particles do not determine
 /// its DoFs: too few of them, or a degenerate layout. Some cells' DoFs
 /// are then already overwritten (see transfer_to_function_l2_callback).
 template <std::floating_point T, std::floating_point U = T>
 void transfer_to_function(
   std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
-  const Particles<U>& pax, const Field<T>& field)
+  const Particles<U>& pax, const Property<T>& property)
 {
   transfer_to_function_l2_callback<T, U>(
-    f, pax, field, [](mdspan_t<double, 2> A, mdspan_t<double, 2> b)
+    f, pax, property, [](mdspan_t<double, 2> A, mdspan_t<double, 2> b)
     { return leopart::math::cholesky_solve(A, b); },
     "leopart::transfer::transfer_to_function");
 }
 
-/// Transfer the provided particle field data to the finite element
+/// Transfer the provided particle property data to the finite element
 /// function using constrained local l_2 projection.
 ///
 /// @note Currently only data and functions with value shape = 1
 /// are supported.
 ///
-/// @tparam T The function scalar type, and the field's value type
+/// @tparam T The function scalar type, and the property's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
 /// @param f The finite element function
 /// @param pax The particles collection
-/// @param field The field data to be transferred
+/// @param property The property data to be transferred
 /// @param l Constraint lower bound
 /// @param u Constraint upper bound
 /// @throws std::runtime_error if a cell has fewer particles than basis
@@ -301,7 +301,7 @@ void transfer_to_function(
 template <std::floating_point T, std::floating_point U = T>
 void transfer_to_function_constrained(
     std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
-    const Particles<U>& pax, const Field<T>& field, const T l, const T u)
+    const Particles<U>& pax, const Property<T>& property, const T l, const T u)
 {
   assert(f->function_space()->element());
   std::shared_ptr<const dolfinx::fem::FiniteElement<U>> element
@@ -353,7 +353,7 @@ void transfer_to_function_constrained(
   };
 
   transfer_to_function_l2_callback<T, U>(
-    f, pax, field, solve,
+    f, pax, property, solve,
     "leopart::transfer::transfer_to_function_constrained");
 }
 } // namespace leopart::transfer

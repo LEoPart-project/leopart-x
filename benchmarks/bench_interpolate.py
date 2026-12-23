@@ -22,13 +22,13 @@ class Interpolate(common.Benchmark):
     def create_particles(self, mesh, args, state):
         ptcls = common.fill_mesh(
             mesh, common.default_np_per_cell(args, DEFAULT_PPC))
-        ptcls.add_field("u", [mesh.geometry.dim])
+        ptcls.add_property("u", [mesh.geometry.dim])
         return ptcls
 
     def run(self, mesh, args, state):
         ptcls = state["ptcls"]
         leopart.transfer.transfer_to_particles(
-            ptcls, ptcls.field("u"), state["u"])
+            ptcls, ptcls.property("u"), state["u"])
 
     def config(self, args, state):
         return {"ppc": common.default_np_per_cell(args, DEFAULT_PPC),

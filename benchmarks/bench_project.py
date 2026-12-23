@@ -29,16 +29,16 @@ class Project(common.Benchmark):
 
     def create_particles(self, mesh, args, state):
         ptcls = common.fill_mesh(mesh, state["ppc"])
-        ptcls.add_field("v", ())
+        ptcls.add_property("v", ())
         x = ptcls.x().array
-        ptcls.field("v").array[:] = (
+        ptcls.property("v").array[:] = (
             np.sin(2.0 * np.pi * x[:, 0]) * np.cos(2.0 * np.pi * x[:, 1]))
         return ptcls
 
     def run(self, mesh, args, state):
         ptcls = state["ptcls"]
         leopart.transfer.transfer_to_function(
-            state["uh"], ptcls, ptcls.field("v"))
+            state["uh"], ptcls, ptcls.property("v"))
 
     def config(self, args, state):
         return {"ppc": state["ppc"], "space": "DG", "value_shape": "scalar"}

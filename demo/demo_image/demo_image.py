@@ -34,14 +34,14 @@ else:
 
 p2c = np.zeros(xp.shape[0], dtype=np.int32)
 ptcls = leopart.Particles(mesh.comm, xp, p2c)
-ptcls.add_field("data", [3])
-ptcls.add_field("r", ())
-ptcls.add_field("c", ())
+ptcls.add_property("data", [3])
+ptcls.add_property("r", ())
+ptcls.add_property("c", ())
 if mesh.comm.rank == 0:
-    ptcls.field("data").array[:] = data.reshape((-1, 3))
+    ptcls.property("data").array[:] = data.reshape((-1, 3))
     indices = np.indices(img_size)
-    ptcls.field("r").array[:] = indices[0].ravel()
-    ptcls.field("c").array[:] = indices[1].ravel()
+    ptcls.property("r").array[:] = indices[0].ravel()
+    ptcls.property("c").array[:] = indices[1].ravel()
 
 # Distribute data across processes
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
@@ -52,14 +52,14 @@ ptcls.drop_search_neighbourhood()
 # Compute grayscale of data and add artificial noise
 gray_label = "gray"
 noise_label = "noise"
-ptcls.add_field(gray_label, ())
-ptcls.add_field(noise_label, ())
+ptcls.add_property(gray_label, ())
+ptcls.add_property(noise_label, ())
 
-ptcl_data = ptcls.field("data").array
+ptcl_data = ptcls.property("data").array
 grayscale = np.dot(ptcl_data, np.array([0.299, 0.587, 0.114])) / 255.0
 noise = np.random.default_rng(1).normal(0.0, 0.05, grayscale.shape)
-ptcls.field(gray_label).array[:] = grayscale
-ptcls.field(noise_label).array[:] = np.clip(grayscale + noise, 0.0, 1.0)
+ptcls.property(gray_label).array[:] = grayscale
+ptcls.property(noise_label).array[:] = np.clip(grayscale + noise, 0.0, 1.0)
 
 # DG0 continuum for image data
 DG0 = dolfinx.fem.functionspace(mesh, ("DG", 0))
@@ -102,14 +102,14 @@ def create_timestamp(t):
 
 def record_snapshot(name):
     uname = "u_" + name
-    ptcls.add_field(uname, ())
-    leopart.transfer.transfer_to_particles(ptcls, ptcls.field(uname), uh)
+    ptcls.add_property(uname, ())
+    leopart.transfer.transfer_to_particles(ptcls, ptcls.property(uname), uh)
 
     pmd_name = "pmd_" + name
     pmd_dg0.interpolate(pmd_expr)
-    ptcls.add_field(pmd_name, ())
+    ptcls.add_property(pmd_name, ())
     leopart.transfer.transfer_to_particles(
-        ptcls, ptcls.field(pmd_name), pmd_dg0)
+        ptcls, ptcls.property(pmd_name), pmd_dg0)
 
 
 # Adaptive time stepping parameters
@@ -131,7 +131,7 @@ snapshot_interval = 2
 
 # Transfer discrete initial data to FE continuum
 leopart.transfer.transfer_to_function(
-    u_img, ptcls, ptcls.field(noise_label))
+    u_img, ptcls, ptcls.property(noise_label))
 u_img.x.scatter_forward()
 uh.interpolate(u_img)
 uh.x.scatter_forward()
@@ -160,15 +160,15 @@ for n in range(max_steps):
         t_snapshots += [t]
 
 # Gather data on process 0
-r = mesh.comm.gather(ptcls.field("r").array)
-c = mesh.comm.gather(ptcls.field("c").array)
+r = mesh.comm.gather(ptcls.property("r").array)
+c = mesh.comm.gather(ptcls.property("c").array)
 if mesh.comm.rank == 0:
     r, c = (np.asarray(np.concatenate(x), dtype=int) for x in (r, c))
 
 
-def gather_img_rank0(field_name, dtype):
-    value_shape = ptcls.field(field_name).value_shape
-    data = mesh.comm.gather(ptcls.field(field_name).array)
+def gather_img_rank0(property_name, dtype):
+    value_shape = ptcls.property(property_name).value_shape
+    data = mesh.comm.gather(ptcls.property(property_name).array)
     img = None
     if mesh.comm.rank == 0:
         data = np.concatenate(data)

@@ -5,8 +5,8 @@
 
 #pragma once
 
-#include <leopart/Field.h>
 #include <leopart/Particles.h>
+#include <leopart/Property.h>
 #include <leopart/common/math.h>
 #include <leopart/common/timing.h>
 #include <leopart/common/utils.h>
@@ -23,7 +23,7 @@
 #include <string>
 #include <vector>
 
-/// The PDE-constrained projection of a particle field (Maljaars et al.,
+/// The PDE-constrained projection of a particle property (Maljaars et al.,
 /// Comput. Methods Appl. Mech. Engrg. 348, 2019), statically condensed.
 ///
 /// The projection \f(\psi\f) in a discontinuous space W, the Lagrange
@@ -70,7 +70,7 @@ using leopart::utils::mdspan_t;
 /// pass over the particles.
 ///
 /// @tparam T The scalar type of the matrices and vectors, and the
-/// field's value type
+/// property's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
 template <std::floating_point T, std::floating_point U = T>
@@ -167,7 +167,7 @@ public:
   /// matrix (see dolfinx::fem::assemble_matrix)
   /// @param b The vector's array, including its ghosts
   /// @param pax The particles, sorted by cell
-  /// @param field The scalar field of \p pax to project
+  /// @param property The scalar property of \p pax to project
   /// @param N The block N, assembled. Entries that couple the DoFs of
   /// different cells are not read.
   /// @param G The block G, assembled: rows in W, columns in T
@@ -179,11 +179,11 @@ public:
   /// @param timer_name The time spent is registered under this name,
   /// and its sections under the name followed by " pull back",
   /// " tabulate" and " condense"
-  /// @throws std::runtime_error if the field is not scalar, the
+  /// @throws std::runtime_error if the property is not scalar, the
   /// pull-back of a particle does not converge, or a cell's system is
   /// singular
   void assemble(auto mat_add, std::span<T> b, const Particles<U>& pax,
-                const Field<T>& field, const dolfinx::la::MatrixCSR<T>& N,
+                const Property<T>& property, const dolfinx::la::MatrixCSR<T>& N,
                 const dolfinx::la::MatrixCSR<T>& G,
                 const dolfinx::la::MatrixCSR<T>& L,
                 const dolfinx::la::MatrixCSR<T>& H, std::span<const T> Q,
@@ -191,14 +191,14 @@ public:
                 const std::string& timer_name
                 = "leopart::projection::StaticCondensation::assemble")
   {
-    transfer::check_field_value_size(*_W->element(), field);
+    transfer::check_property_value_size(*_W->element(), property);
     dolfinx::common::Timer timer(timer_name);
     utils::SectionTimer timer_condense(timer_name + " condense");
 
     const std::size_t nw = _nw, nk = _nw + _nt;
     const dolfinx::fem::DofMap& w_dofmap = *_W->dofmap();
     const dolfinx::fem::DofMap& t_dofmap = *_T->dofmap();
-    const std::span<const T> values = field.data();
+    const std::span<const T> values = property.data();
     transfer::TabulatedBatch<U> batch(*_W->mesh(), *_W->element(),
                                       pax.cell_offsets(), pax.x(),
                                       timer_name);

@@ -45,7 +45,7 @@ class Balance(common.Benchmark):
         x, cells = leopart.generation.mesh_fill(
             mesh, state["np_per_cell"], state["cells"], seed=1)
         ptcls = leopart.Particles(mesh.comm, x, cells)
-        ptcls.add_field("u", [mesh.geometry.dim])
+        ptcls.add_property("u", [mesh.geometry.dim])
         return ptcls
 
     def prepare(self, mesh, args, state):
