@@ -78,9 +78,9 @@ mass_property.array[:] = (1.0 - np.pi * 0.15**2) / num_particles
 # The measure of a sum over the particles, and the properties as
 # coefficients that have a value at each particle
 dp = leopart.forms.particle_measure(mesh, ptcls)
-phi_p = phi_property.coefficient(mesh)
-g_p = grad_phi_property.coefficient(mesh)
-m_p = mass_property.coefficient(mesh)
+phi_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "phi")
+g_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "grad_phi")
+m_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "mass")
 
 V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2))
 u, v = ufl.TrialFunction(V), ufl.TestFunction(V)

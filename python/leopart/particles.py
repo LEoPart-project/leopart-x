@@ -21,7 +21,7 @@ if typing.TYPE_CHECKING:
     import numpy.typing as npt
 
     import dolfinx
-    from leopart.forms import Expression, ParticleCoefficient
+    from leopart.forms import Expression
     from leopart.relocate import PeriodicFacetPairing
 
 
@@ -74,19 +74,6 @@ class Property:
         """Copy values into the property: this is what makes
         `prop.array += values` work."""
         self.array[:] = values
-
-    def coefficient(self, mesh: dolfinx.mesh.Mesh) -> ParticleCoefficient:
-        """The property as a coefficient of a form or an expression of
-        `leopart.forms`, to write in UFL.
-
-        The coefficient refers to the property by its name, and the
-        property is read as it is when the form is assembled.
-
-        Args:
-            mesh: The mesh that the particles are in.
-        """
-        from leopart.forms import ParticleCoefficient
-        return ParticleCoefficient(mesh, self._particles, self.name)
 
     def interpolate(
             self, u: Expression | Callable[[npt.NDArray], npt.ArrayLike],

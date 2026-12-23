@@ -35,28 +35,6 @@ def create_particles(mesh, np_per_cell, properties):
     return p
 
 
-def test_coefficient_of_a_property():
-    mesh = create_mesh(CellType.triangle, np.float64, 2)
-    p = create_particles(mesh, 3, {"s": (), "v": (2,)})
-    for name, shape in (("s", ()), ("v", (2,))):
-        c = p.property(name).coefficient(mesh)
-        assert isinstance(c, leopart.forms.ParticleCoefficient)
-        assert c.particles is p
-        assert c.name == name
-        assert c.ufl_shape == shape
-        assert c.ufl_domain() is mesh.ufl_domain()
-
-    # In a form it is the property, as it is at the assembly
-    s = p.property("s")
-    M = leopart.forms.form(
-        s.coefficient(mesh) * leopart.forms.particle_measure(mesh, p))
-    for _ in range(2):
-        total = mesh.comm.allreduce(s.array.sum(), op=MPI.SUM)
-        assert np.isclose(mesh.comm.allreduce(
-            leopart.forms.assemble_scalar(M), op=MPI.SUM), total)
-        s.array[:] *= 2
-
-
 @pytest.mark.parametrize("cell_type", cell_types)
 def test_measure_and_coefficient(cell_type):
     mesh = create_mesh(cell_type, np.float64, 2)

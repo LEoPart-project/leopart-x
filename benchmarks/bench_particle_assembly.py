@@ -85,7 +85,7 @@ class ParticleAssembly(common.Benchmark):
             V = state["V"]
             u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
             dp = leopart.forms.particle_measure(mesh, ptcls)
-            v_p = ptcls.property("v").coefficient(mesh)
+            v_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "v")
             a, L = u * v * dp, v_p * v * dp
             if args.integrand != "property":
                 f = dolfinx.fem.Function(V, dtype=mesh.geometry.x.dtype)

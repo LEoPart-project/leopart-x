@@ -11,15 +11,14 @@ expression against `dp` is the sum of the expression over the particles,
     f * dp = sum_p f(x_p),
 
 for particles at x_p. Test and trial functions and functions of the mesh
-are evaluated at the particles, a property of the particles is the
-coefficient that its `coefficient` returns, a `ParticleCoefficient`,
-which has a value at each particle and nowhere else, and
+are evaluated at the particles, a `ParticleCoefficient` is a property
+of the particles, which has a value at each particle and nowhere else, and
 `ufl.SpatialCoordinate(mesh)` is the particle's position x_p.
 So the mass matrix of the particles on a space, weighted by a particle
 property, and the load vector of another property are
 
-    m_p = particles.property("mass").coefficient(mesh)
-    phi_p = particles.property("phi").coefficient(mesh)
+    m_p = ParticleCoefficient(mesh, particles, "mass")
+    phi_p = ParticleCoefficient(mesh, particles, "phi")
     a = form(m_p * u * v * dp)
     L = form(m_p * phi_p * v * dp)
 
@@ -106,8 +105,7 @@ def particle_measure(
 
 
 class ParticleCoefficient(ufl.Coefficient):
-    """A property of particles as a coefficient of a form, which
-    `leopart.particles.Property.coefficient` creates.
+    """A property of particles as a coefficient of a form.
 
     It has a value at each particle only, so it belongs in integrals
     against a `particle_measure` of the same particles, and it has no
@@ -649,11 +647,10 @@ def expression(
     their first derivatives, the position and constants. So an update of
     a stress that the particles carry, from a velocity `u`, is
 
-        stress = particles.property("stress")
-        s_p = stress.coefficient(mesh)
+        s_p = ParticleCoefficient(mesh, particles, "stress")
         update = expression(
             s_p + dt * 2 * mu * ufl.sym(ufl.grad(u)), particles)
-        stress.interpolate(update)
+        particles.property("stress").interpolate(update)
 
     The particles are pulled back to their cells once in an evaluation,
     whatever the number of functions, and not at all without any. For a
