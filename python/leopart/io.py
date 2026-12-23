@@ -125,7 +125,7 @@ class XDMFParticlesFile:
         topology.attrib["NumberOfElements"] = str(num_global)
         topology.attrib["NodesPerElement"] = "1"
 
-        x = particles.x()
+        x = particles.x
         geometry = ET.SubElement(grid, "Geometry")
         geometry.attrib["GeometryType"] = "XY" if x.value_size == 2 else "XYZ"
         _data_item(geometry, num_global, x.value_size, x.array.dtype,

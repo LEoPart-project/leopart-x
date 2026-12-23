@@ -46,7 +46,7 @@ def quadrature_particles(mesh, degree):
     particle_cells = np.repeat(cells, X.shape[0])
     p = leopart.Particles(mesh.comm, x, particle_cells)
     assert np.array_equal(p.particle_to_cell(), particle_cells)
-    assert np.array_equal(p.x().array, x)
+    assert np.array_equal(p.x.array, x)
 
     p.add_property("w", [1])
     detJ = evaluate_at_quadrature_particles(

@@ -99,7 +99,7 @@ def test_xdmf_output(tempdir, dtype, gdim):
             assert fi.step_count == step + 1
             data = {name: gather(comm, ptcls.property(name).array)
                     for name in step_names}
-            data["x"] = gather(comm, ptcls.x().array)
+            data["x"] = gather(comm, ptcls.x.array)
             data["global_ids"] = gather(comm, ptcls.global_ids())
             expected.append((data, t))
 

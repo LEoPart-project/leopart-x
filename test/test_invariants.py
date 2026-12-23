@@ -217,7 +217,7 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
     comm = mesh.comm
     pidxs = active_indices(ptcls)
     gid = ptcls.property("gid").array[pidxs, 0]
-    x = ptcls.x().array[pidxs]
+    x = ptcls.x.array[pidxs]
     x0 = ptcls.property("x0").array[pidxs]
     w = ptcls.property("w").array[pidxs]
     w32 = ptcls.property("w32").array[pidxs]
@@ -293,7 +293,7 @@ def test_relocation_conserves_particles(cell_type, motion, n_steps, dtype,
 
     for _ in range(n_steps):
         pidxs = active_indices(ptcls)
-        x = ptcls.x().array
+        x = ptcls.x.array
         x[pidxs] = move(x[pidxs], gdim)
         getattr(ptcls, relocation)(mesh, tree, global_tree,
                                    pidxs)
@@ -407,7 +407,7 @@ def test_projection_reproduces_polynomials(cell_type, k, shape, dtype):
     x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     ptcls = leopart.Particles(mesh.comm, pad_to_3d(x), cells)
     ptcls.add_property("v", list(shape))
-    ptcls.property("v").array[:] = f(ptcls.x().array.T).T
+    ptcls.property("v").array[:] = f(ptcls.x.array.T).T
 
     u = dolfinx.fem.Function(Q, dtype=dtype)
     leopart.transfer.transfer_to_function(u, ptcls, ptcls.property("v"))
@@ -450,7 +450,7 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
     u = {}
     for name, ptcls in (("a", ptcls_a), ("b", ptcls_b)):
         ptcls.add_property("v", [1])
-        ptcls.property("v").array[:, 0] = g(ptcls.x().array.T)
+        ptcls.property("v").array[:, 0] = g(ptcls.x.array.T)
         u[name] = dolfinx.fem.Function(Q, dtype=dtype)
         leopart.transfer.transfer_to_function(
             u[name], ptcls, ptcls.property("v"))
@@ -489,10 +489,10 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
         leopart.transfer.transfer_to_particles(
             ptcls, ptcls.property("vh"), u["a"])
     # Match the particles of a and b by position
-    order_a = np.lexsort(ptcls_a.x().array.T)
-    order_b = np.lexsort(ptcls_b.x().array.T)
-    assert np.array_equal(ptcls_a.x().array[order_a],
-                          ptcls_b.x().array[order_b])
+    order_a = np.lexsort(ptcls_a.x.array.T)
+    order_b = np.lexsort(ptcls_b.x.array.T)
+    assert np.array_equal(ptcls_a.x.array[order_a],
+                          ptcls_b.x.array[order_b])
     vh_a = ptcls_a.property("vh").array[order_a, 0]
     vh_b = ptcls_b.property("vh").array[order_b, 0]
     assert_on_all_ranks(

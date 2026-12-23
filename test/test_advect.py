@@ -91,7 +91,7 @@ def test_advect_exact_space(tableau, dtype):
                               tableau, lambda t: u, t, dt)
 
         idxs = ptcls.property("idx").array[:, 0].astype(int)
-        l2_err = np.linalg.norm(ptcls.x().array - xp[idxs], axis=1)
+        l2_err = np.linalg.norm(ptcls.x.array - xp[idxs], axis=1)
         idxs = np.concatenate(mesh.comm.allgather(idxs))
         l2_err = np.concatenate(mesh.comm.allgather(l2_err))
         l2_errors[idxs, run_num] = l2_err
@@ -121,11 +121,11 @@ def test_tableau_check_and_create_properties(gdim, tableau, dtype):
     tableau.check_and_create_properties(ptcls)
 
     assert ptcls.property_exists(tableau.property_name_xn())
-    xdim = ptcls.x().value_shape
+    xdim = ptcls.x.value_shape
     assert ptcls.property(tableau.property_name_xn()).value_shape == xdim
     # The properties take the dtype of the positions
     property_type = type(ptcls.property(tableau.property_name_xn()))
-    assert property_type is type(ptcls.x())
+    assert property_type is type(ptcls.x)
     for s in range(tableau.order):
         assert ptcls.property_exists(tableau.property_name_substep(s))
         k = ptcls.property(tableau.property_name_substep(s))
@@ -158,8 +158,8 @@ def test_low_storage_tableau_check_and_create_properties(gdim, tableau, dtype):
     assert not ptcls.property_exists("xn")
     assert not ptcls.property_exists("k0")
     dx = ptcls.property(tableau.property_name_dx())
-    assert dx.value_shape == ptcls.x().value_shape
-    assert type(dx) is type(ptcls.x())
+    assert dx.value_shape == ptcls.x.value_shape
+    assert type(dx) is type(ptcls.x)
     assert tableau.num_stages == len(tableau.A) == len(tableau.B) \
         == len(tableau.c)
 
@@ -263,7 +263,7 @@ def test_low_storage_step_does_not_read_the_register(dtype):
         leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
                           lambda t: u, 0.0, 0.01)
         ids = np.argsort(ptcls.global_ids())
-        positions.append(ptcls.x().array[ids].copy())
+        positions.append(ptcls.x.array[ids].copy())
     assert np.all(np.isfinite(positions[1]))
     assert np.array_equal(positions[0], positions[1])
     # Positions keep their third component on a 2D mesh

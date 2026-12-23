@@ -147,7 +147,7 @@ def test_balance_bounds_counts_and_interpolates(cell_type, dtype, deformed):
         "Deleted particles are not evenly spaced through the cell")
 
     # New particles carry the function, and new global IDs
-    x = ptcls.x().array
+    x = ptcls.x.array
     exact = linear(x[new].T, gdim).T
     tol = 1e-5 if dtype == np.float32 else 1e-12
     assert_on_all_ranks(
@@ -180,7 +180,7 @@ def test_balance_within_bounds_changes_nothing(dtype):
 
     assert_on_all_ranks(
         comm, tuple(changed) == (0, 0)
-        and np.array_equal(ptcls.x().array, x)
+        and np.array_equal(ptcls.x.array, x)
         and np.array_equal(ptcls.global_ids(), gids),
         "Particles within the bounds changed")
 
@@ -197,7 +197,7 @@ def test_balance_fills_positions_with_more_components_than_gdim(dtype):
     leopart.balance.particles_per_cell(
         ptcls, mesh, NP_MIN, NP_MAX, [("u", f)])
 
-    x = ptcls.x().array
+    x = ptcls.x.array
     tol = 1e-5 if dtype == np.float32 else 1e-12
     assert_on_all_ranks(
         comm, x.shape == (NP_MIN * num_owned_cells(mesh), 3)

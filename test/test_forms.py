@@ -81,7 +81,7 @@ def eval_at_particles(f, p):
     """The function at the particles' positions, evaluated by DOLFINx
     point by point, in double precision. Of a mixed space, the values
     of its parts, one part after another."""
-    x = p.x().array
+    x = p.x.array
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
     cells = p.particle_to_cell()
@@ -292,7 +292,7 @@ def test_spatial_coordinate(cell_type, dtype, degree):
         return A
 
     def sums():
-        xp = p.x().array[:, :gdim].astype(np.float64)
+        xp = p.x.array[:, :gdim].astype(np.float64)
         m = p.property("m").array[:, 0].astype(np.float64)
         w0_p, w1_p = eval_at_particles(w0, p), eval_at_particles(w1, p)
         return (
@@ -319,7 +319,7 @@ def test_spatial_coordinate(cell_type, dtype, degree):
     num_cells = mesh.topology.index_map(tdim).size_local
     midpoints = dolfinx.mesh.compute_midpoints(
         mesh, tdim, np.arange(num_cells, dtype=np.int32))
-    xp = p.x().array[:, :gdim]
+    xp = p.x.array[:, :gdim]
     xp += 0.5 * (midpoints[p.particle_to_cell(), :gdim] - xp)
     moved = sums()
     assert action(matrix(), w0, w1) == pytest.approx(
@@ -1061,7 +1061,7 @@ def test_functions_in_batches_of_cells(cell_type):
     f.x.array[:] = 1 + f.x.array**2
     centroids = dolfinx.mesh.compute_midpoints(
         mesh, mesh.topology.dim, p.particle_to_cell())
-    p.x().array[:] += 0.25 * (centroids - p.x().array)
+    p.x.array[:] += 0.25 * (centroids - p.x.array)
     function_as_property(p, "f", f)
     function_as_property(p, "grad_f", f, True)
     for form, reference in forms:

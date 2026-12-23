@@ -28,7 +28,7 @@ def create_mesh(cell_type, dtype, n):
 def eval_at_particles(f, p):
     """The function at the particles' positions, evaluated by DOLFINx
     point by point."""
-    x = p.x().array
+    x = p.x.array
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
     return f.eval(x3, p.particle_to_cell())
@@ -147,7 +147,7 @@ def test_transfer_to_particles(k, dtype, cell_type, shape):
     # Transfer from function to particles
     leopart.transfer.transfer_to_particles(p, v, u)
 
-    expected = sq_val(p.x().array.T).T
+    expected = sq_val(p.x.array.T).T
     assert np.all(
         np.isclose(v.array, expected,
                    rtol=np.finfo(dtype).eps * 1e2, atol=np.finfo(dtype).eps))
@@ -279,7 +279,7 @@ def test_transfer_to_particles_far_from_the_origin(dtype, cell_type):
     # The errors are up to 12 eps. Evaluated point by point on absolute
     # coordinates they were 100 to 1300 eps, and in float32 on
     # hexahedra the pull-back did not converge.
-    expected = linear_far_from_the_origin(p.x().array, mesh.topology.dim)
+    expected = linear_far_from_the_origin(p.x.array, mesh.topology.dim)
     assert np.allclose(p.property("v").array[:, 0], expected,
                        rtol=0.0, atol=50 * np.finfo(dtype).eps)
 
@@ -297,7 +297,7 @@ def test_transfer_to_particles_zeroes_components_past_the_functions():
     p.property("v").array[:] = 7.0
     leopart.transfer.transfer_to_particles(p, p.property("v"), u)
     assert np.allclose(p.property("v").array[:, :2],
-                       p.x().array[:, :2] + [1.0, 2.0])
+                       p.x.array[:, :2] + [1.0, 2.0])
     assert not np.any(p.property("v").array[:, 2])
 
 
@@ -390,7 +390,7 @@ def test_transfer_to_function(k, dtype, cell_type, shape):
     uh_exact.x.scatter_forward()
 
     p.add_property("v", shape)
-    p.property("v").array[:] = sq_val(p.x().array.T).T
+    p.property("v").array[:] = sq_val(p.x.array.T).T
 
     # Transfer from particles to function
     u = dolfinx.fem.Function(Q, dtype=dtype)
@@ -424,7 +424,7 @@ def test_transfer_to_function_far_from_the_origin(dtype, cell_type):
     p = leopart.Particles(mesh.comm, x, c)
     p.add_property("v", [1])
     p.property("v").array[:, 0] = linear_far_from_the_origin(
-        p.x().array, mesh.topology.dim)
+        p.x.array, mesh.topology.dim)
 
     u = dolfinx.fem.Function(Q, dtype=dtype)
     leopart.transfer.transfer_to_function(u, p, p.property("v"))
@@ -475,7 +475,7 @@ def test_constrained_transfer_to_function(k, dtype, cell_type):
     # Set the particle data to the *un*constrained function
     p.add_property("v", [1])
     p.property("v").array[:] = unconstrained_func(
-        p.x().array.T).reshape((-1, 1))
+        p.x.array.T).reshape((-1, 1))
 
     # Transfer the *un*constrained particle data to the FE function using
     # constrained solve
@@ -519,7 +519,7 @@ def test_transfer_to_function_convergence(k, dtype, cell_type):
                 axis=0)
 
         p.add_property("v", [1])
-        p.property("v").array.T[:] = func(p.x().array.T)
+        p.property("v").array.T[:] = func(p.x.array.T)
 
         # Transfer from particles to function
         u = dolfinx.fem.Function(Q, dtype=dtype)

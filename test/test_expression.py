@@ -74,7 +74,7 @@ def test_properties_functions_and_gradients(cell_type, dtype):
 
     s_p = p.property("s").array[:, 0]
     t_p = p.property("t").array.reshape(-1, gdim, gdim)
-    x_p = p.x().array[:, :gdim]
+    x_p = p.x.array[:, :gdim]
     u_p = leopart.transfer.evaluate_at_particles(p, u)
     q_p = leopart.transfer.evaluate_at_particles(p, q)[:, 0]
     du_p = leopart.transfer.evaluate_gradient_at_particles(
@@ -146,12 +146,12 @@ def test_evaluates_into_the_positions(cell_type):
     u = smooth_function(
         dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (3,))), 0)
     x = ufl.SpatialCoordinate(mesh)
-    exact = (p.x().array + 0.1 * x_swapped(p.x().array)
+    exact = (p.x.array + 0.1 * x_swapped(p.x.array)
              * leopart.transfer.evaluate_at_particles(p, u))
-    p.x().interpolate(leopart.forms.expression(
+    p.x.interpolate(leopart.forms.expression(
         x + 0.1 * ufl.as_vector([x[1] * u[0], x[0] * u[1], x[2] * u[2]]),
         p))
-    assert_close(p.x().array, exact)
+    assert_close(p.x.array, exact)
 
 
 def x_swapped(x):

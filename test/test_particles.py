@@ -41,7 +41,7 @@ def tagged_particles(cells, comm=MPI.COMM_SELF):
     x = np.arange(cells.size * 3, dtype=np.float64).reshape((-1, 3))
     p = leopart.Particles(comm, x, cells)
     p.add_property("tag", [1])
-    p.property("tag").array[:, 0] = p.x().array[:, 0] / 3
+    p.property("tag").array[:, 0] = p.x.array[:, 0] / 3
     return p
 
 
@@ -63,7 +63,7 @@ def test_simple_create():
     x = np.array([[1, 2, 3]], dtype=np.float64)
     p = leopart.Particles(MPI.COMM_SELF, x, i32([0]))
     assert np.array_equal(p.cell_offsets(), [0, 1])
-    assert np.all(p.x().array[0] == [1, 2, 3])
+    assert np.all(p.x.array[0] == [1, 2, 3])
 
 
 def test_create_sorts_by_cell():
@@ -74,7 +74,7 @@ def test_create_sorts_by_cell():
     p = leopart.Particles(MPI.COMM_SELF, x, cells)
     check_sorted_and_compact(p)
     assert np.array_equal(p.cell_offsets(), [0, 2, 4, 6])
-    assert np.array_equal(p.x().array, x[[1, 4, 2, 6, 0, 5]])
+    assert np.array_equal(p.x.array, x[[1, 4, 2, 6, 0, 5]])
 
 
 def test_add_property():
@@ -141,7 +141,7 @@ def test_interpolate_function_of_positions(xdim, dtype):
     n = 7
     x = np.random.default_rng(3).random((n, xdim)).astype(dtype)
     p = leopart.Particles(MPI.COMM_SELF, x, i32([0] * n))
-    x = p.x().array.copy()
+    x = p.x.array.copy()
     shapes = []
 
     def scalar(x):
@@ -168,8 +168,8 @@ def test_interpolate_function_of_positions(xdim, dtype):
     assert np.array_equal(s.array[:, 0], x[:, 0])
 
     # Into the positions, from the positions before the call
-    p.x().interpolate(lambda x: x[:xdim][::-1] + 1)
-    assert np.array_equal(p.x().array, x[:, ::-1] + 1)
+    p.x.interpolate(lambda x: x[:xdim][::-1] + 1)
+    assert np.array_equal(p.x.array, x[:, ::-1] + 1)
 
     with pytest.raises(ValueError, match="reshape"):
         t.interpolate(scalar)
@@ -242,7 +242,7 @@ def test_add_particles():
     # order given, and are returned in the order given
     assert new.dtype == np.int32
     assert np.array_equal(new, [14, 4, 15])
-    assert np.array_equal(p.x().array[new], x_new)
+    assert np.array_equal(p.x.array[new], x_new)
     assert np.array_equal(p.particle_to_cell()[new], [12, 3, 12])
 
     # New particles' properties are zero, and existing particles keep theirs
@@ -286,7 +286,7 @@ def test_add_particles_with_initial_values():
     check_sorted_and_compact(p)
     assert p.num_particles() == n + 3
     assert np.array_equal(new, [9, 3, 10])
-    assert np.array_equal(p.x().array[new], x_new)
+    assert np.array_equal(p.x.array[new], x_new)
 
     # New particles take the given values, and properties not named are zero
     assert np.array_equal(p.property("tag").array[new, 0], [-1, -2, -3])
@@ -347,7 +347,7 @@ def test_delete_particles():
     check_sorted_and_compact(p)
     assert np.array_equal(p.cell_offsets(), [0, 1, 3, 4])
     assert np.array_equal(tags(p), [1, 2, 5, 4])
-    assert np.array_equal(p.x().array[:, 0], 3 * tags(p))
+    assert np.array_equal(p.x.array[:, 0], 3 * tags(p))
 
     with pytest.raises(IndexError):
         p.delete_particles(i32([4]))
@@ -368,8 +368,8 @@ def test_views_share_storage():
     # Property data and positions are writable views of the particles' data
     p.property("tag").array[:] = 7.0
     assert np.array_equal(p.property("tag").array, np.full((3, 1), 7.0))
-    p.x().array[0] = -1.0
-    assert np.array_equal(p.x().array[0], np.full(3, -1.0))
+    p.x.array[0] = -1.0
+    assert np.array_equal(p.x.array[0], np.full(3, -1.0))
 
     # The cell maps are read-only views
     offsets = p.cell_offsets()
@@ -408,7 +408,7 @@ def test_relocation_sorts_by_cell(cell_type):
     x = np.ascontiguousarray(x[::-1])
     p = leopart.Particles(comm, x, np.zeros(x.shape[0], dtype=np.int32))
     p.add_property("tag", [3])
-    p.property("tag").array[:] = p.x().array
+    p.property("tag").array[:] = p.x.array
     p.add_property("id", [1], np.int64)
     p.property("id").array[:, 0] = p.global_ids()
 
@@ -425,7 +425,7 @@ def test_relocation_sorts_by_cell(cell_type):
     num_cells = mesh.topology.index_map(mesh.topology.dim).size_local
     assert p.num_cells() == num_cells
     assert comm.allreduce(p.num_particles(), op=MPI.SUM) == n_global
-    assert np.array_equal(p.property("tag").array, p.x().array)
+    assert np.array_equal(p.property("tag").array, p.x.array)
 
     # Global IDs are sorted and sent with the particles' data
     assert np.array_equal(p.property("id").array[:, 0], p.global_ids())
@@ -526,8 +526,8 @@ def test_position_dtype_selects_class(dtype):
     p = leopart.Particles(MPI.COMM_SELF, x, i32([0, 0]))
     name = np.dtype(dtype).name
     assert type(p._cpp_object).__name__ == f"Particles_{name}"
-    assert p.x().array.dtype == dtype
-    assert np.array_equal(p.x().array, x)
+    assert p.x.array.dtype == dtype
+    assert np.array_equal(p.x.array, x)
     p.add_property("f", [1])
     assert type(p.property("f")._cpp_object).__name__ == f"Property_{name}"
 
@@ -606,7 +606,7 @@ def test_float32_positions_kept_through_add_and_relocate():
     p.relocate_bbox(mesh, *trees)
     # Every process added the particle, and it is found exactly once
     # per process
-    x_all = np.concatenate(mesh.comm.allgather(p.x().array))
+    x_all = np.concatenate(mesh.comm.allgather(p.x.array))
     assert x_all.dtype == np.float32
     assert np.count_nonzero(np.all(x_all == x_new[0], axis=1)) \
         == mesh.comm.size
