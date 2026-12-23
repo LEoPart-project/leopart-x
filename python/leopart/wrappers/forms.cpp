@@ -73,9 +73,9 @@ void declare_forms(nb::module_& m)
         nb::arg("V"), nb::arg("particles"), nb::keep_alive<0, 2>());
   m.def("load_form",
         [](std::shared_ptr<const dolfinx::fem::FunctionSpace<T>> V,
-           const Particles<T>& pax, const Field<T>& field)
-        { return leopart::forms::load_form<T, T>(V, pax, field); },
-        nb::arg("V"), nb::arg("particles"), nb::arg("field"),
+           const Particles<T>& pax, const Property<T>& property)
+        { return leopart::forms::load_form<T, T>(V, pax, property); },
+        nb::arg("V"), nb::arg("particles"), nb::arg("prop"),
         nb::keep_alive<0, 2>(), nb::keep_alive<0, 3>());
   m.def("cell_coefficients",
         [](const dolfinx::fem::FunctionSpace<T>& V)
@@ -122,7 +122,7 @@ void declare_forms(nb::module_& m)
         [](const dolfinx::mesh::Mesh<T>& mesh, const Particles<T>& pax,
            std::uintptr_t integrand, nb::list coefficients,
            nb::ndarray<const T, nb::ndim<1>, nb::c_contig> constants,
-           std::size_t value_size, Field<T>& field)
+           std::size_t value_size, Property<T>& property)
         {
           leopart::forms::evaluate_expression<T, T>(
             mesh, pax,
@@ -130,11 +130,11 @@ void declare_forms(nb::module_& m)
               integrand),
             as_coefficients<T>(coefficients),
             std::span<const T>(constants.data(), constants.size()),
-            value_size, field);
+            value_size, property);
         },
         nb::arg("mesh"), nb::arg("particles"), nb::arg("integrand"),
         nb::arg("coefficients"), nb::arg("constants").noconvert(),
-        nb::arg("value_size"), nb::arg("field"));
+        nb::arg("value_size"), nb::arg("prop"));
   m.def("evaluate_at_particles",
         [](const Particles<T>& pax,
            std::shared_ptr<const dolfinx::fem::Function<T>> f)
@@ -142,8 +142,8 @@ void declare_forms(nb::module_& m)
           const std::size_t num_particles = pax.num_particles();
           std::span<const std::size_t> shape
             = f->function_space()->element()->value_shape();
-          Field<T> values("", std::vector(shape.begin(), shape.end()),
-                          num_particles);
+          Property<T> values("", std::vector(shape.begin(), shape.end()),
+                             num_particles);
           leopart::transfer::transfer_to_particles<T, T>(pax, values, f);
           const std::size_t value_size = values.value_size();
           std::span<const T> data = values.data();
@@ -162,7 +162,7 @@ void declare_forms(nb::module_& m)
           std::vector<std::size_t> shape(value_shape.begin(),
                                          value_shape.end());
           shape.push_back(f->function_space()->mesh()->geometry().dim());
-          Field<T> values("", shape, num_particles);
+          Property<T> values("", shape, num_particles);
           leopart::transfer::transfer_gradient_to_particles<T, T>(pax, values,
                                                                   f);
           const std::size_t value_size = values.value_size();
@@ -181,9 +181,9 @@ void declare_forms(nb::module_& m)
             = f->function_space()->element()->value_shape();
           std::vector<std::size_t> shape(value_shape.begin(),
                                          value_shape.end());
-          Field<T> values("", shape, num_particles);
+          Property<T> values("", shape, num_particles);
           shape.push_back(f->function_space()->mesh()->geometry().dim());
-          Field<T> gradients("", shape, num_particles);
+          Property<T> gradients("", shape, num_particles);
           leopart::transfer::transfer_value_and_gradient_to_particles<T, T>(
             pax, values, gradients, f);
           std::span<const T> u = values.data();

@@ -22,47 +22,48 @@ void declare_transfer(nb::module_& m)
   const std::string type_name(leopart::value_type_name<T>());
 
   m.def("transfer_to_particles",
-        [](const Particles<T>& pax, Field<T>& field,
+        [](const Particles<T>& pax, Property<T>& property,
            std::shared_ptr<dolfinx::fem::Function<T>> f)
         {
-          leopart::transfer::transfer_to_particles<T, T>(pax, field, f);
+          leopart::transfer::transfer_to_particles<T, T>(pax, property, f);
         },
-        nb::arg("particles"), nb::arg("field"), nb::arg("f"));
+        nb::arg("particles"), nb::arg("prop"), nb::arg("f"));
   m.def("accumulate_to_particles",
-        [](const Particles<T>& pax, Field<T>& field, const T field_scale,
-           const T f_scale, std::shared_ptr<dolfinx::fem::Function<T>> f)
+        [](const Particles<T>& pax, Property<T>& property,
+           const T property_scale, const T f_scale,
+           std::shared_ptr<dolfinx::fem::Function<T>> f)
         {
           leopart::transfer::accumulate_to_particles<T, T>(
-            pax, field, field_scale, f_scale, f);
+            pax, property, property_scale, f_scale, f);
         },
-        nb::arg("particles"), nb::arg("field"), nb::arg("field_scale"),
+        nb::arg("particles"), nb::arg("prop"), nb::arg("prop_scale"),
         nb::arg("f_scale"), nb::arg("f"));
   m.def("transfer_gradient_to_particles",
-        [](const Particles<T>& pax, Field<T>& field,
+        [](const Particles<T>& pax, Property<T>& property,
            std::shared_ptr<dolfinx::fem::Function<T>> f)
         {
-          leopart::transfer::transfer_gradient_to_particles<T, T>(pax, field,
+          leopart::transfer::transfer_gradient_to_particles<T, T>(pax, property,
                                                                   f);
         },
-        nb::arg("particles"), nb::arg("field"), nb::arg("f"));
+        nb::arg("particles"), nb::arg("prop"), nb::arg("f"));
   m.def("transfer_to_function",
         [](std::shared_ptr<dolfinx::fem::Function<T>> f,
            const Particles<T>& pax,
-           const Field<T>& field)
+           const Property<T>& property)
         {
-          leopart::transfer::transfer_to_function<T, T>(f, pax, field);
+          leopart::transfer::transfer_to_function<T, T>(f, pax, property);
         },
-        nb::arg("f"), nb::arg("particles"), nb::arg("field"));
+        nb::arg("f"), nb::arg("particles"), nb::arg("prop"));
   m.def("transfer_to_function_constrained",
         [](std::shared_ptr<dolfinx::fem::Function<T>> f,
            const Particles<T>& pax,
-           const Field<T>& field,
+           const Property<T>& property,
            const T lb, const T ub)
         {
           leopart::transfer::transfer_to_function_constrained<T, T>(
-            f, pax, field, lb, ub);
+            f, pax, property, lb, ub);
         },
-        nb::arg("f"), nb::arg("particles"), nb::arg("field"),
+        nb::arg("f"), nb::arg("particles"), nb::arg("prop"),
         nb::arg("lb"), nb::arg("ub"));
 
   // Static condensation of the PDE-constrained projection
@@ -80,17 +81,17 @@ void declare_transfer(nb::module_& m)
       "assemble",
       [](StaticCondensation& self, dolfinx::la::MatrixCSR<T>& A,
          nb::ndarray<T, nb::ndim<1>, nb::c_contig> b, const Particles<T>& pax,
-         const Field<T>& field, const dolfinx::la::MatrixCSR<T>& N,
+         const Property<T>& property, const dolfinx::la::MatrixCSR<T>& N,
          const dolfinx::la::MatrixCSR<T>& G,
          const dolfinx::la::MatrixCSR<T>& L,
          const dolfinx::la::MatrixCSR<T>& H,
          std::optional<array_view<T>> Q, array_view<T> R)
       {
         self.assemble(A.mat_add_values(), std::span<T>(b.data(), b.size()),
-                      pax, field, N, G, L, H, as_span(Q), as_span(R));
+                      pax, property, N, G, L, H, as_span(Q), as_span(R));
       },
       nb::arg("A"), nb::arg("b").noconvert(), nb::arg("particles"),
-      nb::arg("field"), nb::arg("N"), nb::arg("G"), nb::arg("L"),
+      nb::arg("prop"), nb::arg("N"), nb::arg("G"), nb::arg("L"),
       nb::arg("H"), nb::arg("Q").noconvert().none(),
       nb::arg("R").noconvert())
     .def(

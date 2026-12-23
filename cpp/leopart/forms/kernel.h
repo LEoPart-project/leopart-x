@@ -4,8 +4,8 @@
 // SPDX-License-Identifier:    LGPL-3.0-or-later
 
 #pragma once
-#include <leopart/Field.h>
 #include <leopart/Particles.h>
+#include <leopart/Property.h>
 #include <leopart/common/timing.h>
 #include <leopart/common/utils.h>
 #include <leopart/transfer/evaluate.h>

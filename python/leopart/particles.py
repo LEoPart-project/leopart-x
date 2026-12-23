@@ -3,7 +3,7 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-"""Particles in the cells of a DOLFINx mesh, and their fields."""
+"""Particles in the cells of a DOLFINx mesh, and their properties."""
 
 from __future__ import annotations
 
@@ -21,32 +21,32 @@ if typing.TYPE_CHECKING:
     import numpy.typing as npt
 
     import dolfinx
-    from leopart.forms import Expression
+    from leopart.forms import Expression, ParticleCoefficient
     from leopart.relocate import PeriodicFacetPairing
 
 
-class Field:
-    """A field of particles, with a value at each particle.
+class Property:
+    """A property of particles, with a value at each particle.
 
-    `Particles.add_field`, `Particles.field` and `Particles.x` create
+    `Particles.add_property`, `Particles.property` and `Particles.x` create
     it, as a reference to the particles' data and not a copy. Its value
     type is float32, float64, int8, int32 or int64.
     """
 
-    def __init__(self, field: _cpp.Field_float32 | _cpp.Field_float64
-                 | _cpp.Field_int8 | _cpp.Field_int32
-                 | _cpp.Field_int64, particles: Particles) -> None:
+    def __init__(self, prop: _cpp.Property_float32 | _cpp.Property_float64
+                 | _cpp.Property_int8 | _cpp.Property_int32
+                 | _cpp.Property_int64, particles: Particles) -> None:
         """
         Args:
-            field: The C++ field.
-            particles: The particles whose field it is.
+            prop: The C++ property.
+            particles: The particles whose property it is.
         """
-        self._cpp_object = field
+        self._cpp_object = prop
         self._particles = particles
 
     @property
     def name(self) -> str:
-        """The name of the field"""
+        """The name of the property"""
         return self._cpp_object.name
 
     @property
@@ -62,7 +62,7 @@ class Field:
     @property
     def array(self) -> npt.NDArray:
         """A view of the values, of shape (number of particles, *value
-        shape): that of a field of value shape `()` is one-dimensional,
+        shape): that of a property of value shape `()` is one-dimensional,
         so indexing it with one particle gives a copy and
         `array[p:p + 1]` a view. It does not survive adding, deleting or
         relocating particles."""
@@ -71,14 +71,27 @@ class Field:
 
     @array.setter
     def array(self, values: npt.ArrayLike) -> None:
-        """Copy values into the field: this is what makes
-        `field.array += values` work."""
+        """Copy values into the property: this is what makes
+        `prop.array += values` work."""
         self.array[:] = values
+
+    def coefficient(self, mesh: dolfinx.mesh.Mesh) -> ParticleCoefficient:
+        """The property as a coefficient of a form or an expression of
+        `leopart.forms`, to write in UFL.
+
+        The coefficient refers to the property by its name, and the
+        property is read as it is when the form is assembled.
+
+        Args:
+            mesh: The mesh that the particles are in.
+        """
+        from leopart.forms import ParticleCoefficient
+        return ParticleCoefficient(mesh, self._particles, self.name)
 
     def interpolate(
             self, u: Expression | Callable[[npt.NDArray], npt.ArrayLike],
     ) -> None:
-        """Set the field to an expression, or to a function of the
+        """Set the property to an expression, or to a function of the
         position, at each particle.
 
         A function is called once, as `dolfinx.fem.Function.interpolate`
@@ -86,31 +99,31 @@ class Field:
         particles), the third row zero for particles with two position
         components. It returns the values, of shape (value size, number
         of particles), a particle's in row-major order, or (*value
-        shape, number of particles), or, for a field of value size 1,
-        (number of particles,). They are cast to the field's value
+        shape, number of particles), or, for a property of value size 1,
+        (number of particles,). They are cast to the property's value
         type.
 
-        For an expression, the particles, their fields, the functions
-        and the constants are read as they are now. The field may be
-        one that the expression reads. Either way, the field may be the
+        For an expression, the particles, their properties, the functions
+        and the constants are read as they are now. The property may be
+        one that the expression reads. Either way, the property may be the
         positions, `particles.x()`: a particle's new value depends on
         the values before the call only. Moved particles are not
         relocated.
 
         Args:
             u: An expression that `leopart.forms.expression` compiled
-                for the field's particles, with as many components as
-                the field, which are set in row-major order, or a
+                for the property's particles, with as many components as
+                the property, which are set in row-major order, or a
                 function of the positions.
 
         Raises:
             ValueError: If a function returns values of another size.
-            RuntimeError: If, for an expression, the field has another
-                number of components or of particles, a field in the
+            RuntimeError: If, for an expression, the property has another
+                number of components or of particles, a property in the
                 expression is not of the expression's scalar type, or
                 the pull-back of a particle to its cell does not
                 converge.
-            TypeError: If the field is not of the expression's scalar
+            TypeError: If the property is not of the expression's scalar
                 type.
         """
         if not callable(u):
@@ -124,7 +137,7 @@ class Field:
 
 
 class Particles:
-    """Particles in the cells of a mesh, with their fields.
+    """Particles in the cells of a mesh, with their properties.
 
     The positions are float32 or float64, and the particles are located
     in meshes of that geometry dtype. They are stored sorted by cell,
@@ -151,37 +164,37 @@ class Particles:
         """The communicator over which global IDs are unique"""
         return self._cpp_object.comm
 
-    def x(self) -> Field:
-        """The positions, as a field"""
-        return Field(self._cpp_object.x(), self)
+    def x(self) -> Property:
+        """The positions, as a property"""
+        return Property(self._cpp_object.x(), self)
 
-    def add_field(self, name: str, shape: Sequence[int],
-                  dtype: npt.DTypeLike | None = None) -> Field:
-        """Add a field, with its values zero.
+    def add_property(self, name: str, shape: Sequence[int],
+                     dtype: npt.DTypeLike | None = None) -> Property:
+        """Add a property, with its values zero.
 
         Args:
-            name: The name of the field.
+            name: The name of the property.
             shape: The shape of a particle's value, `()` for a scalar.
-            dtype: The value type of the field, one of those of `Field`.
+            dtype: The value type of the property, one of those of `Property`.
                 That of the positions if `None`.
 
         Returns:
-            The field.
+            The property.
         """
-        self._cpp_object.add_field(name, shape, dtype)
-        return self.field(name)
+        self._cpp_object.add_property(name, shape, dtype)
+        return self.property(name)
 
-    def field(self, name: str) -> Field:
-        """The field with the given name.
+    def property(self, name: str) -> Property:
+        """The property with the given name.
 
-        It stays valid when fields are added, but views of its data do
+        It stays valid when properties are added, but views of its data do
         not survive adding, deleting or relocating particles.
         """
-        return Field(self._cpp_object.field(name), self)
+        return Property(self._cpp_object.property(name), self)
 
-    def field_exists(self, name: str) -> bool:
-        """Whether there is a field with the given name"""
-        return self._cpp_object.field_exists(name)
+    def property_exists(self, name: str) -> bool:
+        """Whether there is a property with the given name"""
+        return self._cpp_object.property_exists(name)
 
     def add_particles(
             self, x: npt.NDArray[np.floating], cells: npt.NDArray[np.int32],
@@ -195,9 +208,9 @@ class Particles:
             x: The positions, shape (number of new particles, the value
                 size of `x()`), of the dtype of the positions.
             cells: The cell of each new particle, an int32 array.
-            values: The new particles' values of fields, by the fields'
-                names: C-contiguous arrays of the field's dtype and of
-                shape (number of new particles, *value shape). Fields
+            values: The new particles' values of properties, by the properties'
+                names: C-contiguous arrays of the property's dtype and of
+                shape (number of new particles, *value shape). Properties
                 not named are zero.
 
         Returns:
@@ -247,7 +260,7 @@ class Particles:
             global_tree: dolfinx.geometry.BoundingBoxTree,
             pidxs: npt.NDArray[np.int32] | None = None, *,
             periodic: PeriodicFacetPairing | None = None,
-            translated_fields: Sequence[str] = (),
+            translated_properties: Sequence[str] = (),
             stop_facets: npt.NDArray[np.int32] | None = None) -> int:
         """Relocate particles after their positions changed, walking
         from each particle's cell through neighbouring cells.
@@ -289,7 +302,7 @@ class Particles:
             pidxs: The indices of the particles to relocate, an int32
                 array. Every particle if `None`.
             periodic: Periodic boundaries of the mesh.
-            translated_fields: The names of fields, of the dtype and
+            translated_properties: The names of properties, of the dtype and
                 value shape of the positions, that are translated with
                 the positions at a periodic facet. Ignored without
                 `periodic`.
@@ -313,7 +326,7 @@ class Particles:
         return self._cpp_object.relocate(
             *args,
             periodic=None if periodic is None else periodic._cpp_object,
-            translated_fields=list(translated_fields),
+            translated_properties=list(translated_properties),
             stop_facets=stop_facets)
 
     def relocate_bbox(

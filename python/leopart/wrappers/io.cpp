@@ -18,14 +18,15 @@ void declare_io(nb::module_& m)
 {
   m.def("write_particles_hdf5",
         [](std::int64_t file, const std::string& group,
-           const Particles<T>& ptcls, const std::vector<std::string>& fields)
+           const Particles<T>& ptcls,
+           const std::vector<std::string>& properties)
         {
           const std::vector<std::int32_t> handles
-            = field_handles(ptcls, fields);
+            = property_handles(ptcls, properties);
           return leopart::io::write_particles<T>(file, group, ptcls, handles);
         },
         nb::arg("file"), nb::arg("group"), nb::arg("ptcls"),
-        nb::arg("fields"));
+        nb::arg("properties"));
 }
 } // namespace
 

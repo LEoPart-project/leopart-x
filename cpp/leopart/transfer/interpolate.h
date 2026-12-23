@@ -7,8 +7,8 @@
 
 #include <leopart/transfer/evaluate.h>
 #include <leopart/transfer/pull_back.h>
-#include <leopart/Field.h>
 #include <leopart/Particles.h>
+#include <leopart/Property.h>
 #include <leopart/common/timing.h>
 #include <leopart/common/utils.h>
 
@@ -30,21 +30,22 @@ namespace md = dolfinx::md;
 namespace impl
 {
 /// The loop of transfer_to_particles() and accumulate_to_particles():
-/// with \p combine, each particle's datum becomes \p field_scale times
+/// with \p combine, each particle's datum becomes \p property_scale times
 /// itself plus \p f_scale times the function's value, and without, the
-/// function's value. With \p field_scale zero the datum is not read.
+/// function's value. With \p property_scale zero the datum is not read.
 /// \p combine is a template parameter because storing by way of the
 /// combining loop, with scales zero and one, is measurably slower than
 /// assigning.
 ///
 /// The particles are given as Particles holds them, and need not be in
 /// one: the particles of cell c are [offsets[c], offsets[c + 1]) of the
-/// positions \p x and of \p field.
+/// positions \p x and of \p property.
 template <bool combine, std::floating_point T, std::floating_point U>
 void interpolate_at_particles(
-  std::span<const std::int32_t> offsets, const Field<U>& x, Field<T>& field,
+  std::span<const std::int32_t> offsets, const Property<U>& x,
+  Property<T>& property,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
-  const T field_scale, const T f_scale, const double tol, const int maxit)
+  const T property_scale, const T f_scale, const double tol, const int maxit)
 {
   const std::string timer_name = "leopart::transfer::transfer_to_particles";
   dolfinx::common::Timer timer(timer_name);
@@ -52,12 +53,12 @@ void interpolate_at_particles(
 
   FunctionEvaluator<T, U> function(f, false);
   const std::size_t value_size = function.value_size();
-  const std::size_t field_value_size = field.value_size();
-  if (field_value_size < value_size)
+  const std::size_t property_value_size = property.value_size();
+  if (property_value_size < value_size)
   {
     throw std::runtime_error(
-        "Particle field \"" + field.name + "\" has value size "
-        + std::to_string(field_value_size)
+        "Particle property \"" + property.name + "\" has value size "
+        + std::to_string(property_value_size)
         + ", which is less than the function's value size "
         + std::to_string(value_size) + ".");
   }
@@ -67,8 +68,8 @@ void interpolate_at_particles(
       = function.components();
 
   const std::int32_t ncells = static_cast<std::int32_t>(offsets.size()) - 1;
-  const std::span<T> u = field.data();
-  [[maybe_unused]] const bool keep = field_scale != 0;
+  const std::span<T> u = property.data();
+  [[maybe_unused]] const bool keep = property_scale != 0;
   TabulatedBatch<U> batch(*f->function_space()->mesh(),
                           *f->function_space()->element(), offsets, x,
                           timer_name, tol, maxit);
@@ -84,21 +85,21 @@ void interpolate_at_particles(
       if (offsets[c] == offsets[c + 1])
         continue;
       function.set_cell(batch, c);
-      T* u_c = u.data() + offsets[c] * field_value_size;
+      T* u_c = u.data() + offsets[c] * property_value_size;
       const auto visit = [&](std::size_t p)
       {
-        T* u_p = u_c + p * field_value_size;
+        T* u_p = u_c + p * property_value_size;
         if constexpr (combine)
         {
           const T* values = function.value(p, pull);
           // A datum that is not kept is not read
           if (keep)
           {
-            for (std::size_t i = 0; i < field_value_size; ++i)
-              u_p[i] *= field_scale;
+            for (std::size_t i = 0; i < property_value_size; ++i)
+              u_p[i] *= property_scale;
           }
           else
-            std::fill_n(u_p, field_value_size, T(0));
+            std::fill_n(u_p, property_value_size, T(0));
           for (std::size_t k = 0; k < bs; ++k)
           {
             for (std::size_t j = 0; j < basis_value_size; ++j)
@@ -115,7 +116,7 @@ void interpolate_at_particles(
         else
         {
           function.value(p, pull, u_p);
-          std::fill(u_p + value_size, u_p + field_value_size, T(0));
+          std::fill(u_p + value_size, u_p + property_value_size, T(0));
         }
       };
       for_each_particle(batch, c, function.needs_jacobian(), visit);
@@ -127,7 +128,7 @@ void interpolate_at_particles(
 }
 } // namespace impl
 
-/// Transfer information from the FE \p field to the particles by
+/// Transfer information from the FE \p property to the particles by
 /// interpolating the finite element function at particles' positions.
 /// Given \f(n_p\f) particles with positions \f(x_p\f), we compute
 ///  particle data \f(u_p\f)
@@ -152,49 +153,50 @@ void interpolate_at_particles(
 /// The values of ghost DoFs are read, so the function must have been
 /// scattered forward.
 ///
-/// The field may have more components than the function has, as the
+/// The property may have more components than the function has, as the
 /// velocity of particles with three position components in a 2D mesh
 /// has: the function's value is written to the first of them, and the
 /// rest are set to zero.
 ///
-/// @tparam T The function scalar type, and the field's value type
+/// @tparam T The function scalar type, and the property's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
 /// @param particles Particles collection
-/// @param field Field data into which to store the interpolation
+/// @param property Property data into which to store the interpolation
 /// @param f The finite element function to be interpolated
 /// @param tol Tolerance of the Newton solver used in non-affine
 /// pull-backs (see utils::newton_tol())
 /// @param maxit Maximum Newton iterations used in non-affine pull-backs
-/// @throws std::runtime_error if the space is mixed, the field's value
+/// @throws std::runtime_error if the space is mixed, the property's value
 /// size is less than the function's, or the pull-back of a particle
 /// does not converge
 template <std::floating_point T, std::floating_point U = T>
 void transfer_to_particles(
-  const Particles<U>& particles, Field<T>& field,
+  const Particles<U>& particles, Property<T>& property,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
 {
   impl::interpolate_at_particles<false, T, U>(
-    particles.cell_offsets(), particles.x(), field, f, T(0), T(1), tol, maxit);
+    particles.cell_offsets(), particles.x(), property, f, T(0), T(1), tol,
+    maxit);
 }
 
 /// As transfer_to_particles(), combining the function's value with the
-/// field's in the same pass over the particles:
+/// property's in the same pass over the particles:
 ///
 /// \f[
 ///    u_p \leftarrow a u_p + b u(x_p), \quad p = 1,\ldots,n_p
 /// \f]
 ///
-/// so that a sum of scaled functions needs no field or array for each.
-/// With \p field_scale zero the field is not read, and may hold
-/// anything. Components of the field past the function's are scaled by
-/// \p field_scale. The time is recorded under transfer_to_particles()'s
+/// so that a sum of scaled functions needs no property or array for each.
+/// With \p property_scale zero the property is not read, and may hold
+/// anything. Components of the property past the function's are scaled by
+/// \p property_scale. The time is recorded under transfer_to_particles()'s
 /// timers.
 ///
 /// @param particles Particles collection
-/// @param field Field data to combine the interpolation with
-/// @param field_scale The scale a of the field's values
+/// @param property Property data to combine the interpolation with
+/// @param property_scale The scale a of the property's values
 /// @param f_scale The scale b of the function's values
 /// @param f The finite element function to be interpolated
 /// @param tol As for transfer_to_particles()
@@ -202,14 +204,14 @@ void transfer_to_particles(
 /// @throws std::runtime_error As transfer_to_particles()
 template <std::floating_point T, std::floating_point U = T>
 void accumulate_to_particles(
-  const Particles<U>& particles, Field<T>& field, const T field_scale,
+  const Particles<U>& particles, Property<T>& property, const T property_scale,
   const T f_scale,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
 {
   impl::interpolate_at_particles<true, T, U>(
-    particles.cell_offsets(), particles.x(), field, f, field_scale, f_scale,
-    tol, maxit);
+    particles.cell_offsets(), particles.x(), property, f, property_scale,
+    f_scale, tol, maxit);
 }
 
 namespace impl
@@ -220,7 +222,7 @@ namespace impl
 /// from the one pull-back and tabulation.
 template <std::floating_point T, std::floating_point U>
 void gradient_at_particles(
-  const Particles<U>& particles, Field<T>* value, Field<T>& field,
+  const Particles<U>& particles, Property<T>* value, Property<T>& property,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const double tol, const int maxit)
 {
@@ -234,12 +236,12 @@ void gradient_at_particles(
       = f->function_space()->mesh();
   const std::size_t gdim = mesh->geometry().dim();
   const std::size_t value_size = function.value_size();
-  const std::size_t field_value_size = field.value_size();
-  if (field_value_size != value_size * gdim)
+  const std::size_t property_value_size = property.value_size();
+  if (property_value_size != value_size * gdim)
   {
     throw std::runtime_error(
-        "Particle field \"" + field.name + "\" has value size "
-        + std::to_string(field_value_size)
+        "Particle property \"" + property.name + "\" has value size "
+        + std::to_string(property_value_size)
         + ", and the function's gradient has "
         + std::to_string(value_size * gdim) + ".");
   }
@@ -247,7 +249,7 @@ void gradient_at_particles(
   if (value and u_value_size < value_size)
   {
     throw std::runtime_error(
-        "Particle field \"" + value->name + "\" has value size "
+        "Particle property \"" + value->name + "\" has value size "
         + std::to_string(u_value_size)
         + ", which is less than the function's value size "
         + std::to_string(value_size) + ".");
@@ -255,7 +257,7 @@ void gradient_at_particles(
 
   std::span<const std::int32_t> offsets = particles.cell_offsets();
   const std::int32_t ncells = static_cast<std::int32_t>(offsets.size()) - 1;
-  const std::span<T> g = field.data();
+  const std::span<T> g = property.data();
   const std::span<T> u = value ? value->data() : std::span<T>();
   TabulatedBatch<U> batch(*mesh, {std::cref(*f->function_space()->element())},
                           offsets, particles.x(), timer_name, tol, maxit,
@@ -281,7 +283,7 @@ void gradient_at_particles(
           function.value(p, pull, u_p);
           std::fill(u_p + value_size, u_p + u_value_size, T(0));
         }
-        function.gradient(p, pull, g.data() + (q0 + p) * field_value_size);
+        function.gradient(p, pull, g.data() + (q0 + p) * property_value_size);
       };
       for_each_particle(batch, c, true, visit);
     }
@@ -318,27 +320,28 @@ void gradient_at_particles(
 /// The values of ghost DoFs are read, so the function must have been
 /// scattered forward.
 ///
-/// @tparam T The function scalar type, and the field's value type
+/// @tparam T The function scalar type, and the property's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
 /// @param particles Particles collection
-/// @param field Field data into which to store the gradient, of value
+/// @param property Property data into which to store the gradient, of value
 /// size the function's times the geometric dimension
 /// @param f The finite element function
 /// @param tol Tolerance of the Newton solver used in non-affine
 /// pull-backs (see utils::newton_tol())
 /// @param maxit Maximum Newton iterations used in non-affine pull-backs
-/// @throws std::runtime_error if the space is mixed, the field's value
+/// @throws std::runtime_error if the space is mixed, the property's value
 /// size is not the gradient's, the basis is not mapped by the identity
 /// and the cells are not affine, or the pull-back of a particle does
 /// not converge
 template <std::floating_point T, std::floating_point U = T>
 void transfer_gradient_to_particles(
-  const Particles<U>& particles, Field<T>& field,
+  const Particles<U>& particles, Property<T>& property,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
 {
-  impl::gradient_at_particles<T, U>(particles, nullptr, field, f, tol, maxit);
+  impl::gradient_at_particles<T, U>(particles, nullptr, property, f, tol,
+                                    maxit);
 }
 
 /// The value and the gradient of a finite element function at the
@@ -346,23 +349,23 @@ void transfer_gradient_to_particles(
 /// transfer_gradient_to_particles() give them, with the particles
 /// pulled back and the basis tabulated once for both.
 ///
-/// @tparam T The function scalar type, and the fields' value type
+/// @tparam T The function scalar type, and the properties' value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
 /// @param particles Particles collection
-/// @param value Field data into which to store the value, as for
+/// @param value Property data into which to store the value, as for
 /// transfer_to_particles()
-/// @param gradient Field data into which to store the gradient, as for
+/// @param gradient Property data into which to store the gradient, as for
 /// transfer_gradient_to_particles()
 /// @param f The finite element function
 /// @param tol Tolerance of the Newton solver used in non-affine
 /// pull-backs (see utils::newton_tol())
 /// @param maxit Maximum Newton iterations used in non-affine pull-backs
 /// @throws std::runtime_error as transfer_gradient_to_particles(), or
-/// if the value field's value size is less than the function's
+/// if the value property's value size is less than the function's
 template <std::floating_point T, std::floating_point U = T>
 void transfer_value_and_gradient_to_particles(
-  const Particles<U>& particles, Field<T>& value, Field<T>& gradient,
+  const Particles<U>& particles, Property<T>& value, Property<T>& gradient,
   std::shared_ptr<const dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const double tol = leopart::utils::newton_tol<U>(), const int maxit = 15)
 {

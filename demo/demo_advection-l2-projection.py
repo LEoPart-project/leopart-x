@@ -3,13 +3,13 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-# Advection of a scalar field carried by particles, and its local
+# Advection of a scalar property carried by particles, and its local
 # projection onto a function of the mesh using `leopart.transfer`.
 #
-# The particles carry a field that is initially set to one in a disc
+# The particles carry a property that is initially set to one in a disc
 # and zero elsewhere. They move with a velocity that turns them about
 # the centre of the square, and that is reversed half way, so that they
-# return to where they started. Along the way the field is projected
+# return to where they started. Along the way the property is projected
 # onto a discontinuous space in two ways:
 #
 # - by the local $l_2$ projection, the function $u$ of the space that
@@ -26,7 +26,7 @@
 # - by the same projection with the DoFs of $u$ bounded below by zero
 #   and above by one.
 #
-# The first overshoots the bounds of the field in the cells that the
+# The first overshoots the bounds of the property in the cells that the
 # edge of the disc cuts, and the second does not.
 #
 # The demo writes the particles and both projections to file as it
@@ -73,12 +73,12 @@ ptcls = leopart.Particles(mesh.comm, xp, p2cell)
 pprint("Number of particles:",
        mesh.comm.allreduce(xp.shape[0], op=MPI.SUM))
 
-# The field, with a value for each particle, set from the particles'
+# The property, with a value for each particle, set from the particles'
 # positions
-phi_p = ptcls.add_field("phi", ())
+phi_p = ptcls.add_property("phi", ())
 phi_p.interpolate(phi0_f)
 
-# The projections of the field
+# The projections of the property
 W = dolfinx.fem.functionspace(mesh, ("DG", 1))
 phi = dolfinx.fem.Function(W, name="phi")
 phi_bounded = dolfinx.fem.Function(W, name="phi_bounded")
@@ -108,7 +108,7 @@ functions_file.write(0.0)
 
 # The time stepping scheme
 tableau = leopart.advect.tableaus.order2.explicit_midpoint()
-tableau.check_and_create_fields(ptcls)
+tableau.check_and_create_properties(ptcls)
 
 # Bounding-box trees for particles the relocation algorithm cannot find
 # by traversing neighbouring cells.

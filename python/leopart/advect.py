@@ -10,7 +10,7 @@ A method is a `ButcherTableau` or a `LowStorageTableau`, and
 `tableaus` holds the predefined ones by their order of accuracy:
 
     tableau = leopart.advect.tableaus.order2.explicit_midpoint()
-    tableau.check_and_create_fields(particles)
+    tableau.check_and_create_properties(particles)
     leopart.advect.rk(mesh, tree, global_tree, particles, tableau,
                       lambda t: u, t, dt)
 """
@@ -43,7 +43,7 @@ class ButcherTableau:
           | b
 
     with a an s by s matrix of coefficients, and b and c vectors of s
-    coefficients. The particles carry a field for the positions at the
+    coefficients. The particles carry a property for the positions at the
     start of a step and one for the velocity at each stage.
     """
 
@@ -80,33 +80,33 @@ class ButcherTableau:
         """The number of stages"""
         return self._cpp_object.order
 
-    def field_name_xn(self) -> str:
-        """The name of the field of the positions at the start of a
+    def property_name_xn(self) -> str:
+        """The name of the property of the positions at the start of a
         step"""
-        return self._cpp_object.field_name_xn()
+        return self._cpp_object.property_name_xn()
 
-    def field_name_substep(self, substep_n: int) -> str:
-        """The name of the field of the velocity at a stage.
+    def property_name_substep(self, substep_n: int) -> str:
+        """The name of the property of the velocity at a stage.
 
         Args:
             substep_n: The stage, the first being 0.
         """
-        return self._cpp_object.field_name_substep(substep_n)
+        return self._cpp_object.property_name_substep(substep_n)
 
-    def check_and_create_fields(self, particles: Particles) -> None:
-        """Add to the particles the fields that a step stores its data
+    def check_and_create_properties(self, particles: Particles) -> None:
+        """Add to the particles the properties that a step stores its data
         in, of the value type of the positions.
 
         Args:
             particles: The particles to advect.
         """
-        self._cpp_object.check_and_create_fields(particles._cpp_object)
+        self._cpp_object.check_and_create_properties(particles._cpp_object)
 
 
 class LowStorageTableau:
     """A Runge-Kutta method in low-storage (2N) form: each stage s sets
     dx = A[s] dx + dt u and x = x + B[s] dx, with u the velocity at
-    time t + c[s] dt, so the particles carry the one field dx whatever
+    time t + c[s] dt, so the particles carry the one property dx whatever
     the number of stages.
 
     Particles advected by one cannot be stopped at facets (the
@@ -159,24 +159,24 @@ class LowStorageTableau:
         """The number of stages"""
         return self._cpp_object.num_stages
 
-    def field_name_dx(self) -> str:
-        """The name of the field dx"""
-        return self._cpp_object.field_name_dx()
+    def property_name_dx(self) -> str:
+        """The name of the property dx"""
+        return self._cpp_object.property_name_dx()
 
-    def check_and_create_fields(self, particles: Particles) -> None:
-        """Add the field dx to the particles, with the value type and
-        size of their positions. A field that already has its name is
+    def check_and_create_properties(self, particles: Particles) -> None:
+        """Add the property dx to the particles, with the value type and
+        size of their positions. A property that already has its name is
         taken as dx, and a step overwrites it.
 
         Args:
             particles: The particles to advect.
 
         Raises:
-            RuntimeError: If a field with the name of dx does not have
+            RuntimeError: If a property with the name of dx does not have
                 the value size of the positions.
             ValueError: If it does not have their value type.
         """
-        self._cpp_object.check_and_create_fields(particles._cpp_object)
+        self._cpp_object.check_and_create_properties(particles._cpp_object)
 
 
 def _wrap(tableau: _cpp.ButcherTableau | _cpp.LowStorageTableau,
@@ -266,8 +266,8 @@ def rk(*args, **kwargs):
         tree: The mesh's relocation tree of its owned cells
             (`leopart.relocate.create_relocation_trees`).
         global_tree: The mesh's global relocation tree.
-        particles: The particles, with the fields of the tableau's
-            `check_and_create_fields`.
+        particles: The particles, with the properties of the tableau's
+            `check_and_create_properties`.
         tableau: The method.
         velocity_callback: The velocity at a time: a function of the
             mesh, of the dtype of the particles' positions, with its

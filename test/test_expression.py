@@ -18,17 +18,17 @@ cell_types = [CellType.triangle, CellType.tetrahedron,
               CellType.quadrilateral, CellType.hexahedron]
 
 
-def create_particles(mesh, np_per_cell, fields):
+def create_particles(mesh, np_per_cell, properties):
     """Particles filling a mesh, with three position components and
-    fields of the given value shapes that hold random values"""
+    properties of the given value shapes that hold random values"""
     x, c = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
     p = leopart.Particles(mesh.comm, x3, c)
     rng = np.random.default_rng(7 + mesh.comm.rank)
-    for name, shape in fields.items():
-        p.add_field(name, list(shape))
-        data = p.field(name).array
+    for name, shape in properties.items():
+        p.add_property(name, list(shape))
+        data = p.property(name).array
         data[:] = rng.random(data.shape) - 0.5
     return p
 
@@ -39,15 +39,15 @@ def coefficients(mesh, p, *names):
 
 
 def evaluate(e, p):
-    """The expression at the particles, in a new field"""
+    """The expression at the particles, in a new property"""
     compiled = leopart.forms.expression(e, p)
     assert compiled.ufl_shape == e.ufl_shape
     name = f"result {e.ufl_shape}"
-    p.add_field(name, list(e.ufl_shape) or [1], compiled.dtype)
-    field = p.field(name)
-    field.array[:] = np.nan
-    field.interpolate(compiled)
-    return field.array
+    p.add_property(name, list(e.ufl_shape) or [1], compiled.dtype)
+    prop = p.property(name)
+    prop.array[:] = np.nan
+    prop.interpolate(compiled)
+    return prop.array
 
 
 def assert_close(values, exact):
@@ -61,7 +61,7 @@ def assert_close(values, exact):
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", cell_types)
-def test_fields_functions_and_gradients(cell_type, dtype):
+def test_properties_functions_and_gradients(cell_type, dtype):
     mesh = create_mesh(cell_type, dtype, 3, deform=True)
     gdim = mesh.geometry.dim
     p = create_particles(mesh, 12, {"s": (1,), "t": (gdim, gdim)})
@@ -72,8 +72,8 @@ def test_fields_functions_and_gradients(cell_type, dtype):
     k = dolfinx.fem.Constant(mesh, dtype(0.75))
     x = ufl.SpatialCoordinate(mesh)
 
-    s_p = p.field("s").array[:, 0]
-    t_p = p.field("t").array.reshape(-1, gdim, gdim)
+    s_p = p.property("s").array[:, 0]
+    t_p = p.property("t").array.reshape(-1, gdim, gdim)
     x_p = p.x().array[:, :gdim]
     u_p = leopart.transfer.evaluate_at_particles(p, u)
     q_p = leopart.transfer.evaluate_at_particles(p, q)[:, 0]
@@ -81,7 +81,7 @@ def test_fields_functions_and_gradients(cell_type, dtype):
         p, u).reshape(-1, gdim, gdim)
 
     # A scalar, a vector and a tensor that is not symmetric, the
-    # components of which are in the field's order
+    # components of which are in the property's order
     assert_close(evaluate(k * s * q + ufl.div(u), p),
                  0.75 * s_p * q_p + np.trace(du_p, axis1=1, axis2=2))
     assert_close(evaluate(ufl.dot(t, u) + s * x, p),
@@ -92,11 +92,11 @@ def test_fields_functions_and_gradients(cell_type, dtype):
 
 def test_expressions_without_functions():
     # Branches, a component that is zero, and the derivative of an
-    # energy with respect to a field
+    # energy with respect to a property
     mesh = create_mesh(CellType.triangle, np.float64, 3)
     p = create_particles(mesh, 12, {"s": (1,), "t": (2, 2)})
     s, t = coefficients(mesh, p, "s", "t")
-    s_p, t_p = p.field("s").array[:, 0], p.field("t").array
+    s_p, t_p = p.property("s").array[:, 0], p.property("t").array
     assert_close(evaluate(ufl.conditional(ufl.gt(s, 0.1), s, -2 * s), p),
                  np.where(s_p > 0.1, s_p, -2 * s_p))
     assert_close(evaluate(ufl.as_vector([0, s]), p),
@@ -127,13 +127,13 @@ def test_constitutive_law():
 def test_matches_accumulate_to_particles(cell_type):
     mesh = create_mesh(cell_type, np.float64, 3, deform=True)
     p = create_particles(mesh, 12, {"s": (1,), "r": (1,)})
-    p.field("r").array[:] = p.field("s").array
+    p.property("r").array[:] = p.property("s").array
     s, = coefficients(mesh, p, "s")
     f = smooth_function(dolfinx.fem.functionspace(mesh, ("Lagrange", 2)), 0)
-    leopart.transfer.accumulate_to_particles(p, p.field("r"), 0.5, 2.0, f)
-    p.field("s").interpolate(
+    leopart.transfer.accumulate_to_particles(p, p.property("r"), 0.5, 2.0, f)
+    p.property("s").interpolate(
         leopart.forms.expression(0.5 * s + 2.0 * f, p))
-    assert_close(p.field("s").array, p.field("r").array)
+    assert_close(p.property("s").array, p.property("r").array)
 
 
 @pytest.mark.parametrize("cell_type", [CellType.tetrahedron,
@@ -167,15 +167,15 @@ def test_is_read_at_each_evaluation():
     e = leopart.forms.expression(k * s * f, p)
 
     def check():
-        p.field("r").interpolate(e)
-        assert_close(p.field("r").array, float(k.value)
-                     * p.field("s").array
+        p.property("r").interpolate(e)
+        assert_close(p.property("r").array, float(k.value)
+                     * p.property("s").array
                      * leopart.transfer.evaluate_at_particles(p, f))
 
     check()
     k.value = 3.0
     f.x.array[:] += 1.0
-    p.field("s").array[:] += 1.0
+    p.property("s").array[:] += 1.0
     check()
     # Fewer particles, and cells without any
     cells = p.particle_to_cell()
@@ -205,18 +205,18 @@ def test_rejected_expressions():
     with pytest.raises(TypeError, match="of its particles"):
         expression(s, other)
 
-    # A vector on a mesh in two dimensions and a field of three
+    # A vector on a mesh in two dimensions and a property of three
     # components
     with pytest.raises(RuntimeError, match="value size 3"):
-        p.field("v").interpolate(expression(ufl.grad(f), p))
-    p.field("w").interpolate(expression(ufl.grad(f), p))
-    # Fields of fewer and of more particles than the expression's
+        p.property("v").interpolate(expression(ufl.grad(f), p))
+    p.property("w").interpolate(expression(ufl.grad(f), p))
+    # Properties of fewer and of more particles than the expression's
     for np_per_cell in (2, 4):
         q = create_particles(mesh, np_per_cell, {"s": (1,)})
-        values = q.field("s").array.copy()
+        values = q.property("s").array.copy()
         with pytest.raises(RuntimeError, match="values, and the expression"):
-            q.field("s").interpolate(expression(2 * s, p))
-        assert np.array_equal(q.field("s").array, values)
-    p.add_field("s32", [1], np.float32)
+            q.property("s").interpolate(expression(2 * s, p))
+        assert np.array_equal(q.property("s").array, values)
+    p.add_property("s32", [1], np.float32)
     with pytest.raises(TypeError):
-        p.field("s32").interpolate(expression(s, p))
+        p.property("s32").interpolate(expression(s, p))

@@ -14,15 +14,15 @@ import leopart
 import ufl
 
 
-def solve(forms, entity_map, particles, field):
+def solve(forms, entity_map, particles, prop):
     """Assemble and solve the block system of the PDE-constrained
-    projection of a particle field.
+    projection of a particle property.
 
     Args:
         forms: The UFL forms (`leopart.projection.PDEProjectionForms`).
         entity_map: The entity map of the mesh of the facets.
         particles: The particles.
-        field: The field of `particles` to project.
+        prop: The property of `particles` to project.
 
     Returns:
         The projection, the Lagrange multiplier and the flux variable,
@@ -61,7 +61,7 @@ def solve(forms, entity_map, particles, field):
         if form is not None:
             dolfinx.fem.petsc.assemble_vector(b_block, form)
     leopart.forms.assemble_vector(
-        b_blocks[0], leopart.forms.load_form(W, particles, field))
+        b_blocks[0], leopart.forms.load_form(W, particles, prop))
     for b_block in b_blocks:
         b_block.ghostUpdate(addv=PETSc.InsertMode.ADD,
                             mode=PETSc.ScatterMode.REVERSE)

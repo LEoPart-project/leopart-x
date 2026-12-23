@@ -3,10 +3,10 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-# Sums over particles written in UFL (leopart.forms): a field carried by
+# Sums over particles written in UFL (leopart.forms): a property carried by
 # particles is projected onto a continuous space, where the particles
-# leave part of the mesh empty. The particles carry the gradient of the
-# field as well as its value, and the projection fits both.
+# leave part of the mesh empty. The particles carry the gradient as well
+# as the value, and the projection fits both.
 #
 # The cell by cell $l_2$ projection needs particles in every cell. Here
 # the projection minimises, over a continuous space,
@@ -22,8 +22,8 @@
 # term, an ordinary integral over the mesh $\Omega$, decides the
 # function where there are no particles. Its matrix is the sum of a
 # matrix assembled from the particles and one assembled by DOLFINx. The
-# field is known on the boundary of the mesh, where it is imposed as a
-# boundary condition on both.
+# values are known on the boundary of the mesh, where they are imposed as
+# a boundary condition on both.
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -65,21 +65,22 @@ ptcls = leopart.Particles(mesh.comm, xp, p2cell[outside])
 num_particles = mesh.comm.allreduce(xp.shape[0], op=MPI.SUM)
 pprint(f"num particles: {xp.shape[0]}")
 
-# Each particle carries the field, its gradient and a mass. With the
+# Each particle carries a value, its gradient and a mass. With the
 # masses summing to the area that the particles cover, a sum over the
 # particles approximates the integral over it.
-phi_field = ptcls.add_field("phi", ())
-phi_field.interpolate(phi_f)
-ptcls.add_field("grad_phi", [2]).interpolate(grad_phi_f)
-ptcls.add_field("mass", ()).array[:] = \
-    (1.0 - np.pi * 0.15**2) / num_particles
+phi_property = ptcls.add_property("phi", ())
+phi_property.interpolate(phi_f)
+grad_phi_property = ptcls.add_property("grad_phi", [2])
+grad_phi_property.interpolate(grad_phi_f)
+mass_property = ptcls.add_property("mass", ())
+mass_property.array[:] = (1.0 - np.pi * 0.15**2) / num_particles
 
-# The measure of a sum over the particles, and the fields as
+# The measure of a sum over the particles, and the properties as
 # coefficients that have a value at each particle
 dp = leopart.forms.particle_measure(mesh, ptcls)
-phi_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "phi")
-g_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "grad_phi")
-m_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "mass")
+phi_p = phi_property.coefficient(mesh)
+g_p = grad_phi_property.coefficient(mesh)
+m_p = mass_property.coefficient(mesh)
 
 V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2))
 u, v = ufl.TrialFunction(V), ufl.TestFunction(V)
@@ -101,7 +102,7 @@ L_p = leopart.forms.form(
 a_dx = dolfinx.fem.form(
     alpha * h**2 * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx)
 
-# The field's values on the boundary
+# The values on the boundary
 phi_exact = dolfinx.fem.Function(V)
 phi_exact.interpolate(phi_f)
 tdim = mesh.topology.dim
@@ -179,7 +180,7 @@ for obj in (ksp, b, A):
     obj.destroy()
 
 # Optionally, with PyVista and on one process, plot the particles and
-# the projection, coloured by the field, and the error of the
+# the projection, coloured by the property, and the error of the
 # projection, which is greatest in the disc that has no particles
 if mesh.comm.size == 1:
     try:
@@ -188,7 +189,7 @@ if mesh.comm.size == 1:
         pprint("PyVista is needed to plot the projection")
     else:
         points = pyvista.PolyData(np.array(ptcls.x().array))
-        points["phi"] = np.array(phi_field.array)
+        points["phi"] = np.array(phi_property.array)
         grid = pyvista.UnstructuredGrid(*dolfinx.plot.vtk_mesh(V))
         grid.point_data["phi"] = phi.x.array
         grid.point_data["error"] = np.abs(phi.x.array - phi_exact.x.array)

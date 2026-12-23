@@ -34,14 +34,14 @@ def create_mesh(cell_type, dtype, n, deform=False):
 
 def create_particles(V):
     """Particles filling V's mesh, twice as many per cell as V has
-    scalar DoFs per cell, with a field "v" of V's value shape."""
+    scalar DoFs per cell, with a property "v" of V's value shape."""
     mesh = V.mesh
     np_per_cell = 2 * V.dofmap.dof_layout.num_dofs
     x, c = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     if mesh.geometry.dim == 2:
         x = np.c_[x, np.zeros_like(x[:, 0])]
     p = leopart.Particles(mesh.comm, x, c)
-    p.add_field("v", list(V.value_shape or (1,)))
+    p.add_property("v", list(V.value_shape or (1,)))
     return p
 
 
@@ -75,7 +75,7 @@ def mass_form(V, dtype):
 
 
 def assemble(V, p, dtype, bcs=None, diag=1.0):
-    """The particles' mass matrix and the load vector of the field "v",
+    """The particles' mass matrix and the load vector of the property "v",
     with ghost contributions sent to their owners"""
     A = dolfinx.fem.create_matrix(mass_form(V, dtype))
     assert leopart.forms.assemble_matrix(
@@ -85,7 +85,7 @@ def assemble(V, p, dtype, bcs=None, diag=1.0):
     array = b.array
     array[:] = 0
     assert leopart.forms.assemble_vector(
-        array, leopart.forms.load_form(V, p, p.field("v"))) is array
+        array, leopart.forms.load_form(V, p, p.property("v"))) is array
     b.scatter_reverse(dolfinx.la.InsertMode.add)
     return A, b
 
@@ -111,7 +111,7 @@ def on_columns(A, V, f):
                                      ("Lagrange", 3), ("DG", 1), ("DG", 2),
                                      ("Lagrange", 2, (2,)), ("DG", 1, (3,))])
 def test_against_functions_at_particles(element, cell_type, dtype, deform):
-    # With w and u in the space and the field w(x_p):
+    # With w and u in the space and the property w(x_p):
     #   M w = b, and u^T M w = u^T b = sum_p u(x_p) w(x_p),
     # the sum from DOLFINx's evaluation of the functions
     mesh = create_mesh(cell_type, dtype, 3, deform)
@@ -120,8 +120,8 @@ def test_against_functions_at_particles(element, cell_type, dtype, deform):
     p = create_particles(V)
     w, u = smooth_function(V, dtype, 0), smooth_function(V, dtype, 1)
     w_p, u_p = eval_at_particles(w, p), eval_at_particles(u, p)
-    field = p.field("v").array
-    field[:] = w_p.reshape(field.shape)
+    prop = p.property("v").array
+    prop[:] = w_p.reshape(prop.shape)
 
     A, b = assemble(V, p, dtype)
     n = num_owned(V)
@@ -147,12 +147,12 @@ def test_discontinuous_space_matches_local_projection(element, cell_type,
     mesh = create_mesh(cell_type, dtype, 3)
     V = dolfinx.fem.functionspace(mesh, element)
     p = create_particles(V)
-    field = p.field("v").array
-    field[:] = np.random.default_rng(3 + mesh.comm.rank).random(field.shape)
+    prop = p.property("v").array
+    prop[:] = np.random.default_rng(3 + mesh.comm.rank).random(prop.shape)
     A, b = assemble(V, p, dtype)
 
     f = dolfinx.fem.Function(V, dtype=dtype)
-    leopart.transfer.transfer_to_function(f, p, p.field("v"))
+    leopart.transfer.transfer_to_function(f, p, p.property("v"))
 
     # No DoF is shared, so the owned DoFs' block is the whole system,
     # and it couples the DoFs of a cell only, block by block
@@ -187,7 +187,7 @@ def test_continuous_space_reproduces_function(k, cell_type):
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", k))
     p = create_particles(V)
     w = smooth_function(V, np.float64, 0)
-    p.field("v").array[:] = eval_at_particles(w, p)
+    p.property("v").array[:] = eval_at_particles(w, p)
 
     A = dolfinx.fem.petsc.create_matrix(mass_form(V, np.float64))
     assert leopart.forms.assemble_matrix(A, leopart.forms.mass_form(V, p)) is A
@@ -196,7 +196,7 @@ def test_continuous_space_reproduces_function(k, cell_type):
     with b.localForm() as b_local:
         b_local.set(0)
     assert leopart.forms.assemble_vector(
-        b, leopart.forms.load_form(V, p, p.field("v"))) is b
+        b, leopart.forms.load_form(V, p, p.property("v"))) is b
     b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
 
     ksp = PETSc.KSP().create(mesh.comm)
@@ -225,8 +225,8 @@ def test_petsc_matches_matrix_csr(element):
     mesh = create_mesh(CellType.triangle, np.float64, 4)
     V = dolfinx.fem.functionspace(mesh, element)
     p = create_particles(V)
-    field = p.field("v").array
-    field[:] = np.random.default_rng(5 + mesh.comm.rank).random(field.shape)
+    prop = p.property("v").array
+    prop[:] = np.random.default_rng(5 + mesh.comm.rank).random(prop.shape)
     A, b = assemble(V, p, np.float64)
     n = num_owned(V)
 
@@ -237,7 +237,7 @@ def test_petsc_matches_matrix_csr(element):
     with b_petsc.localForm() as b_local:
         b_local.set(0)
     leopart.forms.assemble_vector(
-        b_petsc, leopart.forms.load_form(V, p, p.field("v")))
+        b_petsc, leopart.forms.load_form(V, p, p.property("v")))
     b_petsc.ghostUpdate(addv=PETSc.InsertMode.ADD,
                         mode=PETSc.ScatterMode.REVERSE)
     assert np.allclose(b_petsc.array_r, b.array[:n], rtol=1e-13, atol=1e-14)
@@ -259,7 +259,7 @@ def test_boundary_conditions_and_other_forms(dtype):
     comm = mesh.comm
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
     p = create_particles(V)
-    p.field("v").array[:] = 1.0
+    p.property("v").array[:] = 1.0
 
     # A cell without particles adds nothing
     offsets = p.cell_offsets()
@@ -305,7 +305,7 @@ def test_boundary_conditions_and_other_forms(dtype):
 
 def test_particles_are_read_at_each_assembly():
     # The basis sums to one, so the matrix's entries sum to the number
-    # of particles, and the load vector's to the sum of the field
+    # of particles, and the load vector's to the sum of the property
     mesh = create_mesh(CellType.triangle, np.float64, 3)
     comm = mesh.comm
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
@@ -316,17 +316,17 @@ def test_particles_are_read_at_each_assembly():
         A, b = assemble(V, p, np.float64)
         return (comm.allreduce(A.to_scipy()[:n].sum(), op=MPI.SUM),
                 comm.allreduce(b.array[:n].sum(), op=MPI.SUM),
-                comm.allreduce(p.field("v").array.shape[0], op=MPI.SUM))
+                comm.allreduce(p.property("v").array.shape[0], op=MPI.SUM))
 
-    p.field("v").array[:] = 1.0
+    p.property("v").array[:] = 1.0
     matrix_sum, vector_sum, num_particles = sums()
     assert matrix_sum == pytest.approx(num_particles)
     assert vector_sum == pytest.approx(num_particles)
 
-    # Every other particle deleted, and the field doubled
-    num_local = p.field("v").array.shape[0]
+    # Every other particle deleted, and the property doubled
+    num_local = p.property("v").array.shape[0]
     p.delete_particles(np.arange(0, num_local, 2, dtype=np.int32))
-    p.field("v").array[:] = 2.0
+    p.property("v").array[:] = 2.0
     matrix_sum, vector_sum, num_remaining = sums()
     assert num_remaining < num_particles
     assert matrix_sum == pytest.approx(num_remaining)
@@ -372,10 +372,10 @@ def test_rejects_vector_valued_basis(family):
         leopart.forms.assemble_matrix(A, leopart.forms.mass_form(V, p))
     with pytest.raises(RuntimeError, match="scalar-valued basis"):
         leopart.forms.assemble_vector(
-            b.array, leopart.forms.load_form(V, p, p.field("v")))
+            b.array, leopart.forms.load_form(V, p, p.property("v")))
 
 
-def test_rejects_field_of_another_value_size():
+def test_rejects_property_of_another_value_size():
     mesh = create_mesh(CellType.triangle, np.float64, 2)
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
     p = create_particles(dolfinx.fem.functionspace(mesh, ("Lagrange", 1,
@@ -383,4 +383,4 @@ def test_rejects_field_of_another_value_size():
     b = dolfinx.fem.create_vector(V, np.float64)
     with pytest.raises(RuntimeError, match="value size"):
         leopart.forms.assemble_vector(
-            b.array, leopart.forms.load_form(V, p, p.field("v")))
+            b.array, leopart.forms.load_form(V, p, p.property("v")))

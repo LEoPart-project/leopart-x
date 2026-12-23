@@ -11,14 +11,15 @@ expression against `dp` is the sum of the expression over the particles,
     f * dp = sum_p f(x_p),
 
 for particles at x_p. Test and trial functions and functions of the mesh
-are evaluated at the particles, a `ParticleCoefficient` is a field of
-the particles, which has a value at each particle and nowhere else, and
+are evaluated at the particles, a property of the particles is the
+coefficient that its `coefficient` returns, a `ParticleCoefficient`,
+which has a value at each particle and nowhere else, and
 `ufl.SpatialCoordinate(mesh)` is the particle's position x_p.
 So the mass matrix of the particles on a space, weighted by a particle
-field, and the load vector of another field are
+property, and the load vector of another property are
 
-    m_p = ParticleCoefficient(mesh, particles, "mass")
-    phi_p = ParticleCoefficient(mesh, particles, "phi")
+    m_p = particles.property("mass").coefficient(mesh)
+    phi_p = particles.property("phi").coefficient(mesh)
     a = form(m_p * u * v * dp)
     L = form(m_p * phi_p * v * dp)
 
@@ -31,12 +32,12 @@ that a matrix was assembled with, and `create_matrix` and
 other form on its spaces is at hand to create one from.
 
 `expression` compiles an expression of the same kind that is not summed
-but evaluated at each particle, into a field by the field's
+but evaluated at each particle, into a property by the property's
 `interpolate`.
 
 `mass_form` and `load_form` are the two forms above without the
 weight, the matrix and the right-hand side of the l_2 projection of a
-field onto a space, which `leopart.transfer.transfer_to_function`
+property onto a space, which `leopart.transfer.transfer_to_function`
 solves cell by cell on a discontinuous space. They are not compiled:
 their kernels are written by hand, and are assembled as other forms
 are.
@@ -84,7 +85,7 @@ if typing.TYPE_CHECKING:
 
     import numpy.typing as npt
 
-    from leopart.particles import Field, Particles
+    from leopart.particles import Particles, Property
 
 
 def particle_measure(
@@ -105,13 +106,14 @@ def particle_measure(
 
 
 class ParticleCoefficient(ufl.Coefficient):
-    """A field of particles as a coefficient of a form.
+    """A property of particles as a coefficient of a form, which
+    `leopart.particles.Property.coefficient` creates.
 
     It has a value at each particle only, so it belongs in integrals
     against a `particle_measure` of the same particles, and it has no
     derivatives in space.
 
-    The field is looked up by its name when a form is assembled, and
+    The property is looked up by its name when a form is assembled, and
     read as it is then.
     """
 
@@ -123,16 +125,16 @@ class ParticleCoefficient(ufl.Coefficient):
         Args:
             mesh: The mesh that the particles are in.
             particles: The particles.
-            name: The name of the field. A field of one component is a
-                scalar, and any other has the field's value shape.
+            name: The name of the property. A property of one component is a
+                scalar, and any other has the property's value shape.
         """
         # An element of values at points, and not of functions that are
         # constant on a cell, whose derivatives UFL takes to be zero
-        field = particles.field(name)
-        shape = tuple(field.value_shape)
+        prop = particles.property(name)
+        shape = tuple(prop.value_shape)
         element = basix.ufl.quadrature_element(
             mesh.basix_cell(),
-            value_shape=() if field.value_size == 1 and len(shape) < 2
+            value_shape=() if prop.value_size == 1 and len(shape) < 2
             else shape, degree=1, dtype=mesh.geometry.x.dtype)
         super().__init__(ufl.FunctionSpace(mesh.ufl_domain(), element))
         self.particles = particles
@@ -152,7 +154,7 @@ class Form:
     """A compiled form of sums over particles, which `form` creates.
 
     It is assembled by `assemble_matrix`, `assemble_vector` or
-    `assemble_scalar`, each of which reads the particles, their fields,
+    `assemble_scalar`, each of which reads the particles, their properties,
     the functions and the constants of the form as they are then.
     """
 
@@ -194,7 +196,7 @@ class Form:
     def _values(self) -> tuple[
             list[npt.NDArray | tuple[typing.Any, bool]], npt.NDArray]:
         """What the integrand reads, as it is now: its coefficients, of
-        which fields and positions are views, and its constants"""
+        which properties and positions are views, and its constants"""
         # Functions are evaluated at the particles by the kernel
         gdim = self._mesh.geometry.dim
         coefficients = [
@@ -202,7 +204,7 @@ class Form:
             if isinstance(c, _FunctionValues)
             else self._particles.x().array[:, :gdim]
             if isinstance(c, ufl.SpatialCoordinate)
-            else self._particles.field(c.name)._cpp_object.data()
+            else self._particles.property(c.name)._cpp_object.data()
             for c in self._coefficients]
         constants = np.concatenate(
             [np.ravel(c.value) for c in self._constants]
@@ -232,7 +234,7 @@ class Form:
 
 class Expression:
     """A compiled expression at particles, which `expression` creates and
-    the `interpolate` of a field evaluates into the field"""
+    the `interpolate` of a property evaluates into the property"""
 
     def __init__(self, form: Form, shape: tuple[int, ...]) -> None:
         # The linear form whose integrand's tensor is the expression
@@ -249,25 +251,25 @@ class Expression:
         """The scalar type, which is that of the mesh's geometry"""
         return self._form.dtype
 
-    def _eval(self, field: Field) -> None:
-        """Set a field to the expression, for `Field.interpolate`"""
+    def _eval(self, prop: Property) -> None:
+        """Set a property to the expression, for `Property.interpolate`"""
         form = self._form
         coefficients, constants = form._values()
         leopart.cpp.evaluate_expression(
             form._mesh, form._particles._cpp_object, form._integrand,
             coefficients, constants,
-            int(np.prod(self._shape, dtype=np.int64)), field._cpp_object)
+            int(np.prod(self._shape, dtype=np.int64)), prop._cpp_object)
 
 
 class _MassOrLoadForm(Form):
     """The form of `mass_form` or of `load_form`"""
 
     def __init__(self, V: dolfinx.fem.FunctionSpace, rank: int,
-                 particles: Particles, field: Field | None) -> None:
+                 particles: Particles, prop: Property | None) -> None:
         self._function_spaces = [V] * rank
         self._mesh = V.mesh._cpp_object
         self._particles = particles
-        self._field = field
+        self._property = prop
 
     def _assembly(self) -> tuple[
             dolfinx.fem.Form, npt.NDArray,
@@ -276,9 +278,9 @@ class _MassOrLoadForm(Form):
         V = self._function_spaces[0]._cpp_object
         particles = self._particles._cpp_object
         cpp_form = (leopart.cpp.mass_form(V, particles)
-                    if self._field is None
+                    if self._property is None
                     else leopart.cpp.load_form(
-                        V, particles, self._field._cpp_object))
+                        V, particles, self._property._cpp_object))
         coeffs = {(dolfinx.fem.IntegralType.cell, 0):
                   leopart.cpp.cell_coefficients(V)}
         return (dolfinx.fem.Form(cpp_form), np.zeros(0, dtype=self.dtype),
@@ -310,30 +312,30 @@ def mass_form(V: dolfinx.fem.FunctionSpace, particles: Particles) -> Form:
 
 
 def load_form(V: dolfinx.fem.FunctionSpace, particles: Particles,
-              field: Field) -> Form:
-    """The linear form of the load vector of a particle field u_p on a
+              prop: Property) -> Form:
+    """The linear form of the load vector of a particle property u_p on a
     function space with basis phi_i,
 
         b_i = sum_p phi_i(x_p) u_p,
 
     for particles at x_p. On a blocked space, block k is the load of
-    the field's kth component.
+    the property's kth component.
 
     Args:
         V: The function space of the test function, as for
             `mass_form`.
         particles: The particles, in a mesh of the geometry dtype of
             `V`'s.
-        field: The field of `particles`, of the dtype of the vector
+        prop: The property of `particles`, of the dtype of the vector
             that the form is assembled into, with one component for
             each block of `V`.
 
     Returns:
         The form, which is assembled as one of `form` is. The space's
-        basis and the field's value size are checked when it is
+        basis and the property's value size are checked when it is
         assembled.
     """
-    return _MassOrLoadForm(V, 1, particles, field)
+    return _MassOrLoadForm(V, 1, particles, prop)
 
 
 def _constant_on_cell(
@@ -432,7 +434,7 @@ def form(
 
     and in the first derivatives in space of the test and trial
     functions and of the functions on the mesh, such as `ufl.grad(u)`,
-    `ufl.div(u)` and `u.dx(0)`, so that with a particle field of
+    `ufl.div(u)` and `u.dx(0)`, so that with a particle property of
     quadrature weights the stiffness matrix of the particles is
 
         a = form(ufl.inner(ufl.grad(u), ufl.grad(v)) * w_p * dp)
@@ -454,7 +456,7 @@ def form(
     space.
 
     The scalar type is that of the mesh's geometry, which is the type
-    of the particles' positions, and of the fields, the functions and
+    of the particles' positions, and of the properties, the functions and
     the constants in the form.
 
     Args:
@@ -499,10 +501,10 @@ def form(
     # gradient
     operands = [node.ufl_operands[0] for node in nodes
                 if isinstance(node, ufl.classes.Grad)]
-    of_fields = [o for o in operands if isinstance(o, ParticleCoefficient)]
-    if of_fields:
+    of_properties = [o for o in operands if isinstance(o, ParticleCoefficient)]
+    if of_properties:
         msg = ("A ParticleCoefficient has no derivatives in space: "
-               f"grad({of_fields[0]})")
+               f"grad({of_properties[0]})")
         raise ValueError(msg)
     second = [o for o in operands if isinstance(o, ufl.classes.Grad)]
     if second:
@@ -643,18 +645,19 @@ def expression(
     """Compile an expression to be evaluated at particles.
 
     It may hold all that the integrand of a `form` may, except test and
-    trial functions: fields of the particles, functions on the mesh and
+    trial functions: properties of the particles, functions on the mesh and
     their first derivatives, the position and constants. So an update of
     a stress that the particles carry, from a velocity `u`, is
 
-        s_p = ParticleCoefficient(mesh, particles, "stress")
+        stress = particles.property("stress")
+        s_p = stress.coefficient(mesh)
         update = expression(
             s_p + dt * 2 * mu * ufl.sym(ufl.grad(u)), particles)
-        particles.field("stress").interpolate(update)
+        stress.interpolate(update)
 
     The particles are pulled back to their cells once in an evaluation,
     whatever the number of functions, and not at all without any. For a
-    field plus a multiple of one function,
+    property plus a multiple of one function,
     `leopart.transfer.accumulate_to_particles` does the same without
     compiling anything.
 
@@ -777,7 +780,7 @@ def assemble_matrix(
         `A`.
 
     Raises:
-        RuntimeError: If a space's basis does not qualify, a field is
+        RuntimeError: If a space's basis does not qualify, a property is
             not of the form's scalar type, or the pull-back of a
             particle to its cell does not converge.
     """
@@ -884,7 +887,7 @@ def assemble_scalar(M: Form) -> np.floating:
         The sum over the particles of this process.
 
     Raises:
-        RuntimeError: If a field is not of the form's scalar type.
+        RuntimeError: If a property is not of the form's scalar type.
     """
     cpp_form, constants, coeffs, _arrays = M._assembly()
     return dolfinx.fem.assemble_scalar(

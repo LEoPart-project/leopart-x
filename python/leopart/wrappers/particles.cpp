@@ -13,15 +13,15 @@ using leopart::relocate::PeriodicFacetPairing;
 
 namespace
 {
-/// Bind Field<T> as the Python class Field_<NumPy name of T>
+/// Bind Property<T> as the Python class Property_<NumPy name of T>
 template <leopart::particle_value_type T>
-void declare_field(nb::module_& m)
+void declare_property(nb::module_& m)
 {
   const std::string pyname
-    = "Field_" + std::string(leopart::value_type_name<T>());
-  nb::class_<Field<T>>(m, pyname.c_str())
+    = "Property_" + std::string(leopart::value_type_name<T>());
+  nb::class_<Property<T>>(m, pyname.c_str())
       .def("data",
-          [](Field<T>& self)
+          [](Property<T>& self)
           {
             const std::size_t value_size = self.value_size();
             std::span<T> array = self.data();
@@ -29,9 +29,9 @@ void declare_field(nb::module_& m)
               array.data(), {array.size() / value_size, value_size});
           },
           nb::rv_policy::reference_internal)
-      .def_prop_ro("value_shape", &Field<T>::value_shape)
-      .def_prop_ro("value_size", &Field<T>::value_size)
-      .def_ro("name", &Field<T>::name);
+      .def_prop_ro("value_shape", &Property<T>::value_shape)
+      .def_prop_ro("value_size", &Property<T>::value_size)
+      .def_ro("name", &Property<T>::name);
 }
 
 /// Bind Particles<T> as the Python class Particles_<NumPy name of T>
@@ -66,13 +66,13 @@ void declare_particles(nb::module_& m)
                    nb::keep_alive<0, 1>())
       .def("x", nb::overload_cast<>(&Particles<T>::x),
            nb::rv_policy::reference_internal)
-      .def("add_field",
+      .def("add_property",
            [](Particles<T>& self, std::string name,
               const std::vector<std::size_t>& shape, nb::handle dtype_like)
            {
              if (dtype_like.is_none())
              {
-               self.add_field(std::move(name), shape);
+               self.add_property(std::move(name), shape);
                return;
              }
              const std::string dtype_name = nb::cast<std::string>(
@@ -85,12 +85,12 @@ void declare_particles(nb::module_& m)
                {
                  if (!added && dtype_name == leopart::value_type_name<U>())
                  {
-                   self.template add_field<U>(std::move(name), shape);
+                   self.template add_property<U>(std::move(name), shape);
                    added = true;
                  }
                });
              if (!added)
-               throw nb::type_error(("Unsupported field dtype " + dtype_name
+               throw nb::type_error(("Unsupported property dtype " + dtype_name
                                      + "; expected " + value_type_names())
                                       .c_str());
            },
@@ -106,8 +106,8 @@ void declare_particles(nb::module_& m)
                 "Particle positions must have shape (len(cells), "
                 "x().value_size)");
 
-            // View each field's values, a C-contiguous array of the
-            // field's dtype. values keeps the arrays alive until
+            // View each property's values, a C-contiguous array of the
+            // property's dtype. values keeps the arrays alive until
             // add_particles returns.
             using InitialValues = Particles<T>::InitialValues;
             std::vector<InitialValues> initial;
@@ -117,28 +117,28 @@ void declare_particles(nb::module_& m)
               {
                 if (!nb::isinstance<nb::str>(key))
                   throw nb::type_error(
-                    "Keys of values must be field names (str)");
+                    "Keys of values must be property names (str)");
                 const std::string name = nb::cast<std::string>(key);
-                const std::int32_t handle = self.field_handle(name);
+                const std::int32_t handle = self.property_handle(name);
                 std::visit(
-                  [&]<class U>(const Field<U>& f)
+                  [&]<class U>(const Property<U>& f)
                   {
                     nb::ndarray<const U, nb::c_contig> a;
                     if (!nb::try_cast(value, a, false))
                       throw nb::type_error(
-                        ("Initial values of field \"" + name
+                        ("Initial values of property \"" + name
                          + "\" must be a C-contiguous array of dtype "
                          + std::string(leopart::value_type_name<U>()))
                           .c_str());
                     if (a.ndim() == 0 or a.shape(0) != n
                         or a.size() != n * f.value_size())
                       throw std::invalid_argument(
-                        "Initial values of field \"" + name
+                        "Initial values of property \"" + name
                         + "\" must have shape (len(cells), *value_shape)");
                     initial.emplace_back(
                       handle, std::span<const U>(a.data(), a.size()));
                   },
-                  self.any_field(handle));
+                  self.any_property(handle));
               }
             }
 
@@ -154,7 +154,7 @@ void declare_particles(nb::module_& m)
              self.delete_particles(as_span(pidxs));
            },
            nb::arg("pidxs").noconvert())
-      .def("field",
+      .def("property",
            [](nb::pointer_and_handle<Particles<T>> self,
               const std::string& name)
            {
@@ -164,7 +164,7 @@ void declare_particles(nb::module_& m)
                  return nb::cast(&f, nb::rv_policy::reference_internal,
                                  self.h);
                },
-               self.p->any_field(self.p->field_handle(name)));
+               self.p->any_property(self.p->property_handle(name)));
            },
            nb::arg("name"))
       .def("num_particles", &Particles<T>::num_particles)
@@ -221,21 +221,22 @@ void declare_particles(nb::module_& m)
               const dolfinx::geometry::BoundingBoxTree<T>& tree,
               const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
               const PeriodicFacetPairing<T>* periodic,
-              const std::vector<std::string>& translated_fields,
+              const std::vector<std::string>& translated_properties,
               std::optional<array_view<std::int32_t>> stop_facets)
            {
              std::vector<std::int32_t> pidxs(self.num_particles());
              std::iota(pidxs.begin(), pidxs.end(), 0);
              return periodic
                       ? self.relocate(mesh, tree, global_tree, *periodic,
-                                      field_handles(self, translated_fields),
+                                      property_handles(
+                                        self, translated_properties),
                                       pidxs, as_span(stop_facets))
                       : self.relocate(mesh, tree, global_tree, pidxs,
                                       as_span(stop_facets));
            },
            nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
            nb::kw_only(), nb::arg("periodic").none() = nb::none(),
-           nb::arg("translated_fields") = std::vector<std::string>{},
+           nb::arg("translated_properties") = std::vector<std::string>{},
            nb::arg("stop_facets").noconvert().none() = nb::none())
       .def("relocate",
            [](Particles<T>& self,
@@ -244,12 +245,13 @@ void declare_particles(nb::module_& m)
               const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
               array_view<std::int32_t> pidxs,
               const PeriodicFacetPairing<T>* periodic,
-              const std::vector<std::string>& translated_fields,
+              const std::vector<std::string>& translated_properties,
               std::optional<array_view<std::int32_t>> stop_facets)
            {
              return periodic
                       ? self.relocate(mesh, tree, global_tree, *periodic,
-                                      field_handles(self, translated_fields),
+                                      property_handles(
+                                        self, translated_properties),
                                       as_span(pidxs), as_span(stop_facets))
                       : self.relocate(mesh, tree, global_tree,
                                       as_span(pidxs), as_span(stop_facets));
@@ -257,7 +259,7 @@ void declare_particles(nb::module_& m)
            nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
            nb::arg("pidxs").noconvert(), nb::kw_only(),
            nb::arg("periodic").none() = nb::none(),
-           nb::arg("translated_fields") = std::vector<std::string>{},
+           nb::arg("translated_properties") = std::vector<std::string>{},
            nb::arg("stop_facets").noconvert().none() = nb::none())
       .def("relocate_bbox_on_proc",
            [](Particles<T>& self,
@@ -273,17 +275,17 @@ void declare_particles(nb::module_& m)
               array_view<std::int32_t> parent_cell)
            { self.relocate_refined(mesh, as_span(parent_cell)); },
            nb::arg("mesh"), nb::arg("parent_cell").noconvert())
-      .def("field_exists",
+      .def("property_exists",
            [](const Particles<T>& self, const std::string& name)
-           { return self.field_exists(name); },
+           { return self.property_exists(name); },
            nb::arg("name"));
 }
 } // namespace
 
 void leopart_wrappers::particles(nb::module_& m)
 {
-  // Field classes, one per value type
-  leopart::for_each_value_type([&m]<class U>() { declare_field<U>(m); });
+  // Property classes, one per value type
+  leopart::for_each_value_type([&m]<class U>() { declare_property<U>(m); });
 
   declare_particles<float>(m);
   declare_particles<double>(m);

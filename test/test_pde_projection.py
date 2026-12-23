@@ -62,13 +62,13 @@ def swirl(mesh):
 
 
 def create_particles(W, np_per_cell):
-    """Particles filling W's mesh, with a scalar field "psi" """
+    """Particles filling W's mesh, with a scalar property "psi" """
     mesh = W.mesh
     x, c = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     if mesh.geometry.dim == 2:
         x = np.c_[x, np.zeros_like(x[:, 0])]
     p = leopart.Particles(mesh.comm, x, c)
-    p.add_field("psi", [1])
+    p.add_property("psi", [1])
     return p
 
 
@@ -126,12 +126,12 @@ def test_monolithic_reproduces_function_at_rest(cell_type, k, kt, theta):
     psi0 = dolfinx.fem.Function(W)
     psi0.interpolate(lambda x: polynomial(x, k))
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    p.field("psi").array[:, 0] = polynomial(p.x().array.T, k)
+    p.property("psi").array[:, 0] = polynomial(p.x().array.T, k)
 
     a = dolfinx.fem.Constant(mesh, np.zeros(mesh.geometry.dim))
     forms = leopart.projection.pde_projection_forms(
         W, T, Wbar, psi0, a, 0.1, theta, 1e-6)
-    psi, lam, psibar = monolithic.solve(forms, entity_map, p, p.field("psi"))
+    psi, lam, psibar = monolithic.solve(forms, entity_map, p, p.property("psi"))
 
     comm = mesh.comm
     n = num_owned(W)
@@ -157,12 +157,12 @@ def test_monolithic_conserves_mass(cell_type, k, kt, theta):
     psi0 = dolfinx.fem.Function(W)
     psi0.interpolate(lambda x: 1 + np.sin(2 * x[0]) * np.cos(x[1]))
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    field = p.field("psi").array
-    field[:] = np.random.default_rng(7 + mesh.comm.rank).random(field.shape)
+    prop = p.property("psi").array
+    prop[:] = np.random.default_rng(7 + mesh.comm.rank).random(prop.shape)
 
     forms = leopart.projection.pde_projection_forms(
         W, T, Wbar, psi0, swirl(mesh), 0.1, theta, 1e-6)
-    psi, lam, _ = monolithic.solve(forms, entity_map, p, p.field("psi"))
+    psi, lam, _ = monolithic.solve(forms, entity_map, p, p.property("psi"))
 
     mass0 = integral(psi0)
     assert abs(mass0) > 1
@@ -186,7 +186,7 @@ def solve_condensed(forms, entity_map, p, spaces):
     import dolfinx.fem.petsc
     Wbar = spaces[2]
     sc = leopart.projection.PDEStaticCondensation(
-        compiled(forms, entity_map), p, p.field("psi"))
+        compiled(forms, entity_map), p, p.property("psi"))
     A = sc.create_matrix_petsc()
     A.zeroEntries()
     b = dolfinx.fem.petsc.create_vector(Wbar)
@@ -221,8 +221,8 @@ def random_problem(cell_type, k, kt, theta, dtype=np.float64, **kwargs):
     psi0 = dolfinx.fem.Function(W, dtype=dtype)
     psi0.interpolate(lambda x: 1 + np.sin(2 * x[0]) * np.cos(x[1]))
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    field = p.field("psi").array
-    field[:] = np.random.default_rng(7 + mesh.comm.rank).random(field.shape)
+    prop = p.property("psi").array
+    prop[:] = np.random.default_rng(7 + mesh.comm.rank).random(prop.shape)
     forms = leopart.projection.pde_projection_forms(
         W, T, Wbar, psi0, swirl(mesh), 0.1, theta, 1e-6)
     return (W, T, Wbar), entity_map, forms, p
@@ -232,7 +232,7 @@ def assemble_matrix_csr(forms, entity_map, p, Wbar, dtype=np.float64):
     """The system of the flux variable in a MatrixCSR and a vector,
     with ghost contributions sent to their owners"""
     sc = leopart.projection.PDEStaticCondensation(
-        compiled(forms, entity_map, dtype), p, p.field("psi"))
+        compiled(forms, entity_map, dtype), p, p.property("psi"))
     pattern = sc.create_sparsity_pattern()
     pattern.finalize()
     A = dolfinx.la.matrix_csr(pattern, dtype=dtype)
@@ -262,7 +262,7 @@ def on_columns(A, V, x):
 def test_condensed_matches_monolithic(cell_type, k, kt, theta):
     monolithic = import_monolithic()
     spaces, entity_map, forms, p = random_problem(cell_type, k, kt, theta)
-    reference = monolithic.solve(forms, entity_map, p, p.field("psi"))
+    reference = monolithic.solve(forms, entity_map, p, p.property("psi"))
     solution = solve_condensed(forms, entity_map, p, spaces)
     comm = spaces[0].mesh.comm
     for f, f_ref in zip(solution, reference):
@@ -349,7 +349,7 @@ def test_other_right_hand_sides():
     forms = forms._replace(
         Q=(1 + x[0]) * ufl.TestFunction(W) * ufl.dx,
         S=1e-6 * xbar[1] * ufl.TestFunction(Wbar) * ufl.dx)
-    reference = monolithic.solve(forms, entity_map, p, p.field("psi"))
+    reference = monolithic.solve(forms, entity_map, p, p.property("psi"))
     solution = solve_condensed(forms, entity_map, p, spaces)
     for f, f_ref in zip(solution, reference):
         n = num_owned(f.function_space)
@@ -400,7 +400,7 @@ def test_small_cells_are_not_singular():
     psi0 = dolfinx.fem.Function(W)
     psi0.interpolate(lambda x: 1 + 1e4 * x[0])
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    p.field("psi").array[:, 0] = 1 + 1e4 * p.x().array[:, 0]
+    p.property("psi").array[:, 0] = 1 + 1e4 * p.x().array[:, 0]
     a = dolfinx.fem.Constant(mesh, np.zeros(3))
     forms = leopart.projection.pde_projection_forms(
         W, T, Wbar, psi0, a, 1e-3, 0.5, 1e-6)
@@ -412,8 +412,8 @@ def test_small_cells_are_not_singular():
 
 
 class Advection:
-    """Particles carrying a field sampled from a function, advected by
-    the swirl on [-1, 1]^2, and the field's PDE-constrained projection,
+    """Particles carrying a property sampled from a function, advected by
+    the swirl on [-1, 1]^2, and the property's PDE-constrained projection,
     statically condensed and solved by MUMPS, from one time step to the
     next. It starts from the local projection of the particles."""
 
@@ -430,8 +430,8 @@ class Advection:
 
         self.p = p = create_particles(
             W, np_per_dof * W.dofmap.dof_layout.num_dofs)
-        self.tableau.check_and_create_fields(p)
-        p.field("psi").array[:, 0] = sample(p.x().array.T)
+        self.tableau.check_and_create_properties(p)
+        p.property("psi").array[:, 0] = sample(p.x().array.T)
 
         self.psi0 = dolfinx.fem.Function(W)
         self.psi, self.lam, self.psibar = (
@@ -440,7 +440,7 @@ class Advection:
         forms = leopart.projection.pde_projection_forms(
             W, T, Wbar, self.psi0, self.a, dt, 0.5, beta)
         self.sc = leopart.projection.PDEStaticCondensation(
-            compiled(forms, entity_map), p, p.field("psi"))
+            compiled(forms, entity_map), p, p.property("psi"))
         pattern = self.sc.create_sparsity_pattern()
         pattern.finalize()
         self.A = dolfinx.cpp.la.petsc.create_matrix(mesh.comm, pattern)
@@ -453,7 +453,7 @@ class Advection:
 
     def project_locally(self, f):
         leopart.transfer.transfer_to_function(f, self.p,
-                                              self.p.field("psi"))
+                                              self.p.property("psi"))
         f.x.scatter_forward()
 
     def step(self):
@@ -521,10 +521,10 @@ def test_matches_local_projection_when_constraint_is_inactive(cell_type, k):
     mesh = create_mesh(cell_type, 2)
     W, T, Wbar, entity_map = create_spaces(mesh, k, 0)
     p = create_particles(W, 3 * W.dofmap.dof_layout.num_dofs)
-    field = p.field("psi").array
-    field[:] = np.random.default_rng(11 + mesh.comm.rank).random(field.shape)
+    prop = p.property("psi").array
+    prop[:] = np.random.default_rng(11 + mesh.comm.rank).random(prop.shape)
     psi0 = dolfinx.fem.Function(W)
-    leopart.transfer.transfer_to_function(psi0, p, p.field("psi"))
+    leopart.transfer.transfer_to_function(psi0, p, p.property("psi"))
 
     a = dolfinx.fem.Constant(mesh, np.zeros(mesh.geometry.dim))
     comm = mesh.comm
@@ -543,7 +543,7 @@ def test_matches_local_projection_when_constraint_is_inactive(cell_type, k):
 @pytest.mark.parametrize(("k", "sizes", "dt_power"),
                          [(1, (8, 16), 1.0), (2, (4, 8), 1.5)])
 def test_convergence(k, sizes, dt_power):
-    # The swirl turns the field and is reversed half way, which returns
+    # The swirl turns the property and is reversed half way, which returns
     # it to where it started. The error of the projection is then of
     # order k + 1 in the cell size, with the time step small enough for
     # the error of the particles' positions to stay below it.

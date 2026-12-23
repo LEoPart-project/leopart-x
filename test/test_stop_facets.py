@@ -95,11 +95,11 @@ def by_id(comm, ptcls, values):
 
 
 def create_particles(mesh, np_per_cell=5):
-    """Particles filling the mesh, with their global IDs in a field"""
+    """Particles filling the mesh, with their global IDs in a property"""
     x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     ptcls = leopart.Particles(mesh.comm, x, cells)
-    ptcls.add_field("id", [1], np.int64)
-    ptcls.field("id").array[:, 0] = np.asarray(ptcls.global_ids())
+    ptcls.add_property("id", [1], np.int64)
+    ptcls.property("id").array[:, 0] = np.asarray(ptcls.global_ids())
     return ptcls
 
 
@@ -144,7 +144,7 @@ def test_relocate_stops_particles_at_the_boundary(cell_type, dtype):
             >= np.count_nonzero(leaving))
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
-    assert all_ranks(comm, np.array_equal(ptcls.field("id").array[:, 0],
+    assert all_ranks(comm, np.array_equal(ptcls.property("id").array[:, 0],
                                           ptcls.global_ids()))
 
     ids_after, after = by_id(comm, ptcls, ptcls.x().array)
@@ -327,7 +327,7 @@ def test_rk_stops_particles_at_a_wall(cell_type, tableau, dtype):
 
     ptcls = create_particles(mesh, 2)
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
-    tableau.check_and_create_fields(ptcls)
+    tableau.check_and_create_properties(ptcls)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     walls = boundary_facets(mesh, lambda x: np.isclose(x[0], 1.0))
 
@@ -342,7 +342,7 @@ def test_rk_stops_particles_at_a_wall(cell_type, tableau, dtype):
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
     assert all_ranks(comm, np.all(np.abs(ptcls.x().array[:, 0] - 1.0)
                                   <= 64 * np.finfo(dtype).eps))
-    assert all_ranks(comm, np.array_equal(ptcls.field("id").array[:, 0],
+    assert all_ranks(comm, np.array_equal(ptcls.property("id").array[:, 0],
                                           ptcls.global_ids()))
 
 
@@ -366,7 +366,7 @@ def test_rk_stops_particles_with_periodic_facets(cell_type, tableau, dtype):
 
     ptcls = create_particles(mesh, 2)
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
-    tableau.check_and_create_fields(ptcls)
+    tableau.check_and_create_properties(ptcls)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     periodic = periodic_in_x(mesh, tree, global_tree)
     walls = boundary_facets(mesh, lambda x: np.isclose(x[1], 1.0))
@@ -382,7 +382,7 @@ def test_rk_stops_particles_with_periodic_facets(cell_type, tableau, dtype):
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
     assert all_ranks(comm, np.all(np.abs(ptcls.x().array[:, 1] - 1.0)
                                   <= 64 * np.finfo(dtype).eps))
-    assert all_ranks(comm, np.array_equal(ptcls.field("id").array[:, 0],
+    assert all_ranks(comm, np.array_equal(ptcls.property("id").array[:, 0],
                                           ptcls.global_ids()))
 
 
@@ -403,10 +403,10 @@ def test_stopped_particles_are_nearest_in_reference_coordinates(cell_type,
     ptcls = create_particles(mesh)
     num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
 
-    ptcls.add_field("target", [gdim], dtype)
+    ptcls.add_property("target", [gdim], dtype)
     xp = ptcls.x().array
     xp += (np.array([1.5, 0.7, 0.3][:gdim]) / n).astype(dtype)
-    ptcls.field("target").array[:] = xp
+    ptcls.property("target").array[:] = xp
     assert comm.allreduce(np.count_nonzero(np.any(xp > 1.0, axis=1)),
                           op=MPI.SUM) > 0
 
@@ -416,7 +416,7 @@ def test_stopped_particles_are_nearest_in_reference_coordinates(cell_type,
 
     assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
-    x, target = ptcls.x().array, ptcls.field("target").array
+    x, target = ptcls.x().array, ptcls.property("target").array
     left = np.any(target > 1.0, axis=1)
     assert all_ranks(comm, np.array_equal(x[~left], target[~left]))
 

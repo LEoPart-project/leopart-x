@@ -6,8 +6,8 @@
 #pragma once
 
 #include <leopart/relocate/containment.h>
-#include <leopart/Field.h>
 #include <leopart/Particles.h>
+#include <leopart/Property.h>
 
 #include <algorithm>
 #include <array>
@@ -30,7 +30,7 @@ public:
   /// @param x The particles' positions
   /// @param stop_cells Empty, or for each particle being relocated the
   /// cell to stop it in, or INVALID_CELL for none
-  Stopper(const dolfinx::mesh::Mesh<T>& mesh, Field<T>& x,
+  Stopper(const dolfinx::mesh::Mesh<T>& mesh, Property<T>& x,
           std::span<const std::int32_t> stop_cells)
       : _x(x), _gdim(mesh.geometry().dim()), _stop_cells(stop_cells)
   {
@@ -57,7 +57,7 @@ public:
   }
 
 private:
-  Field<T>& _x;
+  Property<T>& _x;
   std::size_t _gdim;
   std::span<const std::int32_t> _stop_cells;
   std::optional<relocate::ReferenceContainment<T>> _containment;

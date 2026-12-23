@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <leopart/Field.h>
+#include <leopart/Property.h>
 #include <algorithm>
 #include <concepts>
 #include <cstdint>
@@ -72,13 +72,13 @@ namespace generation
 inline constexpr std::int32_t INVALID_CELL = -1;
 
 /// Particles in the cells of a mesh, each carrying the data of a set of
-/// fields.
+/// properties.
 ///
 /// Particles are stored sorted by cell: the particles of cell c are the
 /// contiguous range of indices given by cell_offsets(), and there are no
 /// deleted particles in storage. Any operation that adds, deletes or
 /// relocates particles keeps this so, and therefore changes particle
-/// indices and reallocates the data of every field.
+/// indices and reallocates the data of every property.
 ///
 /// Process local particle and cell indices, and counts of them, are
 /// std::int32_t, as are DOLFINx's local indices. A process holds at most
@@ -92,15 +92,15 @@ inline constexpr std::int32_t INVALID_CELL = -1;
 /// continuing from the largest ID previously assigned. IDs of deleted
 /// particles are not reused.
 ///
-/// Fields are addressed by name or by handle, the std::int32_t returned
-/// by add_field(). Handles are 0, 1, 2, ... in the order the fields were
+/// Properties are addressed by name or by handle, the std::int32_t returned
+/// by add_property(). Handles are 0, 1, 2, ... in the order the properties were
 /// added, and stay valid for the lifetime of the particles. Resolve a
-/// name to a handle once, with field_handle(), outside loops. References
-/// to a Field also stay valid when fields are added, although spans of
+/// name to a handle once, with property_handle(), outside loops. References
+/// to a Property also stay valid when properties are added, although spans of
 /// its data do not survive changes to the particles.
 ///
-/// Each field has its own value type, any of particle_value_types,
-/// independent of T. The type is given to add_field() and to field(),
+/// Each property has its own value type, any of particle_value_types,
+/// independent of T. The type is given to add_property() and to property(),
 /// and defaults to T.
 ///
 /// @tparam T Value type of the positions, float or double. Particles
@@ -134,25 +134,25 @@ public:
   /// Destructor
   ~Particles() = default;
 
-  /// Add a field to the particles, with name, value shape and value
+  /// Add a property to the particles, with name, value shape and value
   /// type U. Its values are zero.
-  /// @return The field's handle
-  /// @throws std::invalid_argument if a field with the name exists
+  /// @return The property's handle
+  /// @throws std::invalid_argument if a property with the name exists
   template <particle_value_type U = T>
-  std::int32_t add_field(
+  std::int32_t add_property(
     std::string name, const std::vector<std::size_t>& shape)
   {
-    if (field_exists(name))
+    if (property_exists(name))
       throw std::invalid_argument(
-        "Field name \"" + name + "\" already in use");
-    if (_fields.size()
+        "Property name \"" + name + "\" already in use");
+    if (_properties.size()
         >= static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max()))
-      throw std::overflow_error("Too many fields");
+      throw std::overflow_error("Too many properties");
 
     // One entry per particle, as for the positions
-    _fields.emplace_back(std::in_place_type<Field<U>>, std::move(name), shape,
-                         _x.size());
-    return static_cast<std::int32_t>(_fields.size() - 1);
+    _properties.emplace_back(std::in_place_type<Property<U>>, std::move(name),
+                             shape, _x.size());
+    return static_cast<std::int32_t>(_properties.size() - 1);
   }
 
   /// Number of particles on this process
@@ -187,27 +187,27 @@ public:
   /// The communicator over which global IDs are unique
   MPI_Comm comm() const { return _comm.comm(); }
 
-  /// Initial values of one field for particles being added: the field's
-  /// handle, and its values for each new particle, of the field's value
+  /// Initial values of one property for particles being added: the property's
+  /// handle, and its values for each new particle, of the property's value
   /// type, shape `(num_new, value_size)`, row-major
   using InitialValues = std::pair<std::int32_t, AnyValues>;
 
-  /// Add particles. Each new particle's fields take the values given in
+  /// Add particles. Each new particle's properties take the values given in
   /// \p values, written directly into their final storage, and any
-  /// field not listed is zero. Collective: every process calls it,
+  /// property not listed is zero. Collective: every process calls it,
   /// possibly with no particles, to assign the new particles' global
   /// IDs.
   ///
   /// @param x Positions, shape `(cells.size(), x().value_size())`,
   /// row-major
   /// @param cells Cell containing each new particle
-  /// @param values Initial values of some fields, each field at most
+  /// @param values Initial values of some properties, each property at most
   /// once
   /// @return Index of each new particle, in the order given
-  /// @throws std::out_of_range if a handle is not that of a field
+  /// @throws std::out_of_range if a handle is not that of a property
   /// @throws std::invalid_argument if the sizes of \p x and \p cells
   /// differ, a cell is negative, or an entry of \p values repeats a
-  /// field or has the wrong value type or size
+  /// property or has the wrong value type or size
   /// @note Changes particle indices (see the class description).
   /// New particles follow the existing particles of their cell.
   std::vector<std::int32_t> add_particles(
@@ -228,7 +228,7 @@ public:
   /// @param pidxs Indices of the particles to delete
   /// @param x Positions of the new particles, as for add_particles()
   /// @param cells Cell containing each new particle
-  /// @param values Initial values of some fields, as for add_particles()
+  /// @param values Initial values of some properties, as for add_particles()
   /// @return Index of each new particle, in the order given
   /// @throws std::out_of_range, std::invalid_argument as
   /// delete_particles() and add_particles() do
@@ -239,83 +239,86 @@ public:
     std::span<const std::int32_t> cells,
     std::span<const InitialValues> values = {});
 
-  /// Number of fields, excluding the positions x()
-  std::int32_t num_fields() const
+  /// Number of properties, excluding the positions x()
+  std::int32_t num_properties() const
   {
-    return static_cast<std::int32_t>(_fields.size());
+    return static_cast<std::int32_t>(_properties.size());
   }
 
-  /// Handle of the field with the given name
-  /// @throws std::out_of_range if there is no such field
-  std::int32_t field_handle(std::string_view name) const
+  /// Handle of the property with the given name
+  /// @throws std::out_of_range if there is no such property
+  std::int32_t property_handle(std::string_view name) const
   {
-    for (std::size_t h = 0; h < _fields.size(); ++h)
+    for (std::size_t h = 0; h < _properties.size(); ++h)
     {
-      if (leopart::name(_fields[h]) == name)
+      if (leopart::name(_properties[h]) == name)
         return static_cast<std::int32_t>(h);
     }
-    throw std::out_of_range("No field named \"" + std::string(name) + "\"");
+    throw std::out_of_range("No property named \"" + std::string(name) + "\"");
   }
 
-  /// Whether a field with the given name exists
-  bool field_exists(std::string_view name) const
+  /// Whether a property with the given name exists
+  bool property_exists(std::string_view name) const
   {
-    return std::ranges::any_of(
-      _fields, [name](const AnyField& f) { return leopart::name(f) == name; });
+    return std::ranges::any_of(_properties, [name](const AnyProperty& f)
+                               { return leopart::name(f) == name; });
   }
 
-  /// Field with the given handle, of any value type
-  /// @throws std::out_of_range if no field has the handle
-  AnyField& any_field(std::int32_t handle) { return _fields.at(handle); }
-
-  /// Field with the given handle, of any value type
-  /// @throws std::out_of_range if no field has the handle
-  const AnyField& any_field(std::int32_t handle) const
+  /// Property with the given handle, of any value type
+  /// @throws std::out_of_range if no property has the handle
+  AnyProperty& any_property(std::int32_t handle)
   {
-    return _fields.at(handle);
+    return _properties.at(handle);
   }
 
-  /// Field with the given handle and value type U
-  /// @throws std::out_of_range if no field has the handle
-  /// @throws std::invalid_argument if the field's value type is not U
+  /// Property with the given handle, of any value type
+  /// @throws std::out_of_range if no property has the handle
+  const AnyProperty& any_property(std::int32_t handle) const
+  {
+    return _properties.at(handle);
+  }
+
+  /// Property with the given handle and value type U
+  /// @throws std::out_of_range if no property has the handle
+  /// @throws std::invalid_argument if the property's value type is not U
   template <particle_value_type U = T>
-  Field<U>& field(std::int32_t handle)
+  Property<U>& property(std::int32_t handle)
   {
-    return get_field<U>(_fields.at(handle));
+    return get_property<U>(_properties.at(handle));
   }
 
-  /// Field with the given handle and value type U
-  /// @throws std::out_of_range if no field has the handle
-  /// @throws std::invalid_argument if the field's value type is not U
+  /// Property with the given handle and value type U
+  /// @throws std::out_of_range if no property has the handle
+  /// @throws std::invalid_argument if the property's value type is not U
   template <particle_value_type U = T>
-  const Field<U>& field(std::int32_t handle) const
+  const Property<U>& property(std::int32_t handle) const
   {
-    return get_field<U>(_fields.at(handle));
+    return get_property<U>(_properties.at(handle));
   }
 
-  /// Field with the given name and value type U. Looks the name up on
-  /// each call, so in loops use field_handle() and field(std::int32_t)
+  /// Property with the given name and value type U. Looks the name up on
+  /// each call, so in loops use property_handle() and property(std::int32_t)
   /// instead.
-  /// @throws std::out_of_range if there is no such field
-  /// @throws std::invalid_argument if the field's value type is not U
+  /// @throws std::out_of_range if there is no such property
+  /// @throws std::invalid_argument if the property's value type is not U
   template <particle_value_type U = T>
-  Field<U>& field(std::string_view name)
+  Property<U>& property(std::string_view name)
   {
-    return get_field<U>(_fields[field_handle(name)]);
+    return get_property<U>(_properties[property_handle(name)]);
   }
 
-  /// Field with the given name, as field(std::string_view)
+  /// Property with the given name, as property(std::string_view)
   template <particle_value_type U = T>
-  const Field<U>& field(std::string_view name) const
+  const Property<U>& property(std::string_view name) const
   {
-    return get_field<U>(_fields[field_handle(name)]);
+    return get_property<U>(_properties[property_handle(name)]);
   }
 
-  /// Particle positions field (non-const)
-  Field<T>& x() { return _x; };
+  /// Particle positions property (non-const)
+  Property<T>& x() { return _x; };
 
   /// Particle positions (non-const)
-  const Field<T>& x() const { return _x; };
+  const Property<T>& x() const { return _x; };
 
   /// Gather the positions of the provided particles, padded with zeros
   /// to three components per particle as required by DOLFINx's geometry
@@ -537,15 +540,15 @@ public:
   ///
   /// A facet in both \p periodic and \p stop_facets is periodic. A
   /// particle stopping after crossing periodic facets stays translated,
-  /// with the translated fields; stopping itself moves the position
+  /// with the translated properties; stopping itself moves the position
   /// only.
   ///
-  /// @param translated_fields Handles of fields translated with the
+  /// @param translated_properties Handles of properties translated with the
   /// positions, e.g. a stored earlier position, as advect::rk's. Each has
   /// value type T and the value size of x().
   /// @param stop_facets As for relocate without periodic boundaries
   /// @throws std::invalid_argument if the walk does not support \p mesh,
-  /// a translated field has another value type or size, or with
+  /// a translated property has another value type or size, or with
   /// \p stop_facets on a mesh of pyramids
   /// @note Changes particle indices (see the class description).
   std::int32_t relocate(
@@ -553,7 +556,7 @@ public:
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
     const relocate::PeriodicFacetPairing<T>& periodic,
-    std::span<const std::int32_t> translated_fields,
+    std::span<const std::int32_t> translated_properties,
     std::span<const std::int32_t> pidxs,
     std::span<const std::int32_t> stop_facets = {});
 
@@ -564,7 +567,7 @@ public:
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
     const relocate::PeriodicFacetPairing<T>& periodic,
-    std::span<const std::int32_t> translated_fields);
+    std::span<const std::int32_t> translated_properties);
 
   /// Relocate every particle into the cells of a mesh refined from the
   /// one the particles are in, without searching: each particle is
@@ -612,16 +615,16 @@ public:
                         std::span<const std::int32_t> parent_cell);
 
 private:
-  /// The alternative Field<U> of \p f
+  /// The alternative Property<U> of \p f
   /// @throws std::invalid_argument if \p f holds another value type
   template <particle_value_type U, class F>
-    requires std::same_as<std::remove_const_t<F>, AnyField>
-  static auto& get_field(F& f)
+    requires std::same_as<std::remove_const_t<F>, AnyProperty>
+  static auto& get_property(F& f)
   {
-    if (auto* g = std::get_if<Field<U>>(&f))
+    if (auto* g = std::get_if<Property<U>>(&f))
       return *g;
     throw std::invalid_argument(
-      "Field \"" + leopart::name(f) + "\" has value type "
+      "Property \"" + leopart::name(f) + "\" has value type "
       + std::string(value_type_name(f)) + ", not "
       + std::string(value_type_name<U>()));
   }
@@ -636,16 +639,16 @@ private:
     /// Cell of each row's particle, or INVALID_CELL to skip the row
     std::span<const std::int32_t> cells;
 
-    /// Positions, x_stride values per row (see Field::gather)
+    /// Positions, x_stride values per row (see Property::gather)
     std::span<const T> x;
     std::size_t x_stride;
 
     /// Global ID of each row's particle
     std::span<const std::int64_t> global_ids;
 
-    /// Indexed by field handle: values of the field, value_size() per
-    /// row. A field without an entry, or whose entry is empty, is zero.
-    std::span<const AnyValues> fields;
+    /// Indexed by property handle: values of the property, value_size() per
+    /// row. A property without an entry, or whose entry is empty, is zero.
+    std::span<const AnyValues> properties;
   };
 
   /// Give each entry of \p ids a new global ID, in order. Collective
@@ -698,7 +701,7 @@ private:
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
     const relocate::PeriodicFacetPairing<T>* periodic,
-    std::span<const std::int32_t> translated_fields,
+    std::span<const std::int32_t> translated_properties,
     std::span<const std::int32_t> pidxs,
     std::span<const std::int32_t> stop_facets);
 
@@ -728,7 +731,7 @@ private:
   /// @throws std::overflow_error if the number of particles plus rows
   /// exceeds the largest std::int32_t
   /// @note Changes particle indices, and reallocates the data of every
-  /// field, so previously obtained indices, spans and views are invalid.
+  /// property, so previously obtained indices, spans and views are invalid.
   void sort_by_cell(std::int32_t num_cells, const NewRows& rows = {});
 
   // Cell containing each particle. Non-decreasing, except between a
@@ -738,16 +741,16 @@ private:
   // The particles of cell c are [_cell_offsets[c], _cell_offsets[c + 1])
   std::vector<std::int32_t> _cell_offsets;
 
-  // Data in fields over particles
-  Field<T> _x;
+  // Data in properties over particles
+  Property<T> _x;
 
-  // Fields, indexed by handle. A std::deque, unlike a std::vector, keeps
-  // references to its elements valid when one is appended, so a Field
-  // held by a caller (e.g. from Python) survives add_field().
-  std::deque<AnyField> _fields;
+  // Properties, indexed by handle. A std::deque, unlike a std::vector, keeps
+  // references to its elements valid when one is appended, so a Property
+  // held by a caller (e.g. from Python) survives add_property().
+  std::deque<AnyProperty> _properties;
 
-  // Global ID of each particle, permuted with the fields
-  Field<std::int64_t> _global_ids;
+  // Global ID of each particle, permuted with the properties
+  Property<std::int64_t> _global_ids;
 
   // Communicator over which global IDs are unique
   dolfinx::MPI::Comm _comm;

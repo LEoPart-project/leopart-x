@@ -3,12 +3,12 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-"""The PDE-constrained projection of a particle field onto a function
+"""The PDE-constrained projection of a particle property onto a function
 space, after Maljaars, Labeur, Trask and Sulsky, "Conservative,
 high-order particle-mesh scheme with applications to advection-dominated
 flows", Comput. Methods Appl. Mech. Engrg. 348 (2019).
 
-The projection of a scalar particle field psi_p, advected by a velocity
+The projection of a scalar particle property psi_p, advected by a velocity
 a, is the function psi of a discontinuous space W that is closest to the
 particles' data,
 
@@ -60,7 +60,7 @@ if typing.TYPE_CHECKING:
 
     import numpy.typing as npt
 
-    from leopart.particles import Field, Particles
+    from leopart.particles import Particles, Property
 
 
 class PDEProjectionForms(typing.NamedTuple):
@@ -145,7 +145,7 @@ def pde_projection_forms(
         theta: ufl.core.expr.Expr | float,
         beta: ufl.core.expr.Expr | float) -> PDEProjectionForms:
     """The forms of the PDE-constrained projection of a scalar particle
-    field (see `leopart.projection`), for a domain with no flux through
+    property (see `leopart.projection`), for a domain with no flux through
     its boundary, a . n = 0.
 
     The forms are UFL forms, for the caller to alter and to compile,
@@ -170,7 +170,7 @@ def pde_projection_forms(
     Args:
         W: The space of the projection, discontinuous, on the mesh.
         T: The space of the Lagrange multiplier, discontinuous, on the
-            mesh. The projection conserves the integral of the field
+            mesh. The projection conserves the integral of the property
             over each cell, up to the flux through its facets, when
             this space holds the constants.
         Wbar: The space of the flux variable, discontinuous, on the
@@ -207,7 +207,7 @@ def pde_projection_forms(
 
 
 class PDEStaticCondensation:
-    """The PDE-constrained projection of a scalar particle field (see
+    """The PDE-constrained projection of a scalar particle property (see
     `leopart.projection`), statically condensed.
 
     The projection and the Lagrange multiplier couple the DoFs of one
@@ -221,7 +221,7 @@ class PDEStaticCondensation:
     vector of the caller, who solves it, and `backsubstitute` recovers
     the projection and the multiplier from the solution:
 
-        sc = PDEStaticCondensation(forms, particles, field)
+        sc = PDEStaticCondensation(forms, particles, prop)
         pattern = sc.create_sparsity_pattern()
         pattern.finalize()
         A = dolfinx.la.matrix_csr(pattern)
@@ -235,7 +235,7 @@ class PDEStaticCondensation:
             order (`PDEProjectionForms`); Q and S may be None. N and G
             must not couple the DoFs of different cells.
         particles: The particles, in the mesh of the forms.
-        field: The scalar field of `particles` to project, of the
+        prop: The scalar property of `particles` to project, of the
             forms' dtype.
 
     Raises:
@@ -247,11 +247,11 @@ class PDEStaticCondensation:
     def __init__(
             self, forms: Sequence[dolfinx.fem.Form | None],
             particles: Particles,
-            field: Field,
+            prop: Property,
     ) -> None:
         self._forms = PDEProjectionForms(*forms)
         self._particles = particles
-        self._field = field
+        self._property = prop
         f = self._forms
         self._dtype = np.dtype(f.N.dtype)
         self._N, self._G, self._L, self._H = (
@@ -309,7 +309,7 @@ class PDEStaticCondensation:
         """Add the system of the flux variable to a matrix and a vector.
 
         The forms are assembled as they are now, and the particles and
-        the field are read as they are now.
+        the property are read as they are now.
 
         As for DOLFINx's assembly of a form, the matrix and the vector
         are neither zeroed nor finalised, and the values added to ghost
@@ -357,7 +357,7 @@ class PDEStaticCondensation:
         if isinstance(A, dolfinx.la.MatrixCSR):
             dolfinx.fem.assemble_matrix(A, f.B)
             self._cpp.assemble(A._cpp_object, b, self._particles._cpp_object,
-                               self._field._cpp_object, *blocks)
+                               self._property._cpp_object, *blocks)
             return
 
         # A PETSc matrix takes the cells' contributions from a matrix
@@ -373,7 +373,7 @@ class PDEStaticCondensation:
         self._work.set_value(0.0)
         self._cpp.assemble(self._work._cpp_object, b,
                            self._particles._cpp_object,
-                           self._field._cpp_object, *blocks)
+                           self._property._cpp_object, *blocks)
         A.setValuesLocalCSR(self._work.indptr.astype(PETSc.IntType),
                             self._work.indices, self._work.data,
                             addv=PETSc.InsertMode.ADD)

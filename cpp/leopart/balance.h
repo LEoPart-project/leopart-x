@@ -5,8 +5,8 @@
 
 #pragma once
 
-#include <leopart/Field.h>
 #include <leopart/Particles.h>
+#include <leopart/Property.h>
 #include <leopart/generation.h>
 #include <leopart/transfer/interpolate.h>
 #include <leopart/common/utils.h>
@@ -26,10 +26,10 @@
 
 namespace leopart::balance
 {
-/// A field of the particles, by its handle, and the function whose
-/// value a new particle's datum of that field is
+/// A property of the particles, by its handle, and the function whose
+/// value a new particle's datum of that property is
 template <std::floating_point T>
-using FieldFunction
+using PropertyFunction
   = std::pair<std::int32_t, std::shared_ptr<const dolfinx::fem::Function<T>>>;
 
 /// Bound the number of particles in each owned cell of the mesh, by
@@ -39,9 +39,9 @@ using FieldFunction
 /// A cell holding fewer than \p np_min particles is made up to
 /// \p np_min with particles at random positions, as an unseeded
 /// generation::mesh_fill gives them. Each new particle's datum of a
-/// field listed in \p functions is the field's function at the
+/// property listed in \p functions is the property's function at the
 /// particle, as transfer::transfer_to_particles gives it, and its data
-/// of the other fields are zero.
+/// of the other properties are zero.
 ///
 /// A cell holding more than \p np_max particles is cut down to
 /// \p np_max by deleting particles evenly spaced through the cell's
@@ -58,13 +58,13 @@ using FieldFunction
 /// on \p mesh.
 ///
 /// @tparam T The geometry type of the mesh and of the particles'
-/// positions, and the value type of the functions and of their fields
+/// positions, and the value type of the functions and of their properties
 /// @param particles The particles
 /// @param mesh The mesh
 /// @param np_min Least number of particles in a cell
 /// @param np_max Greatest number of particles in a cell, at least
 /// \p np_min
-/// @param functions The fields to give values, each at most once
+/// @param functions The properties to give values, each at most once
 /// @param key The index of a cell that selects its sequence of points,
 /// as generation::mesh_fill takes it
 /// @param tol Tolerance of the Newton solver used in non-affine
@@ -74,14 +74,14 @@ using FieldFunction
 /// @throws std::runtime_error as generation::mesh_fill and
 /// transfer::transfer_to_particles do, on every process if on any, with
 /// the particles unchanged
-/// @throws std::invalid_argument if a field's value type is not T, or
+/// @throws std::invalid_argument if a property's value type is not T, or
 /// as Particles::add_particles does
 /// @note Changes particle indices (see Particles).
 template <std::floating_point T>
 std::array<std::int32_t, 2> particles_per_cell(
   Particles<T>& particles, const dolfinx::mesh::Mesh<T>& mesh,
   const std::int32_t np_min, const std::int32_t np_max,
-  std::span<const FieldFunction<T>> functions = {},
+  std::span<const PropertyFunction<T>> functions = {},
   const generation::CellKey key = generation::CellKey::original_index,
   const double tol = leopart::utils::newton_tol<T>(), const int maxit = 15)
 {
@@ -123,15 +123,15 @@ std::array<std::int32_t, 2> particles_per_cell(
 
   // The new particles, in order of cell. Their positions have gdim
   // components, whereas the particles may store more, which
-  // Field::gather pads with zeros.
+  // Property::gather pads with zeros.
   //
   // Generating the particles and interpolating at them may fail on
   // some processes only, so the processes agree whether any failed
   // before the collective change to the particles, which is then made
   // on none of them.
   std::vector<std::int32_t> new_cells;
-  Field<T> x_new("x", particles.x().value_shape(), 0);
-  std::vector<Field<T>> new_values;
+  Property<T> x_new("x", particles.x().value_shape(), 0);
+  std::vector<Property<T>> new_values;
   new_values.reserve(functions.size());
   std::vector<typename Particles<T>::InitialValues> initial;
   int failed = 0;
@@ -150,9 +150,9 @@ std::array<std::int32_t, 2> particles_per_cell(
     // Each function at the new particles
     for (const auto& [handle, f] : functions)
     {
-      const Field<T>& field = particles.template field<T>(handle);
-      Field<T>& values = new_values.emplace_back(
-        field.name, field.value_shape(), new_cells.size());
+      const Property<T>& property = particles.template property<T>(handle);
+      Property<T>& values = new_values.emplace_back(
+        property.name, property.value_shape(), new_cells.size());
       leopart::transfer::impl::interpolate_at_particles<false, T, T>(
         new_offsets, x_new, values, f, T(0), T(1), tol, maxit);
       initial.emplace_back(handle, std::span<const T>(values.data()));
@@ -181,7 +181,7 @@ std::array<std::int32_t, 2> particles_per_cell(
 }
 
 /// The cells that hold fewer particles than their DoFs of a function's
-/// space, in which the cell-local l_2 projection of a particle field
+/// space, in which the cell-local l_2 projection of a particle property
 /// onto the space (transfer::transfer_to_function) is not determined.
 ///
 /// @tparam T The function scalar type

@@ -30,7 +30,7 @@ def quadrature_particles(mesh, degree):
     """Particles at the points of the quadrature rule of a degree in
     each owned cell, cell by cell, in the order of the rule's points.
 
-    Returns the particles, with a field "w" of the rule's weights times
+    Returns the particles, with a property "w" of the rule's weights times
     the Jacobian's determinant, so that the sum over the particles of w
     times an integrand is the integrand's integral by the rule, and the
     rule's points on the reference cell.
@@ -48,9 +48,9 @@ def quadrature_particles(mesh, degree):
     assert np.array_equal(p.particle_to_cell(), particle_cells)
     assert np.array_equal(p.x().array, x)
 
-    p.add_field("w", [1])
+    p.add_property("w", [1])
     detJ = evaluate_at_quadrature_particles(
         ufl.JacobianDeterminant(mesh), mesh, X)
-    p.field("w").array[:] = np.abs(detJ) * np.tile(
+    p.property("w").array[:] = np.abs(detJ) * np.tile(
         weights, num_cells)[:, None]
     return p, X

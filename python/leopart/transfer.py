@@ -3,8 +3,8 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-"""Transfers between functions of a mesh and fields of particles:
-functions and their gradients evaluated at the particles, and fields
+"""Transfers between functions of a mesh and properties of particles:
+functions and their gradients evaluated at the particles, and properties
 projected onto functions cell by cell."""
 
 from __future__ import annotations
@@ -18,12 +18,12 @@ if typing.TYPE_CHECKING:
     import numpy.typing as npt
 
     import dolfinx
-    from leopart.particles import Field, Particles
+    from leopart.particles import Particles, Property
 
 
-def transfer_to_particles(particles: Particles, field: Field,
+def transfer_to_particles(particles: Particles, prop: Property,
                           f: dolfinx.fem.Function) -> None:
-    """Set a field to a function at the particles.
+    """Set a property to a function at the particles.
 
     A basis that is not mapped from the reference cell by the identity,
     such as Raviart-Thomas or Nedelec, is pushed forward. Mixed spaces
@@ -33,47 +33,47 @@ def transfer_to_particles(particles: Particles, field: Field,
 
     Args:
         particles: The particles.
-        field: The field of `particles`, of the function's dtype. It
+        prop: The property of `particles`, of the function's dtype. It
             may have more components than the function has, the rest
             of which are set to zero.
         f: The function, on a mesh of the geometry dtype of the
             particles' positions.
 
     Raises:
-        RuntimeError: If the space is mixed, the field's value size is
+        RuntimeError: If the space is mixed, the property's value size is
             less than the function's, or the pull-back of a particle to
             its cell does not converge.
     """
     _cpp.transfer_to_particles(
-        particles._cpp_object, field._cpp_object, f._cpp_object)
+        particles._cpp_object, prop._cpp_object, f._cpp_object)
 
 
 def accumulate_to_particles(
-        particles: Particles, field: Field, field_scale: float,
+        particles: Particles, prop: Property, prop_scale: float,
         f_scale: float, f: dolfinx.fem.Function) -> None:
-    """As `transfer_to_particles`, setting the field to
-    `field_scale * field + f_scale * f` at the particles in one pass.
-    With `field_scale` zero the field is not read.
+    """As `transfer_to_particles`, setting the property to
+    `prop_scale * prop + f_scale * f` at the particles in one pass.
+    With `prop_scale` zero the property is not read.
 
     Args:
         particles: The particles.
-        field: The field of `particles`.
-        field_scale: The scaling of the field.
+        prop: The property of `particles`.
+        prop_scale: The scaling of the property.
         f_scale: The scaling of the function.
         f: The function.
     """
     _cpp.accumulate_to_particles(
-        particles._cpp_object, field._cpp_object, field_scale, f_scale,
+        particles._cpp_object, prop._cpp_object, prop_scale, f_scale,
         f._cpp_object)
 
 
-def transfer_gradient_to_particles(particles: Particles, field: Field,
+def transfer_gradient_to_particles(particles: Particles, prop: Property,
                                    f: dolfinx.fem.Function) -> None:
-    """Set a field to the gradient of a function at the particles.
+    """Set a property to the gradient of a function at the particles.
 
     Args:
         particles: The particles.
-        field: The field of `particles`, with the value size of `f`
+        prop: The property of `particles`, with the value size of `f`
             times the geometric dimension of the mesh: each component
             of `f` followed by its derivative in each direction, as
             `ufl.grad(f)` has.
@@ -83,7 +83,7 @@ def transfer_gradient_to_particles(particles: Particles, field: Field,
             affine cells only.
     """
     _cpp.transfer_gradient_to_particles(
-        particles._cpp_object, field._cpp_object, f._cpp_object)
+        particles._cpp_object, prop._cpp_object, f._cpp_object)
 
 
 def evaluate_at_particles(
@@ -139,8 +139,8 @@ def evaluate_value_and_gradient_at_particles(
 
 
 def transfer_to_function(f: dolfinx.fem.Function, particles: Particles,
-                         field: Field) -> None:
-    """Set a function to the l_2 projection of a field of particles,
+                         prop: Property) -> None:
+    """Set a function to the l_2 projection of a property of particles,
     cell by cell: the function u of the space that minimises
 
         sum_p (u(x_p) - u_p)^2
@@ -155,7 +155,7 @@ def transfer_to_function(f: dolfinx.fem.Function, particles: Particles,
     Args:
         f: The function.
         particles: The particles, in the function's mesh.
-        field: The field of `particles`, of the function's dtype, with
+        prop: The property of `particles`, of the function's dtype, with
             a component for each block of the space.
 
     Raises:
@@ -165,11 +165,11 @@ def transfer_to_function(f: dolfinx.fem.Function, particles: Particles,
             overwritten.
     """
     _cpp.transfer_to_function(
-        f._cpp_object, particles._cpp_object, field._cpp_object)
+        f._cpp_object, particles._cpp_object, prop._cpp_object)
 
 
 def transfer_to_function_constrained(
-        f: dolfinx.fem.Function, particles: Particles, field: Field,
+        f: dolfinx.fem.Function, particles: Particles, prop: Property,
         lb: float, ub: float) -> None:
     """As `transfer_to_function`, with the function's DoFs bounded from
     below and above. Scalar spaces only.
@@ -177,7 +177,7 @@ def transfer_to_function_constrained(
     Args:
         f: The function.
         particles: The particles, in the function's mesh.
-        field: The scalar field of `particles`.
+        prop: The scalar property of `particles`.
         lb: The lower bound of the DoFs.
         ub: The upper bound of the DoFs.
 
@@ -187,4 +187,4 @@ def transfer_to_function_constrained(
             solution. Some cells' DoFs are then already overwritten.
     """
     _cpp.transfer_to_function_constrained(
-        f._cpp_object, particles._cpp_object, field._cpp_object, lb, ub)
+        f._cpp_object, particles._cpp_object, prop._cpp_object, lb, ub)

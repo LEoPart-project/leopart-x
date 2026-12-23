@@ -19,10 +19,10 @@ ptcls = leopart.Particles(mesh.comm, x, p2c)
 
 xp = ptcls.x().array
 
-ptcls.add_field("rank", ()).array[:] = mesh.comm.rank
-ptcls.add_field("scalar", ()).array[:] = \
+ptcls.add_property("rank", ()).array[:] = mesh.comm.rank
+ptcls.add_property("scalar", ()).array[:] = \
     np.sin(np.pi * xp[:, 0]) * np.sin(np.pi * xp[:, 1])
-ptcls.add_field("vector", [2]).array[:] = np.sin(xp[:, :2])
+ptcls.add_property("vector", [2]).array[:] = np.sin(xp[:, :2])
 
 fi = leopart.io.XDMFParticlesFile(MPI.COMM_WORLD, "example.xdmf", "w")
 
@@ -35,13 +35,13 @@ V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2, (2,)))
 u = dolfinx.fem.Function(V)
 u.interpolate(u_f)
 
-ptcls.add_field("u", [2])
+ptcls.add_property("u", [2])
 
-fields_to_write = ["rank", "scalar", "vector"]
+properties_to_write = ["rank", "scalar", "vector"]
 dt = 0.25
 t = 0.0
 tableau = leopart.advect.tableaus.order2.explicit_midpoint()
-tableau.check_and_create_fields(ptcls)
+tableau.check_and_create_properties(ptcls)
 # Bounding-box trees for particles relocation cannot find by walking. The
 # mesh does not change, so they are created once.
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
@@ -49,6 +49,6 @@ for step in range(25):
     t += dt
     leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
                       lambda t: u, t, dt)
-    fi.write_particles(ptcls, t, fields_to_write)
+    fi.write_particles(ptcls, t, properties_to_write)
 
 fi.close()

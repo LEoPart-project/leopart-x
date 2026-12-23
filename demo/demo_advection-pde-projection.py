@@ -3,14 +3,14 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-# Advection of a scalar field carried by particles, and its projection
-# onto a function of the mesh that conserves the integral of the field,
+# Advection of a scalar property carried by particles, and its projection
+# onto a function of the mesh that conserves the integral of the property,
 # using `leopart.projection`.
 #
-# The particles carry a field that is initially a smooth bump. They
+# The particles carry a property that is initially a smooth bump. They
 # move with a velocity that turns them about the centre of the square,
 # and that is reversed half way, so that they return to where they
-# started. At each time step the field is projected onto a
+# started. At each time step the property is projected onto a
 # discontinuous space in two ways:
 #
 # - by the local $l_2$ projection (see
@@ -80,9 +80,9 @@ ptcls = leopart.Particles(mesh.comm, xp, p2cell)
 pprint("Number of particles:",
        mesh.comm.allreduce(xp.shape[0], op=MPI.SUM))
 
-# The field, with a value for each particle, set from the particles'
+# The property, with a value for each particle, set from the particles'
 # positions
-phi_p = ptcls.add_field("phi", ())
+phi_p = ptcls.add_property("phi", ())
 phi_p.interpolate(phi0_f)
 
 # The spaces of the projection and of the Lagrange multiplier on the
@@ -157,7 +157,7 @@ mass0 = integral(phi)
 
 # The time stepping scheme
 tableau = leopart.advect.tableaus.order2.explicit_midpoint()
-tableau.check_and_create_fields(ptcls)
+tableau.check_and_create_properties(ptcls)
 
 # Bounding-box trees for particles the relocation algorithm cannot find
 # by traversing neighbouring cells.
@@ -190,7 +190,7 @@ def l2_error(f):
     return integral((f - phi0) ** 2) ** 0.5
 
 
-pprint("Largest relative change of the field's integral")
+pprint("Largest relative change of the property's integral")
 pprint(f"  PDE-constrained projection: {mass_change / mass0:.3e}")
 pprint(f"  local l2 projection:        {mass_change_local / mass0:.3e}")
 pprint("L2 error at the final time")
