@@ -54,6 +54,19 @@ void declare_generation(nb::module_& m)
           return points_and_cells(std::move(xp_all), std::move(np_cells), 3);
         },
         nb::arg("V"));
+  m.def("claim_from_global_points",
+        [](const dolfinx::mesh::Mesh<T>& mesh,
+           const dolfinx::geometry::BoundingBoxTree<T>& tree,
+           array_view<T, 2> x)
+        {
+          auto [indices, cells]
+            = leopart::generation::claim_from_global_points(
+              mesh, tree, as_span(x), x.shape(1));
+          const std::size_t n = indices.size();
+          return std::make_tuple(as_nbarray(std::move(indices), {n}),
+                                 as_nbarray(std::move(cells), {n}));
+        },
+        nb::arg("mesh"), nb::arg("tree"), nb::arg("x").noconvert());
 
   m.def("find_deficient_cells",
         [](std::shared_ptr<dolfinx::fem::Function<T>> f,
@@ -101,6 +114,16 @@ void leopart_wrappers::generation(nb::module_& m)
   declare_generation<double>(m);
 
   // Generation functions
+  m.def("disc",
+        [](std::array<double, 2> centre, double radius, double spacing)
+        {
+          auto [x, areas]
+            = leopart::generation::disc<double>(centre, radius, spacing);
+          const std::size_t n = areas.size();
+          return std::make_tuple(as_nbarray(std::move(x), {n, 2}),
+                                 as_nbarray(std::move(areas), {n}));
+        },
+        nb::arg("centre"), nb::arg("radius"), nb::arg("spacing"));
   m.def("random_reference_tetrahedron",
         [](const std::size_t n, const std::size_t seed)
         {

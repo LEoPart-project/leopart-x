@@ -8,9 +8,11 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -24,6 +26,7 @@
 
 #include <leopart/Particles.h>
 #include <leopart/common/utils.h>
+#include <leopart/relocate/search.h>
 
 
 namespace leopart
@@ -435,6 +438,115 @@ generate_at_dof_coords(const dolfinx::fem::FunctionSpace<T>& V)
   }
 
   return {std::move(px), std::move(p_to_cells)};
+}
+
+/// Points that fill a disc, on rings about its centre, and the area
+/// that each stands for: its share of the area between the two edges
+/// of its ring. The areas sum to that of the disc.
+///
+/// The rings are of equal width, the nearest to \p spacing that
+/// divides the radius, and the points of each ring are as far apart
+/// around it, as nearly as a whole number of them allows. Ring i,
+/// counted outwards from 0, starts at the angle of i radians, so that
+/// the points of neighbouring rings do not line up.
+///
+/// @tparam T Position data type
+/// @param centre The centre of the disc
+/// @param radius The radius of the disc
+/// @param spacing The distance between neighbouring points, about
+/// @return The points, shape (number of points, 2), row major, and the
+/// area of each
+template <std::floating_point T>
+std::tuple<std::vector<T>, std::vector<T>>
+disc(std::array<T, 2> centre, T radius, T spacing)
+{
+  const std::size_t num_rings = std::max<std::size_t>(
+    1, static_cast<std::size_t>(std::llround(radius / spacing)));
+  const double width = static_cast<double>(radius) / num_rings;
+
+  std::vector<T> x, areas;
+  for (std::size_t i = 0; i < num_rings; ++i)
+  {
+    const double r = (i + 0.5) * width;
+    const double circumference = 2.0 * std::numbers::pi * r;
+    const std::size_t num_points = std::max<std::size_t>(
+      1, static_cast<std::size_t>(std::llround(circumference / width)));
+    const T area = static_cast<T>(circumference * width / num_points);
+    for (std::size_t j = 0; j < num_points; ++j)
+    {
+      const double angle = i + 2.0 * std::numbers::pi * j / num_points;
+      x.push_back(static_cast<T>(centre[0] + r * std::cos(angle)));
+      x.push_back(static_cast<T>(centre[1] + r * std::sin(angle)));
+      areas.push_back(area);
+    }
+  }
+  return {std::move(x), std::move(areas)};
+}
+
+/// Of a global set of points, which every process holds whole, those
+/// in the owned cells of this process, and their cells: what a process
+/// creates its Particles from, each with the points it is given here.
+///
+/// Every process is given the same points, in the same order. A point
+/// is in a cell by relocation's containment test (see
+/// Particles::relocate_bbox), which accepts points just outside a cell,
+/// so a point at a boundary between processes may be in cells of
+/// several: it is given to the process of lowest rank among them, and
+/// so to one process only. A point in no cell of the mesh is given to
+/// none.
+///
+/// Collective over the communicator of \p mesh: the processes agree
+/// on the owner of each point, in one reduction over the points.
+///
+/// @tparam T Position data type
+/// @param mesh The mesh
+/// @param tree Tree of the owned cells of \p mesh, and of no others,
+/// as relocate::create_relocation_trees(mesh) creates it
+/// @param x The points, shape (number of points, xdim), row major,
+/// the same on every process
+/// @param xdim The number of components of each point, at most 3
+/// @return The indices in \p x of the points in this process's owned
+/// cells, in increasing order, and the cell of each
+template <std::floating_point T>
+std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>>
+claim_from_global_points(const dolfinx::mesh::Mesh<T>& mesh,
+              const dolfinx::geometry::BoundingBoxTree<T>& tree,
+              std::span<const T> x, std::size_t xdim)
+{
+  dolfinx::common::Timer timer(
+    "leopart::generation::claim_from_global_points");
+  assert(xdim > 0 and xdim <= 3);
+  const std::size_t num_points = x.size() / xdim;
+
+  // DOLFINx's geometry routines take points of three components
+  std::vector<T> padded(3 * num_points, 0.0);
+  for (std::size_t i = 0; i < num_points; ++i)
+    std::copy_n(x.begin() + i * xdim, xdim, padded.begin() + 3 * i);
+  const std::vector<std::int32_t> found
+    = relocate::locate_in_tree(mesh, tree, std::span<const T>(padded));
+
+  // The owner of each point is the process of lowest rank that found
+  // it
+  const int rank = dolfinx::MPI::rank(mesh.comm());
+  const int no_rank = std::numeric_limits<int>::max();
+  std::vector<int> candidate(num_points), owner(num_points);
+  std::ranges::transform(found, candidate.begin(), [rank, no_rank](auto c)
+                         { return relocate::exists(c) ? rank : no_rank; });
+  candidate.reserve(1);
+  owner.reserve(1);
+  MPI_Allreduce(candidate.data(), owner.data(), static_cast<int>(num_points),
+                MPI_INT, MPI_MIN, mesh.comm());
+
+  std::vector<std::int32_t> indices, cells;
+  for (std::size_t i = 0; i < num_points; ++i)
+  {
+    if (owner[i] == rank)
+    {
+      indices.push_back(static_cast<std::int32_t>(i));
+      cells.push_back(found[i]);
+    }
+  }
+  return {std::move(indices), std::move(cells)};
 }
 
 } // namespace generation
