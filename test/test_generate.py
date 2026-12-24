@@ -275,3 +275,21 @@ def test_random_reference_simplex_is_uniform(generate, tdim):
     expected = (np.eye(tdim + 1) * (tdim + 1) - 1.0) \
         / ((tdim + 1)**2 * (tdim + 2))
     assert np.all(np.abs(cov - expected) < 5.0 * variance / np.sqrt(n))
+
+
+def test_disc_fills_a_disc():
+    centre, radius, spacing = (0.3, -0.2), 0.5, 0.02
+    x, areas = leopart.generation.disc(centre, radius, spacing)
+    r = np.linalg.norm(x - centre, axis=1)
+    assert x.shape == (len(areas), 2)
+    assert r.max() < radius
+    assert r.max() > radius - spacing
+    assert np.isclose(areas.sum(), np.pi * radius**2, rtol=1e-14)
+
+    # The points are about the spacing apart, and stand for about its
+    # square
+    assert np.allclose(areas, spacing**2, rtol=0.1)
+
+    # The centroid and the second moment of the areas are the disc's
+    assert np.allclose(areas @ x / areas.sum(), centre, atol=1e-4)
+    assert np.isclose(areas @ r**2, np.pi * radius**4 / 2, rtol=2e-3)

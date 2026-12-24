@@ -146,6 +146,55 @@ class Particles:
         """
         self._cpp_object = _cpp.Particles(comm, x, cells)
 
+    @classmethod
+    def from_points(
+            cls, mesh: dolfinx.mesh.Mesh,
+            tree: dolfinx.geometry.BoundingBoxTree,
+            global_tree: dolfinx.geometry.BoundingBoxTree,
+            x: npt.NDArray[np.floating],
+            properties: Mapping[str, npt.NDArray] | None = None,
+    ) -> Particles:
+        """Particles from points whose cells are not known, with
+        properties of them.
+
+        Each process passes points of its own, anywhere in the mesh, and
+        each point is passed by one process. So one process may create
+        all of them, and the rest pass none:
+
+            x, volume = np.zeros((0, 2)), np.zeros(0)
+            if mesh.comm.rank == 0:
+                x, volume = leopart.generation.disc((0.5, 0.5), 0.2, 0.01)
+            particles = leopart.Particles.from_points(
+                mesh, tree, global_tree, x, {"volume": volume})
+
+        Each point is found in the mesh and becomes a particle of the
+        process that owns its cell, as `relocate_bbox` finds it, with
+        its values. Points outside the mesh are dropped. Collective.
+
+        Args:
+            mesh: The mesh, of the geometry dtype of the positions.
+            tree: The mesh's relocation tree of its owned cells
+                (`leopart.relocate.create_relocation_trees`).
+            global_tree: The mesh's global relocation tree.
+            x: The positions, shape (number of points, 2 or 3), of dtype
+                float32 or float64.
+            properties: Properties to create, by their names, and their
+                values at the points: C-contiguous arrays of shape
+                (number of points, *value shape), whose dtype is the
+                property's. Every process passes the same properties,
+                in the same order, also a process without points.
+
+        Returns:
+            The particles.
+        """
+        cpp_cls = (_cpp.Particles_float32 if x.dtype == np.float32
+                   else _cpp.Particles_float64)
+        particles = cls.__new__(cls)
+        particles._cpp_object = cpp_cls.from_points(
+            mesh._cpp_object, tree._cpp_object, global_tree._cpp_object, x,
+            properties)
+        return particles
+
     @property
     def comm(self) -> MPI.Intracomm:
         """The communicator over which global IDs are unique"""

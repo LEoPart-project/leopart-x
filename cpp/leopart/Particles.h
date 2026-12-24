@@ -125,6 +125,51 @@ public:
     MPI_Comm comm, std::span<const T> x,
     std::span<const std::int32_t> cells, const std::size_t gdim);
 
+  /// A property to create of particles being created from points (see
+  /// from_points()): its name and value shape, and its values at the
+  /// points of this process, of the property's value type, shape
+  /// `(number of points, value size)`, row-major
+  struct NewPointProperty
+  {
+    /// Name of the property
+    std::string name;
+
+    /// Shape of a particle's value
+    std::vector<std::size_t> shape;
+
+    /// The value of each point
+    AnyValues values;
+  };
+
+  /// Create particles from points whose cells are not known, with
+  /// properties of them. Each process gives points of its own, anywhere
+  /// in the mesh, and each point is given by one process: all of them
+  /// by one process and none by the rest, for example. Each point is
+  /// found in the mesh and becomes a particle of the process that owns
+  /// its cell, as relocate_bbox() finds it, with its values of the
+  /// properties. Points outside the mesh are dropped.
+  ///
+  /// Collective over the communicator of \p mesh, which is that of the
+  /// particles. Every process gives the same properties, in the same
+  /// order, also a process without points.
+  ///
+  /// @param mesh The mesh
+  /// @param tree Tree of the owned cells of \p mesh, as for
+  /// relocate_bbox()
+  /// @param global_tree The global tree, as for relocate_bbox()
+  /// @param x Positions, shape `(number of points, xdim)`, row-major
+  /// @param xdim Number of components stored per position (2 or 3)
+  /// @param properties The properties to create, and their values at
+  /// the points
+  /// @throws std::invalid_argument if a property's name repeats, or its
+  /// values have the wrong size
+  static Particles from_points(
+    const dolfinx::mesh::Mesh<T>& mesh,
+    const dolfinx::geometry::BoundingBoxTree<T>& tree,
+    const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+    std::span<const T> x, std::size_t xdim,
+    std::span<const NewPointProperty> properties = {});
+
   // Copy constructor
   Particles(const Particles& ptcls) = delete;
 

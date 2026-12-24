@@ -77,6 +77,35 @@ Particles<T>::Particles(MPI_Comm comm, std::span<const T> x,
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
+Particles<T> Particles<T>::from_points(
+  const dolfinx::mesh::Mesh<T>& mesh,
+  const dolfinx::geometry::BoundingBoxTree<T>& tree,
+  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+  std::span<const T> x, std::size_t xdim,
+  std::span<const NewPointProperty> properties)
+{
+  Particles<T> ptcls(mesh.comm(), {}, {}, xdim);
+  std::vector<InitialValues> initial;
+  for (const NewPointProperty& property : properties)
+  {
+    const std::int32_t handle = std::visit(
+      [&]<class U>(std::span<const U>)
+      {
+        return ptcls.template add_property<U>(property.name, property.shape);
+      },
+      property.values);
+    initial.emplace_back(handle, property.values);
+  }
+
+  // The points are added in a cell of no meaning, with their values,
+  // and relocation then finds the cell and the process of each
+  const std::vector<std::int32_t> cells(x.size() / xdim, 0);
+  ptcls.add_particles(x, cells, initial);
+  ptcls.relocate_bbox(mesh, tree, global_tree);
+  return ptcls;
+}
+//------------------------------------------------------------------------
+template <std::floating_point T>
 void Particles<T>::assign_new_global_ids(std::span<std::int64_t> ids)
 {
   // Processes number their new particles consecutively, in rank order
