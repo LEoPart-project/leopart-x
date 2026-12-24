@@ -44,35 +44,55 @@ mesh = dolfinx.mesh.create_unit_square(
     MPI.COMM_WORLD, n, n, cell_type=dolfinx.mesh.CellType.quadrilateral)
 num_cells = mesh.topology.index_map(mesh.topology.dim).size_local
 
-# Sixteen particles in each cell, each at the middle of a sixteenth of
-# it, where they are in either disc. `corners` holds the lower left
-# corner of each cell and `fractions` how far along the cell its
-# particles are in each direction.
-np_per_side = 4
-corners = mesh.geometry.x[mesh.geometry.dofmaps[0][:num_cells]].min(axis=1)
-fractions = (np.arange(np_per_side) + 0.5) / np_per_side
-offsets = np.zeros((np_per_side**2, 3))
-offsets[:, :2] = h * np.stack(
-    np.meshgrid(fractions, fractions, indexing="ij"), -1).reshape(-1, 2)
-xp = (corners[:, None, :] + offsets).reshape(-1, 3)
-p2cell = np.repeat(np.arange(num_cells, dtype=np.int32), np_per_side**2)
+# The particles of a disc lie on rings about its centre, so that its
+# surface is a circle. The rings are a quarter of a cell apart, as are
+# the particles around each ring, and each ring is turned from the one
+# inside it. The volume $V_p$ at rest of a particle's piece of the disc
+# is its share of the area between its ring's two edges.
 radius = 0.18
-in_left = np.linalg.norm(xp - [0.28, 0.44, 0.0], axis=1) < radius
-in_right = np.linalg.norm(xp - [0.72, 0.56, 0.0], axis=1) < radius
-in_disc = in_left | in_right
-ptcls = leopart.Particles(mesh.comm, xp[in_disc], p2cell[in_disc])
-pprint(f"num particles: {np.count_nonzero(in_disc)}")
+num_rings = round(radius / (0.25 * h))
+ring_width = radius / num_rings
 
-# The volume $V_p$ at rest of each particle's piece of a disc
-volume = h**2 / np_per_side**2
 
-# The velocity, the deformation gradient and the stress of each
-# particle. The discs move towards each other, undeformed.
+def disc(centre):
+    points, volumes = [], []
+    for i in range(num_rings):
+        r = (i + 0.5) * ring_width
+        num_points = round(2 * np.pi * r / ring_width)
+        angle = i + 2 * np.pi * np.arange(num_points) / num_points
+        points.append(centre + r * np.c_[np.cos(angle), np.sin(angle)])
+        volumes.append(
+            np.full(num_points, 2 * np.pi * r * ring_width / num_points))
+    return np.vstack(points), np.concatenate(volumes)
+
+
+# The first process creates all of the particles, in any one of its
+# cells, with the volume and the velocity of each. The discs move
+# towards each other. Relocation then finds each particle's cell and
+# sends it to the process that owns the cell.
+xp, volumes, velocities = np.zeros((0, 3)), np.zeros(0), np.zeros((0, 2))
+if mesh.comm.rank == 0:
+    discs = [disc(centre) for centre in ([0.28, 0.44], [0.72, 0.56])]
+    xp = np.zeros((sum(len(volume) for _, volume in discs), 3))
+    xp[:, :2] = np.vstack([points for points, _ in discs])
+    volumes = np.concatenate([volume for _, volume in discs])
+    velocities = np.zeros((len(xp), 2))
+    velocities[:, 0] = np.where(xp[:, 0] < 0.5, 0.25, -0.25)
+ptcls = leopart.Particles(
+    mesh.comm, xp, np.zeros(len(xp), dtype=np.int32))
+volume_property = ptcls.add_property("volume", ())
 v_property = ptcls.add_property("v", [2])
+volume_property.array[:] = volumes
+v_property.array[:] = velocities
+tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
+ptcls.relocate_bbox(mesh, tree, global_tree)
+pprint(f"num particles: {ptcls.num_particles}")
+
+# The deformation gradient and the stress of each particle. The discs
+# start undeformed.
 F_property = ptcls.add_property("F", [2, 2])
 sigma_property = ptcls.add_property("sigma", [2, 2])
 shear_property = ptcls.add_property("shear", ())
-v_property.array[:, 0] = np.where(in_left[in_disc], 0.25, -0.25)
 F_property.array[:] = np.eye(2)
 
 # The density and the elastic parameters
@@ -83,6 +103,7 @@ mu, lmbda = E / (2 * (1 + nu)), E * nu / ((1 + nu) * (1 - 2 * nu))
 # of a sum over the particles
 dp = leopart.forms.particle_measure(mesh, ptcls)
 v_p = ParticleCoefficient(mesh, ptcls, "v")
+volume = ParticleCoefficient(mesh, ptcls, "volume")
 F_p = ParticleCoefficient(mesh, ptcls, "F")
 x = ufl.SpatialCoordinate(mesh)
 
@@ -218,8 +239,6 @@ stage_rates = {name: [ptcls.add_property(f"{name}_rate_{i}", shape)
 t_max = 1.2
 n_steps = round(t_max / (0.2 * h / (E / rho) ** 0.5))
 dt = t_max / n_steps
-
-tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 
 
 def compute_rates(stage):
