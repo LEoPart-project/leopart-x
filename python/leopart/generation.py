@@ -13,12 +13,14 @@ import leopart.cpp as _cpp
 from leopart.cpp import CellKey
 
 if typing.TYPE_CHECKING:
+    from collections.abc import Sequence
+
     import numpy as np
     import numpy.typing as npt
 
     import dolfinx
 
-__all__ = ["CellKey", "generate_at_dof_coords", "mesh_fill",
+__all__ = ["CellKey", "disc", "generate_at_dof_coords", "mesh_fill",
            "random_reference_tetrahedron", "random_reference_triangle"]
 
 
@@ -79,6 +81,27 @@ def generate_at_dof_coords(
         int32 array.
     """
     return _cpp.generate_at_dof_coords(V._cpp_object)
+
+
+def disc(centre: Sequence[float], radius: float, spacing: float,
+         ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Points that fill a disc, on rings about its centre, and the area
+    that each stands for, its share of the area of its ring. The areas
+    sum to that of the disc.
+
+    The rings are of equal width, the nearest to `spacing` that divides
+    the radius, with the points of each as far apart around it. Each
+    ring is turned by a radian from the one inside it.
+
+    Args:
+        centre: The two coordinates of the centre.
+        radius: The radius.
+        spacing: The distance between neighbouring points, about.
+
+    Returns:
+        The points, shape (number of points, 2), and the area of each.
+    """
+    return _cpp.disc(centre, radius, spacing)
 
 
 def random_reference_triangle(n: int, seed: int) -> npt.NDArray[np.float64]:

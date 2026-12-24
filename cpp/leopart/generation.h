@@ -8,9 +8,11 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <concepts>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <random>
@@ -435,6 +437,49 @@ generate_at_dof_coords(const dolfinx::fem::FunctionSpace<T>& V)
   }
 
   return {std::move(px), std::move(p_to_cells)};
+}
+
+/// Points that fill a disc, on rings about its centre, and the area
+/// that each stands for: its share of the area between the two edges
+/// of its ring. The areas sum to that of the disc.
+///
+/// The rings are of equal width, the nearest to \p spacing that
+/// divides the radius, and the points of each ring are as far apart
+/// around it, as nearly as a whole number of them allows. Ring i,
+/// counted outwards from 0, starts at the angle of i radians, so that
+/// the points of neighbouring rings do not line up.
+///
+/// @tparam T Position data type
+/// @param centre The centre of the disc
+/// @param radius The radius of the disc
+/// @param spacing The distance between neighbouring points, about
+/// @return The points, shape (number of points, 2), row major, and the
+/// area of each
+template <std::floating_point T>
+std::tuple<std::vector<T>, std::vector<T>>
+disc(std::array<T, 2> centre, T radius, T spacing)
+{
+  const std::size_t num_rings = std::max<std::size_t>(
+    1, static_cast<std::size_t>(std::llround(radius / spacing)));
+  const double width = static_cast<double>(radius) / num_rings;
+
+  std::vector<T> x, areas;
+  for (std::size_t i = 0; i < num_rings; ++i)
+  {
+    const double r = (i + 0.5) * width;
+    const double circumference = 2.0 * std::numbers::pi * r;
+    const std::size_t num_points = std::max<std::size_t>(
+      1, static_cast<std::size_t>(std::llround(circumference / width)));
+    const T area = static_cast<T>(circumference * width / num_points);
+    for (std::size_t j = 0; j < num_points; ++j)
+    {
+      const double angle = i + 2.0 * std::numbers::pi * j / num_points;
+      x.push_back(static_cast<T>(centre[0] + r * std::cos(angle)));
+      x.push_back(static_cast<T>(centre[1] + r * std::sin(angle)));
+      areas.push_back(area);
+    }
+  }
+  return {std::move(x), std::move(areas)};
 }
 
 } // namespace generation
