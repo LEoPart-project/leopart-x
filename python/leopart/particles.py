@@ -3,20 +3,21 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-"""Particles in the cells of a DOLFINx mesh, and their fields."""
+"""Particles in the cells of a DOLFINx mesh, and their properties."""
 
 from __future__ import annotations
 
 import typing
 
+import numpy as np
+
 import leopart.cpp as _cpp
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from mpi4py import MPI
 
-    import numpy as np
     import numpy.typing as npt
 
     import dolfinx
@@ -24,26 +25,28 @@ if typing.TYPE_CHECKING:
     from leopart.relocate import PeriodicFacetPairing
 
 
-class Field:
-    """A field of particles, with a value at each particle.
+class Property:
+    """A property of particles, with a value at each particle.
 
-    `Particles.field` and `Particles.x` create it, as a reference to the
-    particles' data and not a copy. Its value type is float32, float64,
-    int8, int32 or int64.
+    `Particles.add_property`, `Particles.property` and `Particles.x` create
+    it, as a reference to the particles' data and not a copy. Its value
+    type is float32, float64, int8, int32 or int64.
     """
 
-    def __init__(self, field: _cpp.Field_float32 | _cpp.Field_float64
-                 | _cpp.Field_int8 | _cpp.Field_int32
-                 | _cpp.Field_int64) -> None:
+    def __init__(self, prop: _cpp.Property_float32 | _cpp.Property_float64
+                 | _cpp.Property_int8 | _cpp.Property_int32
+                 | _cpp.Property_int64, particles: Particles) -> None:
         """
         Args:
-            field: The C++ field.
+            prop: The C++ property.
+            particles: The particles whose property it is.
         """
-        self._cpp_object = field
+        self._cpp_object = prop
+        self._particles = particles
 
     @property
     def name(self) -> str:
-        """The name of the field"""
+        """The name of the property"""
         return self._cpp_object.name
 
     @property
@@ -56,49 +59,72 @@ class Field:
         """The number of components of a particle's value"""
         return self._cpp_object.value_size
 
-    def data(self, p: int | None = None) -> npt.NDArray:
-        """A view of the values. It does not survive adding, deleting or
-        relocating particles.
+    @property
+    def array(self) -> npt.NDArray:
+        """A view of the values, of shape (number of particles, *value
+        shape): that of a property of value shape `()` is one-dimensional,
+        so indexing it with one particle gives a copy and
+        `array[p:p + 1]` a view. It does not survive adding, deleting or
+        relocating particles."""
+        data = self._cpp_object.data()
+        return data.reshape(data.shape[0], *self.value_shape)
+
+    @array.setter
+    def array(self, values: npt.ArrayLike) -> None:
+        """Copy values into the property: this is what makes
+        `prop.array += values` work."""
+        self.array[:] = values
+
+    def interpolate(
+            self, u: Expression | Callable[[npt.NDArray], npt.ArrayLike],
+    ) -> None:
+        """Set the property to an expression, or to a function of the
+        position, at each particle.
+
+        A function is called once, as `dolfinx.fem.Function.interpolate`
+        calls one, with a copy of the positions of shape (3, number of
+        particles), the third row zero for particles with two position
+        components. It returns the values, of shape (value size, number
+        of particles), a particle's in row-major order, or (*value
+        shape, number of particles), or, for a property of value size 1,
+        (number of particles,). They are cast to the property's value
+        type.
+
+        For an expression, the particles, their properties, the functions
+        and the constants are read as they are now. The property may be
+        one that the expression reads. Either way, the property may be the
+        positions, `particles.x`: a particle's new value depends on
+        the values before the call only. Moved particles are not
+        relocated.
 
         Args:
-            p: The index of a particle. Every particle if `None`.
-
-        Returns:
-            The values, shape (number of particles, value size), or
-            those of particle `p`, shape (value size,).
-        """
-        if p is None:
-            return self._cpp_object.data()
-        return self._cpp_object.data(p)
-
-    def interpolate(self, expression: Expression) -> None:
-        """Set the field to an expression at each particle.
-
-        The particles, their fields, the functions and the constants are
-        read as they are now. The field may be one that the expression
-        reads, and may be the positions, `particles.x()`: a particle's
-        new value depends on the values before the call only. Moved
-        particles are not relocated.
-
-        Args:
-            expression: An expression that `leopart.forms.expression`
-                compiled for the field's particles, with as many
-                components as the field, which are set in row-major
-                order.
+            u: An expression that `leopart.forms.expression` compiled
+                for the property's particles, with as many components as
+                the property, which are set in row-major order, or a
+                function of the positions.
 
         Raises:
-            RuntimeError: If the field has another number of components
-                or of particles, a field in the expression is not of the
-                expression's scalar type, or the pull-back of a particle
-                to its cell does not converge.
-            TypeError: If the field is not of the expression's scalar
+            ValueError: If a function returns values of another size.
+            RuntimeError: If, for an expression, the property has another
+                number of components or of particles, a property in the
+                expression is not of the expression's scalar type, or
+                the pull-back of a particle to its cell does not
+                converge.
+            TypeError: If the property is not of the expression's scalar
                 type.
         """
-        expression._eval(self)
+        if not callable(u):
+            u._eval(self)
+            return
+        xp = self._particles.x.array
+        x = np.zeros((3, xp.shape[0]), dtype=xp.dtype)
+        x[:xp.shape[1]] = xp.T
+        self._cpp_object.data()[:] = np.asarray(u(x)).reshape(
+            self.value_size, xp.shape[0]).T
 
 
 class Particles:
-    """Particles in the cells of a mesh, with their fields.
+    """Particles in the cells of a mesh, with their properties.
 
     The positions are float32 or float64, and the particles are located
     in meshes of that geometry dtype. They are stored sorted by cell,
@@ -125,33 +151,69 @@ class Particles:
         """The communicator over which global IDs are unique"""
         return self._cpp_object.comm
 
-    def x(self) -> Field:
-        """The positions, as a field"""
-        return Field(self._cpp_object.x())
+    @property
+    def x(self) -> Property:
+        """The positions, as a property"""
+        return Property(self._cpp_object.x(), self)
 
-    def add_field(self, name: str, shape: Sequence[int],
-                  dtype: npt.DTypeLike | None = None) -> None:
-        """Add a field, with its values zero.
+    @property
+    def num_particles(self) -> int:
+        """The number of particles on this process"""
+        return self._cpp_object.num_particles()
+
+    @property
+    def num_cells(self) -> int:
+        """The number of cells that `cell_offsets` covers"""
+        return self._cpp_object.num_cells()
+
+    @property
+    def cell_offsets(self) -> npt.NDArray[np.int32]:
+        """A read-only view: the particles of cell c are
+        `offsets[c]:offsets[c + 1]`. Invalidated when particles are
+        added, deleted or relocated."""
+        return self._cpp_object.cell_offsets()
+
+    @property
+    def particle_to_cell(self) -> npt.NDArray[np.int32]:
+        """A read-only view of the cell of each particle. Invalidated
+        when particles are added, deleted or relocated."""
+        return self._cpp_object.particle_to_cell()
+
+    @property
+    def global_ids(self) -> npt.NDArray[np.int64]:
+        """A read-only view of the global ID of each particle, unique
+        over `comm` and kept by the particle when it is sorted or sent
+        to another process. Invalidated when particles are added,
+        deleted or relocated."""
+        return self._cpp_object.global_ids()
+
+    def add_property(self, name: str, shape: Sequence[int],
+                     dtype: npt.DTypeLike | None = None) -> Property:
+        """Add a property, with its values zero.
 
         Args:
-            name: The name of the field.
-            shape: The shape of a particle's value.
-            dtype: The value type of the field, one of those of `Field`.
+            name: The name of the property.
+            shape: The shape of a particle's value, `()` for a scalar.
+            dtype: The value type of the property, one of those of `Property`.
                 That of the positions if `None`.
+
+        Returns:
+            The property.
         """
-        self._cpp_object.add_field(name, shape, dtype)
+        self._cpp_object.add_property(name, shape, dtype)
+        return self.property(name)
 
-    def field(self, name: str) -> Field:
-        """The field with the given name.
+    def property(self, name: str) -> Property:
+        """The property with the given name.
 
-        It stays valid when fields are added, but views of its data do
+        It stays valid when properties are added, but views of its data do
         not survive adding, deleting or relocating particles.
         """
-        return Field(self._cpp_object.field(name))
+        return Property(self._cpp_object.property(name), self)
 
-    def field_exists(self, name: str) -> bool:
-        """Whether there is a field with the given name"""
-        return self._cpp_object.field_exists(name)
+    def property_exists(self, name: str) -> bool:
+        """Whether there is a property with the given name"""
+        return self._cpp_object.property_exists(name)
 
     def add_particles(
             self, x: npt.NDArray[np.floating], cells: npt.NDArray[np.int32],
@@ -163,11 +225,11 @@ class Particles:
 
         Args:
             x: The positions, shape (number of new particles, the value
-                size of `x()`), of the dtype of the positions.
+                size of `x`), of the dtype of the positions.
             cells: The cell of each new particle, an int32 array.
-            values: The new particles' values of fields, by the fields'
-                names: C-contiguous arrays of the field's dtype and of
-                shape (number of new particles, *value shape). Fields
+            values: The new particles' values of properties, by the properties'
+                names: C-contiguous arrays of the property's dtype and of
+                shape (number of new particles, *value shape). Properties
                 not named are zero.
 
         Returns:
@@ -185,39 +247,13 @@ class Particles:
         """
         self._cpp_object.delete_particles(pidxs)
 
-    def num_particles(self) -> int:
-        """The number of particles on this process"""
-        return self._cpp_object.num_particles()
-
-    def num_cells(self) -> int:
-        """The number of cells that `cell_offsets` covers"""
-        return self._cpp_object.num_cells()
-
-    def cell_offsets(self) -> npt.NDArray[np.int32]:
-        """A read-only view: the particles of cell c are
-        `offsets[c]:offsets[c + 1]`. Invalidated when particles are
-        added, deleted or relocated."""
-        return self._cpp_object.cell_offsets()
-
-    def particle_to_cell(self) -> npt.NDArray[np.int32]:
-        """A read-only view of the cell of each particle. Invalidated
-        when particles are added, deleted or relocated."""
-        return self._cpp_object.particle_to_cell()
-
-    def global_ids(self) -> npt.NDArray[np.int64]:
-        """A read-only view of the global ID of each particle, unique
-        over `comm` and kept by the particle when it is sorted or sent
-        to another process. Invalidated when particles are added,
-        deleted or relocated."""
-        return self._cpp_object.global_ids()
-
     def relocate(
             self, mesh: dolfinx.mesh.Mesh,
             tree: dolfinx.geometry.BoundingBoxTree,
             global_tree: dolfinx.geometry.BoundingBoxTree,
             pidxs: npt.NDArray[np.int32] | None = None, *,
             periodic: PeriodicFacetPairing | None = None,
-            translated_fields: Sequence[str] = (),
+            translated_properties: Sequence[str] = (),
             stop_facets: npt.NDArray[np.int32] | None = None) -> int:
         """Relocate particles after their positions changed, walking
         from each particle's cell through neighbouring cells.
@@ -259,7 +295,7 @@ class Particles:
             pidxs: The indices of the particles to relocate, an int32
                 array. Every particle if `None`.
             periodic: Periodic boundaries of the mesh.
-            translated_fields: The names of fields, of the dtype and
+            translated_properties: The names of properties, of the dtype and
                 value shape of the positions, that are translated with
                 the positions at a periodic facet. Ignored without
                 `periodic`.
@@ -283,7 +319,7 @@ class Particles:
         return self._cpp_object.relocate(
             *args,
             periodic=None if periodic is None else periodic._cpp_object,
-            translated_fields=list(translated_fields),
+            translated_properties=list(translated_properties),
             stop_facets=stop_facets)
 
     def relocate_bbox(

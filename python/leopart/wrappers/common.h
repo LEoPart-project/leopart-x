@@ -5,8 +5,8 @@
 
 #pragma once
 
-#include <leopart/Field.h>
 #include <leopart/Particles.h>
+#include <leopart/Property.h>
 
 #include <array>
 #include <concepts>
@@ -43,7 +43,7 @@
 namespace leopart_wrappers
 {
 namespace nb = nanobind;
-using leopart::Field;
+using leopart::Property;
 using leopart::Particles;
 
 /// Array data argument: a C-contiguous array of exactly value type T
@@ -109,16 +109,17 @@ auto points_and_cells(std::vector<T>&& x, std::vector<std::int32_t>&& cells,
                          as_nbarray(std::move(cells), {n}));
 }
 
-/// Handles of the particles' fields with the given names
-/// @throws std::out_of_range if there is no such field
+/// Handles of the particles' properties with the given names
+/// @throws std::out_of_range if there is no such property
 template <std::floating_point T>
-std::vector<std::int32_t> field_handles(const Particles<T>& ptcls,
-                                        const std::vector<std::string>& names)
+std::vector<std::int32_t>
+property_handles(const Particles<T>& ptcls,
+                 const std::vector<std::string>& names)
 {
   std::vector<std::int32_t> handles;
   handles.reserve(names.size());
   for (const std::string& name : names)
-    handles.push_back(ptcls.field_handle(name));
+    handles.push_back(ptcls.property_handle(name));
   return handles;
 }
 
@@ -139,7 +140,7 @@ inline std::string value_type_names()
   return list;
 }
 
-/// Fields and particles
+/// Properties and particles
 void particles(nb::module_& m);
 
 /// Generation of particles and balancing of their numbers per cell

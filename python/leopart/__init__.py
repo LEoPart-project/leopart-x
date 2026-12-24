@@ -16,11 +16,11 @@ from leopart import (
     relocate,
     transfer,
 )
-from leopart.particles import Field, Particles
+from leopart.particles import Particles, Property
 
 __all__ = [
-    "Field",
     "Particles",
+    "Property",
     "advect",
     "balance",
     "forms",

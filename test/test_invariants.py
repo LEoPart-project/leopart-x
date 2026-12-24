@@ -74,25 +74,25 @@ def pad_to_3d(x):
 
 def active_indices(ptcls):
     """Process local indices of the particles that exist."""
-    return np.arange(ptcls.num_particles(), dtype=np.int32)
+    return np.arange(ptcls.num_particles, dtype=np.int32)
 
 
 def particle_cells(ptcls, pidxs):
     """Process local cell containing each of the given particles."""
-    return np.asarray(ptcls.particle_to_cell(), dtype=np.int32)[pidxs]
+    return np.asarray(ptcls.particle_to_cell, dtype=np.int32)[pidxs]
 
 
 def cell_particle_lists(ptcls):
     """Process local indices of the particles in each cell, as recorded
     by the cell offsets."""
-    offsets = ptcls.cell_offsets()
+    offsets = ptcls.cell_offsets
     return [np.arange(offsets[c], offsets[c + 1])
             for c in range(len(offsets) - 1)]
 
 
 def delete_cell_particles(ptcls, cell):
     """Delete every particle in a cell."""
-    offsets = ptcls.cell_offsets()
+    offsets = ptcls.cell_offsets
     ptcls.delete_particles(
         np.arange(offsets[cell], offsets[cell + 1], dtype=np.int32))
 
@@ -136,21 +136,21 @@ def create_tagged_particles(mesh, np_per_cell):
         offset = 0
     gid = np.arange(offset, offset + n_local, dtype=np.int64)
 
-    # Fields of every value type and of several value sizes, so that
-    # data sent to the wrong field cannot go unnoticed. x0 takes the
+    # Properties of every value type and of several value sizes, so that
+    # data sent to the wrong property cannot go unnoticed. x0 takes the
     # positions' dtype, the default.
-    ptcls.add_field("gid", [1], np.int64)
-    ptcls.add_field("x0", [3])
-    ptcls.add_field("w", [2], np.float64)
-    ptcls.add_field("w32", [3], np.float32)
-    ptcls.add_field("iw", [4], np.int32)
-    ptcls.add_field("i8", [5], np.int8)
-    ptcls.field("gid").data()[:, 0] = gid
-    ptcls.field("x0").data()[:] = x
-    ptcls.field("w").data()[:] = payload(gid)
-    ptcls.field("w32").data()[:] = payload32(gid)
-    ptcls.field("iw").data()[:] = int_payload(gid)
-    ptcls.field("i8").data()[:] = int8_payload(gid)
+    ptcls.add_property("gid", [1], np.int64)
+    ptcls.add_property("x0", [3])
+    ptcls.add_property("w", [2], np.float64)
+    ptcls.add_property("w32", [3], np.float32)
+    ptcls.add_property("iw", [4], np.int32)
+    ptcls.add_property("i8", [5], np.int8)
+    ptcls.property("gid").array[:, 0] = gid
+    ptcls.property("x0").array[:] = x
+    ptcls.property("w").array[:] = payload(gid)
+    ptcls.property("w32").array[:] = payload32(gid)
+    ptcls.property("iw").array[:] = int_payload(gid)
+    ptcls.property("i8").array[:] = int8_payload(gid)
 
     return ptcls, comm.allreduce(n_local, op=MPI.SUM)
 
@@ -216,13 +216,13 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
     to where it should now be."""
     comm = mesh.comm
     pidxs = active_indices(ptcls)
-    gid = ptcls.field("gid").data()[pidxs, 0]
-    x = ptcls.x().data()[pidxs]
-    x0 = ptcls.field("x0").data()[pidxs]
-    w = ptcls.field("w").data()[pidxs]
-    w32 = ptcls.field("w32").data()[pidxs]
-    iw = ptcls.field("iw").data()[pidxs]
-    i8 = ptcls.field("i8").data()[pidxs]
+    gid = ptcls.property("gid").array[pidxs, 0]
+    x = ptcls.x.array[pidxs]
+    x0 = ptcls.property("x0").array[pidxs]
+    w = ptcls.property("w").array[pidxs]
+    w32 = ptcls.property("w32").array[pidxs]
+    iw = ptcls.property("iw").array[pidxs]
+    i8 = ptcls.property("i8").array[pidxs]
 
     # Every particle exists exactly once across all ranks
     all_gid = np.sort(np.concatenate(comm.allgather(gid)))
@@ -231,7 +231,7 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
     # Each particle kept its global ID, which create_tagged_particles
     # numbered in the same order as the particles' own
     assert_on_all_ranks(
-        comm, np.array_equal(ptcls.global_ids()[pidxs], gid),
+        comm, np.array_equal(ptcls.global_ids[pidxs], gid),
         "Particle global ID changed by relocation")
 
     # Each particle kept its position and its data
@@ -240,16 +240,16 @@ def check_tagged_particles(mesh, ptcls, n_global, expected_x):
         "Particle position changed by relocation")
     assert_on_all_ranks(
         comm, np.allclose(w, payload(gid), rtol=0.0, atol=1e-14),
-        "Particle field data lost or mixed up by relocation")
+        "Particle property data lost or mixed up by relocation")
     assert_on_all_ranks(
         comm, np.array_equal(w32, payload32(gid)),
-        "Particle float32 field data lost or mixed up by relocation")
+        "Particle float32 property data lost or mixed up by relocation")
     assert_on_all_ranks(
         comm, np.array_equal(iw, int_payload(gid)),
-        "Particle int32 field data lost or mixed up by relocation")
+        "Particle int32 property data lost or mixed up by relocation")
     assert_on_all_ranks(
         comm, np.array_equal(i8, int8_payload(gid)),
-        "Particle int8 field data lost or mixed up by relocation")
+        "Particle int8 property data lost or mixed up by relocation")
 
     # Each particle is assigned to a local cell that contains it, up to
     # relocation's tolerance in the cell's reference coordinates, which
@@ -293,7 +293,7 @@ def test_relocation_conserves_particles(cell_type, motion, n_steps, dtype,
 
     for _ in range(n_steps):
         pidxs = active_indices(ptcls)
-        x = ptcls.x().data()
+        x = ptcls.x.array
         x[pidxs] = move(x[pidxs], gdim)
         getattr(ptcls, relocation)(mesh, tree, global_tree,
                                    pidxs)
@@ -336,7 +336,7 @@ def test_new_particles_start_with_zero_data(cell_type, dtype):
     comm = mesh.comm
     np_per_cell = 4
     ptcls, n_global = create_tagged_particles(mesh, np_per_cell)
-    ptcls.field("w").data()[:] = 7.0
+    ptcls.property("w").array[:] = 7.0
 
     emptied_cell = 0
     delete_cell_particles(ptcls, emptied_cell)
@@ -345,7 +345,7 @@ def test_new_particles_start_with_zero_data(cell_type, dtype):
 
     pidxs = active_indices(ptcls)
     cells = particle_cells(ptcls, pidxs)
-    w = ptcls.field("w").data()[pidxs]
+    w = ptcls.property("w").array[pidxs]
     new = cells == emptied_cell
     assert_on_all_ranks(
         comm, np.count_nonzero(new) == np_per_cell,
@@ -353,9 +353,9 @@ def test_new_particles_start_with_zero_data(cell_type, dtype):
 
     # New particles get new global IDs, following those already assigned
     # and not reusing the deleted particles' IDs
-    gids = ptcls.global_ids()[pidxs]
+    gids = ptcls.global_ids[pidxs]
     assert_on_all_ranks(
-        comm, np.array_equal(gids[~new], ptcls.field("gid").data()[~new, 0]),
+        comm, np.array_equal(gids[~new], ptcls.property("gid").array[~new, 0]),
         "Existing particles' global IDs changed")
     new_gids = np.sort(np.concatenate(comm.allgather(gids[new])))
     assert np.array_equal(
@@ -406,11 +406,11 @@ def test_projection_reproduces_polynomials(cell_type, k, shape, dtype):
     np_per_cell = 2 * Q.dofmap.dof_layout.num_dofs
     x, cells = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     ptcls = leopart.Particles(mesh.comm, pad_to_3d(x), cells)
-    ptcls.add_field("v", list(shape))
-    ptcls.field("v").data()[:] = f(ptcls.x().data().T).T
+    ptcls.add_property("v", list(shape))
+    ptcls.property("v").array[:] = f(ptcls.x.array.T).T
 
     u = dolfinx.fem.Function(Q, dtype=dtype)
-    leopart.transfer.transfer_to_function(u, ptcls, ptcls.field("v"))
+    leopart.transfer.transfer_to_function(u, ptcls, ptcls.property("v"))
     u.x.scatter_forward()
 
     # In float32 the positions, the data and the result are rounded to
@@ -449,11 +449,11 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
 
     u = {}
     for name, ptcls in (("a", ptcls_a), ("b", ptcls_b)):
-        ptcls.add_field("v", [1])
-        ptcls.field("v").data()[:, 0] = g(ptcls.x().data().T)
+        ptcls.add_property("v", [1])
+        ptcls.property("v").array[:, 0] = g(ptcls.x.array.T)
         u[name] = dolfinx.fem.Function(Q, dtype=dtype)
         leopart.transfer.transfer_to_function(
-            u[name], ptcls, ptcls.field("v"))
+            u[name], ptcls, ptcls.property("v"))
 
     # Storage order changes results only by rounding. The projection sums
     # over a cell's particles in storage order to assemble its least
@@ -485,16 +485,16 @@ def test_transfer_independent_of_particle_order(cell_type, k, dtype):
     # Interpolating back gives each particle the same value, whatever
     # its position in storage
     for ptcls in (ptcls_a, ptcls_b):
-        ptcls.add_field("vh", [1])
+        ptcls.add_property("vh", [1])
         leopart.transfer.transfer_to_particles(
-            ptcls, ptcls.field("vh"), u["a"])
+            ptcls, ptcls.property("vh"), u["a"])
     # Match the particles of a and b by position
-    order_a = np.lexsort(ptcls_a.x().data().T)
-    order_b = np.lexsort(ptcls_b.x().data().T)
-    assert np.array_equal(ptcls_a.x().data()[order_a],
-                          ptcls_b.x().data()[order_b])
-    vh_a = ptcls_a.field("vh").data()[order_a, 0]
-    vh_b = ptcls_b.field("vh").data()[order_b, 0]
+    order_a = np.lexsort(ptcls_a.x.array.T)
+    order_b = np.lexsort(ptcls_b.x.array.T)
+    assert np.array_equal(ptcls_a.x.array[order_a],
+                          ptcls_b.x.array[order_b])
+    vh_a = ptcls_a.property("vh").array[order_a, 0]
+    vh_b = ptcls_b.property("vh").array[order_b, 0]
     assert_on_all_ranks(
         mesh.comm,
         np.allclose(vh_a, vh_b, rtol=rtol_interpolation, atol=1e-14),

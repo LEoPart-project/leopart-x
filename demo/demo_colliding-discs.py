@@ -61,11 +61,11 @@ pprint(f"num particles: {np.count_nonzero(in_disc)}")
 volume = 1.0 / (4 * n**2)
 
 # The discs move towards each other, undeformed
-ptcls.add_field("v", [2])
-ptcls.add_field("F", [2, 2])
-ptcls.add_field("stress", [1])
-ptcls.field("v").data()[:, 0] = np.where(in_left[in_disc], 0.25, -0.25)
-ptcls.field("F").data()[:] = np.eye(2).ravel()
+v_property = ptcls.add_property("v", [2])
+F_property = ptcls.add_property("F", [2, 2])
+stress_property = ptcls.add_property("stress", ())
+v_property.array[:, 0] = np.where(in_left[in_disc], 0.25, -0.25)
+F_property.array[:] = np.eye(2)
 
 # The density and elastic parameters. The time step is a fifth of the
 # time that a wave of speed $(E / \rho)^{1/2}$ takes to cross a cell.
@@ -129,9 +129,9 @@ def total(M):
 
 
 def snapshot(t):
-    ptcls.field("stress").interpolate(shear_stress)
+    stress_property.interpolate(shear_stress)
     data = mesh.comm.gather(np.c_[
-        ptcls.x().data()[:, :2], ptcls.field("stress").data()])
+        ptcls.x.array[:, :2], stress_property.array])
     if mesh.comm.rank == 0:
         snapshots.append((t, np.vstack(data)))
 
@@ -150,11 +150,11 @@ for j in range(1, n_steps + 1):
     # The particles keep their velocities and add the mesh's change of
     # them. The mesh's velocity comes from the new ones: updating $F_p$
     # with that of the old ones, before the force, adds energy.
-    ptcls.field("v").interpolate(new_v)
+    v_property.interpolate(new_v)
     assemble(v_h, momentum)
     v_h.x.array[:] /= m_h.x.array
-    ptcls.field("F").interpolate(new_F)
-    ptcls.x().interpolate(new_x)
+    F_property.interpolate(new_F)
+    ptcls.x.interpolate(new_x)
     ptcls.relocate(mesh, tree, global_tree)
 
     if j % (n_steps // 40) == 0:

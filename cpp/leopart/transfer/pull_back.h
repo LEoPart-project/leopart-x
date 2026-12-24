@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <leopart/Field.h>
+#include <leopart/Property.h>
 #include <leopart/common/timing.h>
 #include <leopart/common/utils.h>
 
@@ -55,7 +55,7 @@ public:
   /// @param maxit Maximum Newton iterations on non-affine cells
   /// @throws std::runtime_error if the positions have fewer components
   /// than the mesh's geometric dimension
-  CellPullBack(const dolfinx::mesh::Mesh<U>& mesh, const Field<U>& x,
+  CellPullBack(const dolfinx::mesh::Mesh<U>& mesh, const Property<U>& x,
                double tol = leopart::utils::newton_tol<U>(), int maxit = 15)
       : _cmap(mesh.geometry().cmaps().front()),
         _x_dofmap(mesh.geometry().dofmaps().front()),
@@ -263,7 +263,7 @@ public:
   /// than the mesh's geometric dimension
   TabulatedBatch(const dolfinx::mesh::Mesh<U>& mesh,
                  const dolfinx::fem::FiniteElement<U>& element,
-                 std::span<const std::int32_t> offsets, const Field<U>& x,
+                 std::span<const std::int32_t> offsets, const Property<U>& x,
                  const std::string& timer_name,
                  double tol = leopart::utils::newton_tol<U>(), int maxit = 15)
       : TabulatedBatch(mesh, std::vector{std::cref(element)}, offsets, x,
@@ -282,7 +282,7 @@ public:
       const std::vector<
           std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>&
           elements,
-      std::span<const std::int32_t> offsets, const Field<U>& x,
+      std::span<const std::int32_t> offsets, const Property<U>& x,
       const std::string& timer_name,
       double tol = leopart::utils::newton_tol<U>(), int maxit = 15,
       std::vector<Derivatives> derivatives = {})
@@ -312,7 +312,7 @@ public:
       const std::vector<
           std::reference_wrapper<const dolfinx::fem::FiniteElement<U>>>&
           elements,
-      std::span<const std::int32_t> offsets, const Field<U>& x,
+      std::span<const std::int32_t> offsets, const Property<U>& x,
       const std::string& timer_name, std::vector<Derivatives> derivatives)
       : TabulatedBatch(mesh, elements, offsets, x, timer_name,
                        leopart::utils::newton_tol<U>(), 15,
@@ -540,21 +540,21 @@ void check_scalar_basis(const dolfinx::fem::FiniteElement<U>& element,
   }
 }
 
-/// Throw unless a particle field has one component for each block of
+/// Throw unless a particle property has one component for each block of
 /// an element
 ///
 /// @param element The element
-/// @param field The particle field
+/// @param property The particle property
 template <std::floating_point T, std::floating_point U>
-void check_field_value_size(const dolfinx::fem::FiniteElement<U>& element,
-                            const Field<T>& field)
+void check_property_value_size(const dolfinx::fem::FiniteElement<U>& element,
+                               const Property<T>& property)
 {
   const int block_size = element.block_size();
-  if (field.value_size() != static_cast<std::size_t>(block_size))
+  if (property.value_size() != static_cast<std::size_t>(block_size))
   {
     throw std::runtime_error(
-        "Particle field \"" + field.name + "\" has value size "
-        + std::to_string(field.value_size())
+        "Particle property \"" + property.name + "\" has value size "
+        + std::to_string(property.value_size())
         + ", which does not match the function space's value size "
         + std::to_string(block_size) + ".");
   }

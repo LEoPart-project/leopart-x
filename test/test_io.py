@@ -60,9 +60,9 @@ def read_step(filename, step):
     return data, float(grid.find("Time").attrib["Value"])
 
 
-field_types = {"f64": (np.float64, 1), "f32": (np.float32, 2),
-               "i32": (np.int32, 3), "i64": (np.int64, 1),
-               "i8": (np.int8, 4)}
+property_types = {"f64": (np.float64, 1), "f32": (np.float32, 2),
+                  "i32": (np.int32, 3), "i64": (np.int64, 1),
+                  "i8": (np.int8, 4)}
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -77,30 +77,30 @@ def test_xdmf_output(tempdir, dtype, gdim):
         x = np.c_[x, np.zeros_like(x[:, 0])]
     x = np.ascontiguousarray(x[:, :gdim])
     ptcls = leopart.Particles(comm, x, p2c)
-    for name, (field_dtype, value_size) in field_types.items():
-        ptcls.add_field(name, [value_size], field_dtype)
+    for name, (property_dtype, value_size) in property_types.items():
+        ptcls.add_property(name, [value_size], property_dtype)
 
-    def set_fields(scale):
+    def set_properties(scale):
         # Values identifying the particle and the component
-        ids = ptcls.global_ids()
-        for name, (_, value_size) in field_types.items():
-            ptcls.field(name).data()[:] = scale * (
+        ids = ptcls.global_ids
+        for name, (_, value_size) in property_types.items():
+            ptcls.property(name).array[:] = scale * (
                 (ids[:, None] % 30) + np.arange(value_size)[None, :] - 3)
 
-    # Two steps at the same time, and one with no fields
+    # Two steps at the same time, and one with no properties
     filename = pathlib.Path(tempdir) / "particles.xdmf"
-    names = list(field_types)
+    names = list(property_types)
     expected = []
     with leopart.io.XDMFParticlesFile(comm, filename) as fi:
         for step, (t, scale, step_names) in enumerate(
                 [(0.25, 1, names), (0.25, 2, names[::2]), (1.0, 3, [])]):
-            set_fields(scale)
+            set_properties(scale)
             fi.write_particles(ptcls, t, step_names)
             assert fi.step_count == step + 1
-            data = {name: gather(comm, ptcls.field(name).data())
+            data = {name: gather(comm, ptcls.property(name).array)
                     for name in step_names}
-            data["x"] = gather(comm, ptcls.x().data())
-            data["global_ids"] = gather(comm, ptcls.global_ids())
+            data["x"] = gather(comm, ptcls.x.array)
+            data["global_ids"] = gather(comm, ptcls.global_ids)
             expected.append((data, t))
 
     if comm.rank != 0:
@@ -115,11 +115,11 @@ def test_xdmf_output(tempdir, dtype, gdim):
         assert written["x"].shape[1] == gdim
         assert written["global_ids"].dtype == np.int64
         for name, values in data.items():
-            if name in field_types:
+            if name in property_types:
                 # int8 is written as int32
-                field_dtype = field_types[name][0]
+                property_dtype = property_types[name][0]
                 assert written[name].dtype == (
-                    np.int32 if field_dtype == np.int8 else field_dtype)
+                    np.int32 if property_dtype == np.int8 else property_dtype)
             assert np.array_equal(
                 written[name], values.reshape(written[name].shape))
 
@@ -130,8 +130,8 @@ def test_xdmf_output_empty_processes(tempdir):
     n = 7 if comm.rank == 0 else 0
     x = np.arange(3.0 * n).reshape((n, 3))
     ptcls = leopart.Particles(comm, x, np.zeros(n, dtype=np.int32))
-    ptcls.add_field("v", [3])
-    ptcls.field("v").data()[:] = -x
+    ptcls.add_property("v", [3])
+    ptcls.property("v").array[:] = -x
 
     filename = pathlib.Path(tempdir) / "particles.xdmf"
     fi = leopart.io.XDMFParticlesFile(comm, filename, "w")

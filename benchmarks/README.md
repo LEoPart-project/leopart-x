@@ -12,7 +12,7 @@ show its gain, or at least no loss, here.
 | `bench_relocate.py` | moving particles, then `relocate` (`--method walk`) or `relocate_bbox` (`--method bbox`), with `--motion small` or `reflect` |
 | `bench_rk.py` | one explicit Runge–Kutta step (`--rk-order 1` to `4`), with `--low-storage` by the low-storage method of that order |
 | `bench_balance.py` | `balance_particles_per_cell`, filling `--fraction` of the cells from half the particles of the others and cutting the same fraction down from twice as many; `--fraction 0` is a call that finds every cell within the bounds |
-| `bench_particle_assembly.py` | `leopart.forms` onto a scalar DG function space (`--space CG` for a continuous one): `assemble_matrix` (`--term matrix`), `assemble_vector` (`--term vector`), or DOLFINx's assembly of a `dx` mass matrix into the same matrix (`--term dx`), which is what insertion alone costs. With `--form compiled` the matrix and the vector are assembled from UFL forms compiled by `leopart.forms.form`, in place of the kernels written by hand (`mass_form` and `load_form`), and `--integrand function` or `--integrand gradient` puts a function of the space, or the square of its gradient, in their integrands. The particles and field are those of `bench_project.py`, so the records compare with the local projection's |
+| `bench_particle_assembly.py` | `leopart.forms` onto a scalar DG function space (`--space CG` for a continuous one): `assemble_matrix` (`--term matrix`), `assemble_vector` (`--term vector`), or DOLFINx's assembly of a `dx` mass matrix into the same matrix (`--term dx`), which is what insertion alone costs. With `--form compiled` the matrix and the vector are assembled from UFL forms compiled by `leopart.forms.form`, in place of the kernels written by hand (`mass_form` and `load_form`), and `--integrand function` or `--integrand gradient` puts a function of the space, or the square of its gradient, in their integrands. The particles and property are those of `bench_project.py`, so the records compare with the local projection's |
 
 ## Running
 
@@ -27,13 +27,13 @@ own process, prints a summary table and writes all results to one JSON
 file. Use `--benchmarks`, `--cell-types`, `--size`, `--degree`,
 `--dtypes` and `--repeats` to choose what runs. `--dtypes float32
 float64` runs each benchmark with both geometry dtypes, which set the
-dtype of the mesh, the particles' positions, their fields and the
+dtype of the mesh, the particles' positions, their properties and the
 functions; the default is float64 only. A single benchmark can also be
 run directly, with more options:
 
 ```bash
 mpirun -np 4 python3 benchmarks/bench_relocate.py --cell-type hexahedron \
-    --n 48 --ppc 20 --motion reflect --num-fields 5
+    --n 48 --ppc 20 --motion reflect --num-properties 5
 ```
 
 Mesh sizes are presets of cells per direction of the unit square or cube:

@@ -37,7 +37,7 @@ class XDMFParticlesFile:
         `filename` names the XDMF file, and the HDF5 file is beside it
         with the suffix `.h5`. Each write adds a group `/Step<n>`, n = 0,
         1, ..., to the HDF5 file, holding the datasets `x`, `global_ids`
-        and `fields/<name>`, with a row per particle.
+        and `properties/<name>`, with a row per particle.
 
         Collective. The file must be closed with `close`, on every
         process, or used as a context manager; it is not closed when
@@ -94,21 +94,21 @@ class XDMFParticlesFile:
             self,
             particles: Particles,
             t: float,
-            field_names: typing.Sequence[str] = ()) -> None:
+            property_names: typing.Sequence[str] = ()) -> None:
         """
         Write the particles' positions and global IDs, and the named
-        fields, as the next step. Collective.
+        properties, as the next step. Collective.
 
-        An int8 field is written as int32.
+        An int8 property is written as int32.
 
         Args:
             particles: Particles to write
             t: Time of the step
-            field_names: Names of the fields to write
+            property_names: Names of the properties to write
         """
         group = f"/Step{self.step_count}"
         num_global = leopart.cpp.write_particles_hdf5(
-            self._h5, group, particles._cpp_object, list(field_names))
+            self._h5, group, particles._cpp_object, list(property_names))
         self.step_count += 1
 
         if self.comm.rank != 0:
@@ -125,10 +125,10 @@ class XDMFParticlesFile:
         topology.attrib["NumberOfElements"] = str(num_global)
         topology.attrib["NodesPerElement"] = "1"
 
-        x = particles.x()
+        x = particles.x
         geometry = ET.SubElement(grid, "Geometry")
         geometry.attrib["GeometryType"] = "XY" if x.value_size == 2 else "XYZ"
-        _data_item(geometry, num_global, x.value_size, x.data().dtype,
+        _data_item(geometry, num_global, x.value_size, x.array.dtype,
                    f"{h5_group}/x")
 
         def add_attribute(name: str, value_size: int, dtype: np.dtype,
@@ -142,12 +142,12 @@ class XDMFParticlesFile:
 
         add_attribute("global_ids", 1, np.dtype(np.int64),
                       f"{h5_group}/global_ids")
-        for name in field_names:
-            field = particles.field(name)
-            dtype = field.data().dtype
+        for name in property_names:
+            prop = particles.property(name)
+            dtype = prop.array.dtype
             if dtype == np.int8:
                 dtype = np.dtype(np.int32)
-            add_attribute(name, field.value_size, dtype,
-                          f"{h5_group}/fields/{name}")
+            add_attribute(name, prop.value_size, dtype,
+                          f"{h5_group}/properties/{name}")
 
         self._write_xml()

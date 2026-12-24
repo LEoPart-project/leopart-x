@@ -58,7 +58,7 @@ def test_relocate_single_particle_per_process(cell_type, dtype, relocation):
     num_expected = 4 if mesh.geometry.dim == 2 else 8
     num_expected *= mesh.comm.size
     global_num_valid_p = mesh.comm.allreduce(
-        ptcls.num_particles(), op=MPI.SUM)
+        ptcls.num_particles, op=MPI.SUM)
     assert global_num_valid_p == num_expected
 
 
@@ -100,8 +100,8 @@ def reflect(x, gdim, h):
 def check_particles_in_their_cells(mesh, ptcls):
     """Each particle is in its cell, in the cell's reference coordinates
     and up to relocation's tolerance there"""
-    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
-    dist = reference_distance(mesh, cells, ptcls.x().data())
+    cells = np.asarray(ptcls.particle_to_cell, dtype=np.int32)
+    dist = reference_distance(mesh, cells, ptcls.x.array)
     assert np.all(dist <= containment_tol(mesh))
 
 
@@ -117,13 +117,13 @@ def test_relocate_walks_to_every_particle(cell_type, dtype, num_cells):
     mesh = create_local_mesh(cell_type, dtype, n)
     x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
     ptcls = leopart.Particles(mesh.comm, x, cells)
-    num_particles = ptcls.num_particles()
+    num_particles = ptcls.num_particles
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     xp[:] = step(num_cells)(xp, mesh.geometry.dim, 1.0 / n)
     assert ptcls.relocate(mesh, tree, global_tree) == 0
-    assert ptcls.num_particles() == num_particles
+    assert ptcls.num_particles == num_particles
     check_particles_in_their_cells(mesh, ptcls)
 
 
@@ -137,14 +137,14 @@ def test_relocate_walks_far_from_the_origin(cell_type, dtype):
     mesh = create_local_mesh(cell_type, dtype, n, origin)
     x, cells = leopart.generation.mesh_fill(mesh, 20, seed=1)
     ptcls = leopart.Particles(mesh.comm, x, cells)
-    num_particles = ptcls.num_particles()
+    num_particles = ptcls.num_particles
 
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     xp[:] = origin + step(1.0)(xp - dtype(origin), mesh.geometry.dim,
                                1.0 / n)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     assert ptcls.relocate(mesh, tree, global_tree) == 0
-    assert ptcls.num_particles() == num_particles
+    assert ptcls.num_particles == num_particles
     check_particles_in_their_cells(mesh, ptcls)
 
 
@@ -158,17 +158,17 @@ def test_relocate_falls_back_after_long_walks(cell_type, dtype):
     mesh = create_local_mesh(cell_type, dtype, n)
     x, cells = leopart.generation.mesh_fill(mesh, 2, seed=1)
     ptcls = leopart.Particles(mesh.comm, x, cells)
-    num_particles = ptcls.num_particles()
+    num_particles = ptcls.num_particles
 
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     xp[:] = reflect(xp, mesh.geometry.dim, 1.0 / n)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     assert ptcls.relocate(mesh, tree, global_tree) > 0
-    assert ptcls.num_particles() == num_particles
+    assert ptcls.num_particles == num_particles
     check_particles_in_their_cells(mesh, ptcls)
 
 
-FIELD_DTYPES = [np.float64, np.float32, np.int8, np.int32, np.int64]
+PROPERTY_DTYPES = [np.float64, np.float32, np.int8, np.int32, np.int64]
 
 
 def all_ranks(comm, local_ok):
@@ -178,9 +178,9 @@ def all_ranks(comm, local_ok):
     return comm.allreduce(bool(local_ok), op=MPI.LAND)
 
 
-def field_values(ids, dtype):
-    """Values of a field with two components, derived from the particles'
-    global IDs, which fit in every field dtype"""
+def property_values(ids, dtype):
+    """Values of a property with two components, derived from the particles'
+    global IDs, which fit in every property dtype"""
     return np.c_[ids % 100, ids % 7].astype(dtype)
 
 
@@ -198,37 +198,38 @@ def test_relocate_hands_over_between_processes(cell_type, dtype, num_cells):
     comm = mesh.comm
     x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    ids = np.asarray(ptcls.global_ids())
-    for i, fdtype in enumerate(FIELD_DTYPES):
-        ptcls.add_field(f"f{i}", [2], fdtype)
-        ptcls.field(f"f{i}").data()[:] = field_values(ids, fdtype)
-    ptcls.add_field("rank", [1], np.int32)
-    ptcls.field("rank").data()[:] = comm.rank
+    ids = np.asarray(ptcls.global_ids)
+    for i, fdtype in enumerate(PROPERTY_DTYPES):
+        ptcls.add_property(f"f{i}", [2], fdtype)
+        ptcls.property(f"f{i}").array[:] = property_values(ids, fdtype)
+    ptcls.add_property("rank", [1], np.int32)
+    ptcls.property("rank").array[:] = comm.rank
     ids_before = np.sort(np.concatenate(comm.allgather(ids)))
 
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     xp[:] = step(num_cells)(xp, mesh.geometry.dim, 1.0 / n)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     num_fallback = comm.allreduce(
         ptcls.relocate(mesh, tree, global_tree), op=MPI.SUM)
     assert num_fallback == 0
 
-    ids = np.asarray(ptcls.global_ids())
+    ids = np.asarray(ptcls.global_ids)
     ids_after = np.sort(np.concatenate(comm.allgather(ids)))
     assert np.array_equal(ids_after, ids_before)
     assert all_ranks(comm, all(
-        np.array_equal(ptcls.field(f"f{i}").data(), field_values(ids, fdtype))
-        for i, fdtype in enumerate(FIELD_DTYPES)))
+        np.array_equal(ptcls.property(f"f{i}").array,
+                       property_values(ids, fdtype))
+        for i, fdtype in enumerate(PROPERTY_DTYPES)))
 
-    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
-    xp = ptcls.x().data()
+    cells = np.asarray(ptcls.particle_to_cell, dtype=np.int32)
+    xp = ptcls.x.array
     if mesh.geometry.dim == 2:
         xp = np.c_[xp, np.zeros(xp.shape[0], dtype=xp.dtype)]
     dist2 = dolfinx.geometry.squared_distance(mesh, tdim, cells, xp)
     assert all_ranks(comm, np.all(dist2 < 1e-12))
 
     # Particles did change process, and were not just found locally
-    num_moved = np.count_nonzero(ptcls.field("rank").data() != comm.rank)
+    num_moved = np.count_nonzero(ptcls.property("rank").array != comm.rank)
     if comm.size > 1:
         assert comm.allreduce(num_moved, op=MPI.SUM) > 0
 
@@ -252,20 +253,20 @@ def test_relocate_hands_over_and_falls_back_together(cell_type, dtype,
     gdim = mesh.geometry.dim
     x, cells = leopart.generation.mesh_fill(mesh, 2, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    ids = np.asarray(ptcls.global_ids())
-    for i, fdtype in enumerate(FIELD_DTYPES):
-        ptcls.add_field(f"f{i}", [2], fdtype)
-        ptcls.field(f"f{i}").data()[:] = field_values(ids, fdtype)
-    ptcls.add_field("rank", [1], np.int32)
-    ptcls.field("rank").data()[:] = comm.rank
-    ptcls.add_field("cell", [1], np.int32)
-    ptcls.field("cell").data()[:, 0] = ptcls.particle_to_cell()
+    ids = np.asarray(ptcls.global_ids)
+    for i, fdtype in enumerate(PROPERTY_DTYPES):
+        ptcls.add_property(f"f{i}", [2], fdtype)
+        ptcls.property(f"f{i}").array[:] = property_values(ids, fdtype)
+    ptcls.add_property("rank", [1], np.int32)
+    ptcls.property("rank").array[:] = comm.rank
+    ptcls.add_property("cell", [1], np.int32)
+    ptcls.property("cell").array[:, 0] = ptcls.particle_to_cell
     ids_before = np.sort(np.concatenate(comm.allgather(ids)))
 
     idle = ids % 3 == 0 if subset else np.zeros(ids.shape, dtype=bool)
     far = (ids % 2 == 0) & ~idle
     near = (ids % 2 == 1) & ~idle
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     xp[far] = reflect(xp[far], gdim, 1.0 / n)
     xp[near] = step(1.0)(xp[near], gdim, 1.0 / n)
     near_ids = ids[near]
@@ -278,15 +279,16 @@ def test_relocate_hands_over_and_falls_back_together(cell_type, dtype,
         num_fallback = ptcls.relocate(mesh, tree, global_tree)
     assert comm.allreduce(num_fallback, op=MPI.SUM) > 0
 
-    ids = np.asarray(ptcls.global_ids())
+    ids = np.asarray(ptcls.global_ids)
     ids_after = np.sort(np.concatenate(comm.allgather(ids)))
     assert np.array_equal(ids_after, ids_before)
     assert all_ranks(comm, all(
-        np.array_equal(ptcls.field(f"f{i}").data(), field_values(ids, fdtype))
-        for i, fdtype in enumerate(FIELD_DTYPES)))
+        np.array_equal(ptcls.property(f"f{i}").array,
+                       property_values(ids, fdtype))
+        for i, fdtype in enumerate(PROPERTY_DTYPES)))
 
-    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
-    xp = ptcls.x().data()
+    cells = np.asarray(ptcls.particle_to_cell, dtype=np.int32)
+    xp = ptcls.x.array
     if gdim == 2:
         xp = np.c_[xp, np.zeros(xp.shape[0], dtype=xp.dtype)]
     dist2 = dolfinx.geometry.squared_distance(mesh, tdim, cells, xp)
@@ -294,8 +296,8 @@ def test_relocate_hands_over_and_falls_back_together(cell_type, dtype,
 
     if subset:
         idle = ids % 3 == 0
-        stayed = ptcls.field("rank").data()[idle, 0] == comm.rank
-        same_cell = cells[idle] == ptcls.field("cell").data()[idle, 0]
+        stayed = ptcls.property("rank").array[idle, 0] == comm.rank
+        same_cell = cells[idle] == ptcls.property("cell").array[idle, 0]
         assert all_ranks(comm, np.all(stayed) and np.all(same_cell))
 
     # Some process handed particles over and fell back in the same call.
@@ -316,16 +318,16 @@ def test_relocate_warns_once_on_mesh_without_ghost_cells(capfd):
     comm = mesh.comm
     x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     num_fallback = 0
     for _ in range(2):
-        xp = ptcls.x().data()
+        xp = ptcls.x.array
         xp[:] = step(1.0)(xp, mesh.geometry.dim, 1.0 / n)
         num_fallback += comm.allreduce(
             ptcls.relocate(mesh, tree, global_tree), op=MPI.SUM)
-    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
+    assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) \
         == num_particles
     assert (num_fallback > 0) == (comm.size > 1)
 
@@ -348,14 +350,14 @@ def test_relocate_keeps_particles_on_their_cells_vertices(cell_type, dtype):
     cells = np.repeat(np.arange(dofmap.shape[0], dtype=np.int32),
                       dofmap.shape[1])
     ptcls = leopart.Particles(mesh.comm, x, cells)
-    ptcls.add_field("cell", [1], np.int32)
-    ptcls.field("cell").data()[:, 0] = ptcls.particle_to_cell()
+    ptcls.add_property("cell", [1], np.int32)
+    ptcls.property("cell").array[:, 0] = ptcls.particle_to_cell
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     assert ptcls.relocate(mesh, tree, global_tree) == 0
-    assert ptcls.num_particles() == cells.size
-    assert np.array_equal(ptcls.particle_to_cell(),
-                          ptcls.field("cell").data()[:, 0])
+    assert ptcls.num_particles == cells.size
+    assert np.array_equal(ptcls.particle_to_cell,
+                          ptcls.property("cell").array[:, 0])
 
 
 @pytest.mark.parametrize("off_plane", [0.5, 1e-9])
@@ -372,27 +374,27 @@ def test_relocate_deletes_particles_leaving_the_mesh(cell_type, dtype,
         # plane of the mesh
         x = np.c_[x, np.zeros(x.shape[0], dtype=dtype)]
     ptcls = leopart.Particles(mesh.comm, x, cells)
-    ptcls.add_field("leaves", [1], np.int8)
+    ptcls.add_property("leaves", [1], np.int8)
 
     # Every third particle leaves the mesh through the boundary. In 2D,
     # every fifth that stays leaves the plane instead, by however little:
     # a mesh in the plane z = 0 contains no point off it.
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     leaves = np.arange(xp.shape[0]) % 3 == 0
     xp[leaves, 0] += 2.0
     if gdim == 2:
         lifted = ~leaves & (np.arange(xp.shape[0]) % 5 == 0)
         xp[lifted, 2] = off_plane
         leaves |= lifted
-    ptcls.field("leaves").data()[:, 0] = leaves
+    ptcls.property("leaves").array[:, 0] = leaves
     num_staying = mesh.comm.allreduce(np.count_nonzero(~leaves), op=MPI.SUM)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     getattr(ptcls, relocation)(mesh, tree, global_tree)
 
-    assert mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
+    assert mesh.comm.allreduce(ptcls.num_particles, op=MPI.SUM) \
         == num_staying
-    assert not np.any(ptcls.field("leaves").data())
+    assert not np.any(ptcls.property("leaves").array)
 
 
 @pytest.mark.parametrize("scale", [1e-3, 1.0, 1e3])
@@ -456,15 +458,15 @@ def test_relocate_tolerance_is_relative_to_cell_size(cell_type, dtype,
         xp, kept = xp[:0], kept[:0]
     ptcls = leopart.Particles(comm, np.ascontiguousarray(xp),
                               np.zeros(xp.shape[0], dtype=np.int32))
-    ptcls.add_field("kept", [1], np.int8)
-    ptcls.field("kept").data()[:, 0] = kept
+    ptcls.add_property("kept", [1], np.int8)
+    ptcls.property("kept").array[:, 0] = kept
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     getattr(ptcls, relocation)(mesh, tree, global_tree)
 
-    num_kept = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    num_kept = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
     assert num_kept == on_boundary.shape[0]
-    assert all_ranks(comm, np.all(ptcls.field("kept").data() == 1))
+    assert all_ranks(comm, np.all(ptcls.property("kept").array == 1))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -488,21 +490,21 @@ def test_relocate_rejects_manifold_mesh(dtype):
     xp = np.array([[0.25, 0.25, 0.0], [0.25, 0.25, -0.5]], dtype=dtype)
     ptcls = leopart.Particles(mesh.comm, xp, np.zeros(2, dtype=np.int32))
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
-    pidxs = np.arange(ptcls.num_particles(), dtype=np.int32)
+    pidxs = np.arange(ptcls.num_particles, dtype=np.int32)
     with pytest.raises(ValueError, match="relocate_bbox"):
         ptcls.relocate(mesh, tree, global_tree)
     with pytest.raises(ValueError, match="relocate_bbox"):
         ptcls.relocate(mesh, tree, global_tree, pidxs)
-    assert ptcls.num_particles() == 2
+    assert ptcls.num_particles == 2
 
     ptcls.relocate_bbox(mesh, tree, global_tree)
-    assert mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
+    assert mesh.comm.allreduce(ptcls.num_particles, op=MPI.SUM) \
         == mesh.comm.size
 
     # rk relocating with relocate raises too; with a callback it takes
     # relocate_bbox
     tableau = leopart.advect.tableaus.order1.forward_euler()
-    tableau.check_and_create_fields(ptcls)
+    tableau.check_and_create_properties(ptcls)
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (3,)))
     u = dolfinx.fem.Function(V, dtype=dtype)
     with pytest.raises(ValueError, match="relocate_bbox"):
@@ -512,7 +514,7 @@ def test_relocate_rejects_manifold_mesh(dtype):
         ptcls, tableau, lambda t: u,
         lambda p: p.relocate_bbox(mesh, tree, global_tree),
         0.0, 0.0)
-    assert mesh.comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
+    assert mesh.comm.allreduce(ptcls.num_particles, op=MPI.SUM) \
         == mesh.comm.size
 
 
@@ -611,14 +613,14 @@ def test_relocate_bbox_communicator_gains_processes_until_dropped(dtype):
     def builds(point):
         # Send one particle from process 0 to the candidates of point
         ptcls.delete_particles(
-            np.arange(ptcls.num_particles(), dtype=np.int32))
+            np.arange(ptcls.num_particles, dtype=np.int32))
         num_new = int(comm.rank == 0)
         ptcls.add_particles(
             np.tile(point, (num_new, 1)).astype(dtype),
             np.zeros(num_new, dtype=np.int32))
         before = timer_count(NEIGHBOURHOOD)
         ptcls.relocate_bbox(mesh, tree, global_tree)
-        assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == 1
+        assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) == 1
         return timer_count(NEIGHBOURHOOD) - before
 
     assert builds(points[0]) == 1
@@ -664,7 +666,7 @@ def test_relocate_bbox_searches_the_trees_it_is_given(cell_type, dtype):
                            dtype=dtype),
             np.zeros(int(last), dtype=np.int32))
         ptcls.relocate_bbox(mesh, *trees)
-        assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
+        assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) \
             == num_found
         check_particles_in_their_cells(mesh, ptcls)
 
@@ -684,8 +686,8 @@ def test_relocate_bbox_sends_particles_with_their_data(cell_type, dtype):
     gdim = mesh.geometry.dim
     ptcls = leopart.Particles(comm, np.empty((0, gdim), dtype=dtype),
                               np.empty(0, dtype=np.int32))
-    for i, fdtype in enumerate(FIELD_DTYPES):
-        ptcls.add_field(f"f{i}", [2], fdtype)
+    for i, fdtype in enumerate(PROPERTY_DTYPES):
+        ptcls.add_property(f"f{i}", [2], fdtype)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     ptcls.relocate_bbox(mesh, tree, global_tree)
 
@@ -693,25 +695,25 @@ def test_relocate_bbox_sends_particles_with_their_data(cell_type, dtype):
     num_new = 50
     ptcls.add_particles(rng.random((num_new, gdim)).astype(dtype),
                         np.zeros(num_new, dtype=np.int32))
-    ids = np.asarray(ptcls.global_ids())
-    for i, fdtype in enumerate(FIELD_DTYPES):
-        ptcls.field(f"f{i}").data()[:] = field_values(ids, fdtype)
+    ids = np.asarray(ptcls.global_ids)
+    for i, fdtype in enumerate(PROPERTY_DTYPES):
+        ptcls.property(f"f{i}").array[:] = property_values(ids, fdtype)
     ids_before = np.sort(np.concatenate(comm.allgather(ids)))
 
     def relocate_and_check():
         ptcls.relocate_bbox(mesh, tree, global_tree)
-        ids = np.asarray(ptcls.global_ids())
+        ids = np.asarray(ptcls.global_ids)
         ids_after = np.sort(np.concatenate(comm.allgather(ids)))
         assert np.array_equal(ids_after, ids_before)
         assert all_ranks(comm, all(
-            np.array_equal(ptcls.field(f"f{i}").data(),
-                           field_values(ids, fdtype))
-            for i, fdtype in enumerate(FIELD_DTYPES)))
+            np.array_equal(ptcls.property(f"f{i}").array,
+                           property_values(ids, fdtype))
+            for i, fdtype in enumerate(PROPERTY_DTYPES)))
         check_particles_in_their_cells(mesh, ptcls)
 
     relocate_and_check()
     for extent in [0.2, 1.0]:
-        xp = ptcls.x().data()
+        xp = ptcls.x.array
         xp[:] = extent * rng.random(xp.shape)
         relocate_and_check()
 
@@ -762,36 +764,37 @@ def test_relocate_refined_moves_particles_into_child_cells(
     comm = mesh.comm
     x, cells = leopart.generation.mesh_fill(mesh, 5, seed=comm.rank)
     ptcls = leopart.Particles(comm, x, cells)
-    for i, fdtype in enumerate(FIELD_DTYPES):
-        ptcls.add_field(f"f{i}", [2], fdtype)
-    ids = np.asarray(ptcls.global_ids()).copy()
-    for i, fdtype in enumerate(FIELD_DTYPES):
-        ptcls.field(f"f{i}").data()[:] = field_values(ids, fdtype)
-    cell_of_id = dict(zip(ids, np.asarray(ptcls.particle_to_cell())))
-    x_of_id = dict(zip(ids, ptcls.x().data().copy()))
+    for i, fdtype in enumerate(PROPERTY_DTYPES):
+        ptcls.add_property(f"f{i}", [2], fdtype)
+    ids = np.asarray(ptcls.global_ids).copy()
+    for i, fdtype in enumerate(PROPERTY_DTYPES):
+        ptcls.property(f"f{i}").array[:] = property_values(ids, fdtype)
+    cell_of_id = dict(zip(ids, np.asarray(ptcls.particle_to_cell)))
+    x_of_id = dict(zip(ids, ptcls.x.array.copy()))
 
     mesh1, parent_cell, parent = refine(mesh, uniform)
     ptcls.relocate_refined(mesh1, parent_cell)
 
-    ids1 = np.asarray(ptcls.global_ids())
-    cells1 = np.asarray(ptcls.particle_to_cell())
+    ids1 = np.asarray(ptcls.global_ids)
+    cells1 = np.asarray(ptcls.particle_to_cell)
     assert all_ranks(comm, np.array_equal(np.sort(ids1), np.sort(ids)))
     assert all_ranks(comm, all(
-        np.array_equal(ptcls.field(f"f{i}").data(), field_values(ids1, fdtype))
-        for i, fdtype in enumerate(FIELD_DTYPES)))
+        np.array_equal(ptcls.property(f"f{i}").array,
+                       property_values(ids1, fdtype))
+        for i, fdtype in enumerate(PROPERTY_DTYPES)))
     assert all_ranks(comm, np.array_equal(
-        ptcls.x().data(), np.array([x_of_id[i] for i in ids1]).reshape(
-            ptcls.x().data().shape)))
+        ptcls.x.array, np.array([x_of_id[i] for i in ids1]).reshape(
+            ptcls.x.array.shape)))
     assert all_ranks(comm, np.array_equal(
         parent[cells1], [cell_of_id[i] for i in ids1]))
-    assert all_ranks(comm, ptcls.num_cells()
+    assert all_ranks(comm, ptcls.num_cells
                      == mesh1.topology.index_map(tdim).size_local)
     check_particles_in_their_cells(mesh1, ptcls)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh1)
     assert ptcls.relocate(mesh1, tree, global_tree) == 0
     assert all_ranks(comm, np.array_equal(
-        np.asarray(ptcls.particle_to_cell()), cells1))
+        np.asarray(ptcls.particle_to_cell), cells1))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -818,18 +821,18 @@ def test_relocate_refined_keeps_particles_on_child_boundaries(cell_type,
     x = np.concatenate(xs).astype(dtype)
     cells = np.concatenate(cells)
     ptcls = leopart.Particles(mesh.comm, x, cells)
-    ids = np.asarray(ptcls.global_ids()).copy()
-    cell_of_id = np.asarray(ptcls.particle_to_cell()).copy()[np.argsort(ids)]
+    ids = np.asarray(ptcls.global_ids).copy()
+    cell_of_id = np.asarray(ptcls.particle_to_cell).copy()[np.argsort(ids)]
 
     mesh1, parent_cell, parent = refine(mesh, uniform=True)
     ptcls.relocate_refined(mesh1, parent_cell)
 
-    ids1 = np.asarray(ptcls.global_ids())
+    ids1 = np.asarray(ptcls.global_ids)
     assert np.array_equal(np.sort(ids1), np.sort(ids))
-    cells1 = np.asarray(ptcls.particle_to_cell())
+    cells1 = np.asarray(ptcls.particle_to_cell)
     assert np.array_equal(parent[cells1], cell_of_id[ids1 - ids.min()])
 
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     assigned = reference_distance(mesh1, cells1, xp)
     least = np.full(len(cells1), np.inf)
     for child in range(len(parent)):
@@ -867,8 +870,8 @@ def test_relocate_refined_on_manifold_mesh(dtype):
     mesh1, parent_cell, _ = refine(mesh, uniform=True)
     ptcls.relocate_refined(mesh1, parent_cell)
 
-    assert ptcls.num_particles() == num_cells
-    cells1 = np.asarray(ptcls.particle_to_cell())
-    x1 = ptcls.x().data()
+    assert ptcls.num_particles == num_cells
+    cells1 = np.asarray(ptcls.particle_to_cell)
+    x1 = ptcls.x.array
     dist = dolfinx.geometry.squared_distance(mesh1, 2, cells1, x1)
     assert np.all(dist <= 1e-12)

@@ -74,11 +74,11 @@ void declare_generation(nb::module_& m)
              functions,
            leopart::generation::CellKey key)
         {
-          std::vector<leopart::balance::FieldFunction<T>> field_functions;
+          std::vector<leopart::balance::PropertyFunction<T>> property_functions;
           for (const auto& [name, f] : functions)
-            field_functions.emplace_back(pax.field_handle(name), f);
+            property_functions.emplace_back(pax.property_handle(name), f);
           return leopart::balance::particles_per_cell<T>(
-            pax, mesh, np_min, np_max, field_functions, key);
+            pax, mesh, np_min, np_max, property_functions, key);
         },
         nb::arg("particles"), nb::arg("mesh"), nb::arg("np_min"),
         nb::arg("np_max"),

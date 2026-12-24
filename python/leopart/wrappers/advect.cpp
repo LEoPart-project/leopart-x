@@ -146,13 +146,13 @@ void leopart_wrappers::advect(nb::module_& m)
       .def_prop_ro("c", vector_view(&Tableau::c),
                    nb::rv_policy::reference_internal)
       .def_ro("order", &Tableau::order)
-      .def("field_name_xn", &Tableau::field_name_xn)
-      .def("field_name_substep", &Tableau::field_name_substep,
+      .def("property_name_xn", &Tableau::property_name_xn)
+      .def("property_name_substep", &Tableau::property_name_substep,
            nb::arg("substep_n"))
-      .def("check_and_create_fields",
-           &Tableau::check_and_create_fields<float>, nb::arg("particles"))
-      .def("check_and_create_fields",
-           &Tableau::check_and_create_fields<double>, nb::arg("particles"));
+      .def("check_and_create_properties",
+           &Tableau::check_and_create_properties<float>, nb::arg("particles"))
+      .def("check_and_create_properties",
+           &Tableau::check_and_create_properties<double>, nb::arg("particles"));
 
   // Low-storage Runge-Kutta tableau
   using LowStorageTableau = leopart::advect::LowStorageTableau<double>;
@@ -177,12 +177,12 @@ void leopart_wrappers::advect(nb::module_& m)
                    nb::rv_policy::reference_internal)
       .def_ro("order", &LowStorageTableau::order)
       .def_prop_ro("num_stages", &LowStorageTableau::num_stages)
-      .def("field_name_dx", &LowStorageTableau::field_name_dx)
-      .def("check_and_create_fields",
-           &LowStorageTableau::check_and_create_fields<float>,
+      .def("property_name_dx", &LowStorageTableau::property_name_dx)
+      .def("check_and_create_properties",
+           &LowStorageTableau::check_and_create_properties<float>,
            nb::arg("particles"))
-      .def("check_and_create_fields",
-           &LowStorageTableau::check_and_create_fields<double>,
+      .def("check_and_create_properties",
+           &LowStorageTableau::check_and_create_properties<double>,
            nb::arg("particles"));
 
   // Predefined tableaus
