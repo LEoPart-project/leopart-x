@@ -28,10 +28,10 @@ def create_mesh(cell_type, dtype, n):
 def eval_at_particles(f, p):
     """The function at the particles' positions, evaluated by DOLFINx
     point by point."""
-    x = p.x().data()
+    x = p.x.array
     x3 = np.zeros((x.shape[0], 3), dtype=x.dtype)
     x3[:, :x.shape[1]] = x
-    return f.eval(x3, p.particle_to_cell())
+    return f.eval(x3, p.particle_to_cell)
 
 
 FAR_ORIGIN = 100.0
@@ -99,12 +99,12 @@ def test_find_deficient_cells(k, dtype, cell_type, shape):
 
     num_to_delete = 1
     for c in cells_to_cull:
-        offsets = ptcls.cell_offsets()
+        offsets = ptcls.cell_offsets
         np_cell = offsets[c + 1] - offsets[c]
         ptcls.delete_particles(
             np.arange(offsets[c], offsets[c] + num_to_delete,
                       dtype=np.int32))
-        offsets = ptcls.cell_offsets()
+        offsets = ptcls.cell_offsets
         assert offsets[c + 1] - offsets[c] == np_cell - num_to_delete
 
     u = dolfinx.fem.Function(Q, dtype=dtype)
@@ -141,15 +141,15 @@ def test_transfer_to_particles(k, dtype, cell_type, shape):
     u.interpolate(sq_val)
     u.x.scatter_forward()
 
-    p.add_field("v", shape)
-    v = p.field("v")
+    p.add_property("v", shape)
+    v = p.property("v")
 
     # Transfer from function to particles
     leopart.transfer.transfer_to_particles(p, v, u)
 
-    expected = sq_val(p.x().data().T).T
+    expected = sq_val(p.x.array.T).T
     assert np.all(
-        np.isclose(v.data(), expected,
+        np.isclose(v.array, expected,
                    rtol=np.finfo(dtype).eps * 1e2, atol=np.finfo(dtype).eps))
 
 
@@ -204,11 +204,11 @@ def test_transfer_to_particles_matches_eval(element, cell_type, dtype):
 
     x, c = leopart.generation.mesh_fill(mesh, 7, seed=1)
     p = leopart.Particles(mesh.comm, x, c)
-    p.add_field("v", list(Q.value_shape) or [1])
-    leopart.transfer.transfer_to_particles(p, p.field("v"), u)
+    p.add_property("v", list(Q.value_shape) or [1])
+    leopart.transfer.transfer_to_particles(p, p.property("v"), u)
 
     expected = eval_at_particles(u, p)
-    v = p.field("v").data().reshape(expected.shape)
+    v = p.property("v").array.reshape(expected.shape)
     assert np.allclose(
         v, expected, rtol=0.0,
         atol=1000 * np.finfo(dtype).eps * max(1.0, np.abs(expected).max()))
@@ -218,9 +218,9 @@ def test_transfer_to_particles_matches_eval(element, cell_type, dtype):
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
                                        dolfinx.mesh.CellType.hexahedron])
 @pytest.mark.parametrize("element", ELEMENTS)
-def test_accumulate_to_particles_combines_field_and_function(
+def test_accumulate_to_particles_combines_property_and_function(
         element, cell_type, dtype):
-    # a v + b u(x_p) against the two formed apart, with a field of one
+    # a v + b u(x_p) against the two formed apart, with a property of one
     # component more than the function has, which is scaled by a alone
     mesh = deformed_mesh(cell_type, dtype, 4)
     gdim = mesh.geometry.dim
@@ -239,24 +239,24 @@ def test_accumulate_to_particles_combines_field_and_function(
     x, c = leopart.generation.mesh_fill(mesh, 7, seed=1)
     p = leopart.Particles(mesh.comm, x, c)
     value_size = int(np.prod(Q.value_shape, dtype=int))
-    p.add_field("u", [value_size + 1])
-    p.add_field("v", [value_size + 1])
-    leopart.transfer.transfer_to_particles(p, p.field("u"), u)
-    u_p = p.field("u").data().copy()
+    p.add_property("u", [value_size + 1])
+    p.add_property("v", [value_size + 1])
+    leopart.transfer.transfer_to_particles(p, p.property("u"), u)
+    u_p = p.property("u").array.copy()
     v0 = rng.uniform(-1.0, 1.0, u_p.shape).astype(dtype)
     atol = 100 * np.finfo(dtype).eps * max(1.0, np.abs(u_p).max())
 
     a, b = 0.75, -2.5
-    p.field("v").data()[:] = v0
-    leopart.transfer.accumulate_to_particles(p, p.field("v"), a, b, u)
-    assert np.allclose(p.field("v").data(), a * v0 + b * u_p,
+    p.property("v").array[:] = v0
+    leopart.transfer.accumulate_to_particles(p, p.property("v"), a, b, u)
+    assert np.allclose(p.property("v").array, a * v0 + b * u_p,
                        rtol=0.0, atol=atol)
-    assert np.array_equal(p.field("v").data()[:, -1], dtype(a) * v0[:, -1])
+    assert np.array_equal(p.property("v").array[:, -1], dtype(a) * v0[:, -1])
 
-    # A field scaled by zero is not read
-    p.field("v").data()[:] = np.nan
-    leopart.transfer.accumulate_to_particles(p, p.field("v"), 0.0, b, u)
-    assert np.allclose(p.field("v").data(), b * u_p, rtol=0.0, atol=atol)
+    # A property scaled by zero is not read
+    p.property("v").array[:] = np.nan
+    leopart.transfer.accumulate_to_particles(p, p.property("v"), 0.0, b, u)
+    assert np.allclose(p.property("v").array, b * u_p, rtol=0.0, atol=atol)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -273,14 +273,14 @@ def test_transfer_to_particles_far_from_the_origin(dtype, cell_type):
 
     x, c = leopart.generation.mesh_fill(mesh, 10, seed=1)
     p = leopart.Particles(mesh.comm, x, c)
-    p.add_field("v", [1])
-    leopart.transfer.transfer_to_particles(p, p.field("v"), u)
+    p.add_property("v", [1])
+    leopart.transfer.transfer_to_particles(p, p.property("v"), u)
 
     # The errors are up to 12 eps. Evaluated point by point on absolute
     # coordinates they were 100 to 1300 eps, and in float32 on
     # hexahedra the pull-back did not converge.
-    expected = linear_far_from_the_origin(p.x().data(), mesh.topology.dim)
-    assert np.allclose(p.field("v").data()[:, 0], expected,
+    expected = linear_far_from_the_origin(p.x.array, mesh.topology.dim)
+    assert np.allclose(p.property("v").array[:, 0], expected,
                        rtol=0.0, atol=50 * np.finfo(dtype).eps)
 
 
@@ -293,26 +293,26 @@ def test_transfer_to_particles_zeroes_components_past_the_functions():
     u.interpolate(lambda x: np.stack([1.0 + x[0], 2.0 + x[1]]))
     x, c = leopart.generation.mesh_fill(mesh, 3, seed=1)
     p = leopart.Particles(mesh.comm, x, c)
-    p.add_field("v", [3])
-    p.field("v").data()[:] = 7.0
-    leopart.transfer.transfer_to_particles(p, p.field("v"), u)
-    assert np.allclose(p.field("v").data()[:, :2],
-                       p.x().data()[:, :2] + [1.0, 2.0])
-    assert not np.any(p.field("v").data()[:, 2])
+    p.add_property("v", [3])
+    p.property("v").array[:] = 7.0
+    leopart.transfer.transfer_to_particles(p, p.property("v"), u)
+    assert np.allclose(p.property("v").array[:, :2],
+                       p.x.array[:, :2] + [1.0, 2.0])
+    assert not np.any(p.property("v").array[:, 2])
 
 
-@pytest.mark.parametrize(("value_shape", "field_shape"),
+@pytest.mark.parametrize(("value_shape", "property_shape"),
                          [((2,), (1,)), ((2, 2), (3,))])
-def test_transfer_to_particles_rejects_field_too_small(
-        value_shape, field_shape):
+def test_transfer_to_particles_rejects_property_too_small(
+        value_shape, property_shape):
     mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
     Q = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, value_shape))
     u = dolfinx.fem.Function(Q)
     x, c = leopart.generation.mesh_fill(mesh, 3, seed=1)
     p = leopart.Particles(mesh.comm, x, c)
-    p.add_field("v", list(field_shape))
+    p.add_property("v", list(property_shape))
     with pytest.raises(RuntimeError, match="value size"):
-        leopart.transfer.transfer_to_particles(p, p.field("v"), u)
+        leopart.transfer.transfer_to_particles(p, p.property("v"), u)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -340,10 +340,10 @@ def test_transfer_to_particles_from_subspaces(cell_type, dtype):
     # The velocity, the pressure, and one component of the velocity
     subfunctions = {"u": w.sub(0), "p": w.sub(1), "u1": w.sub(0).sub(1)}
     for name, f in subfunctions.items():
-        p.add_field(name, list(f.function_space.value_shape) or [1])
-        leopart.transfer.transfer_to_particles(p, p.field(name), f)
+        p.add_property(name, list(f.function_space.value_shape) or [1])
+        leopart.transfer.transfer_to_particles(p, p.property(name), f)
         expected = eval_at_particles(f, p)
-        v = p.field(name).data().reshape(expected.shape)
+        v = p.property(name).array.reshape(expected.shape)
         assert np.allclose(v, expected, rtol=0.0,
                            atol=1000 * np.finfo(dtype).eps), name
 
@@ -359,9 +359,9 @@ def test_transfer_to_particles_rejects_mixed_space(num_sub_elements):
     u = dolfinx.fem.Function(Q)
     x, c = leopart.generation.mesh_fill(mesh, 3, seed=1)
     p = leopart.Particles(mesh.comm, x, c)
-    p.add_field("v", [3])
+    p.add_property("v", [3])
     with pytest.raises(RuntimeError, match="mixed spaces"):
-        leopart.transfer.transfer_to_particles(p, p.field("v"), u)
+        leopart.transfer.transfer_to_particles(p, p.property("v"), u)
 
 
 @pytest.mark.parametrize("k", [1, 2])
@@ -389,12 +389,12 @@ def test_transfer_to_function(k, dtype, cell_type, shape):
     uh_exact.interpolate(sq_val)
     uh_exact.x.scatter_forward()
 
-    p.add_field("v", shape)
-    p.field("v").data()[:] = sq_val(p.x().data().T).T
+    p.add_property("v", shape)
+    p.property("v").array[:] = sq_val(p.x.array.T).T
 
     # Transfer from particles to function
     u = dolfinx.fem.Function(Q, dtype=dtype)
-    leopart.transfer.transfer_to_function(u, p, p.field("v"))
+    leopart.transfer.transfer_to_function(u, p, p.property("v"))
 
     l2error = mesh.comm.allreduce(
         dolfinx.fem.assemble_scalar(dolfinx.fem.form(
@@ -422,12 +422,12 @@ def test_transfer_to_function_far_from_the_origin(dtype, cell_type):
     x, c = leopart.generation.mesh_fill(
         mesh, 8 * Q.dofmap.dof_layout.num_dofs, seed=1)
     p = leopart.Particles(mesh.comm, x, c)
-    p.add_field("v", [1])
-    p.field("v").data()[:, 0] = linear_far_from_the_origin(
-        p.x().data(), mesh.topology.dim)
+    p.add_property("v", [1])
+    p.property("v").array[:, 0] = linear_far_from_the_origin(
+        p.x.array, mesh.topology.dim)
 
     u = dolfinx.fem.Function(Q, dtype=dtype)
-    leopart.transfer.transfer_to_function(u, p, p.field("v"))
+    leopart.transfer.transfer_to_function(u, p, p.property("v"))
 
     expected, owned = dg1_dofs_far_from_the_origin(Q)
     # The errors are up to 520 eps over 30 seeds, as they are at the
@@ -473,15 +473,15 @@ def test_constrained_transfer_to_function(k, dtype, cell_type):
     uh_exact.x.scatter_forward()
 
     # Set the particle data to the *un*constrained function
-    p.add_field("v", [1])
-    p.field("v").data()[:] = unconstrained_func(
-        p.x().data().T).reshape((-1, 1))
+    p.add_property("v", [1])
+    p.property("v").array[:] = unconstrained_func(
+        p.x.array.T).reshape((-1, 1))
 
     # Transfer the *un*constrained particle data to the FE function using
     # constrained solve
     u = dolfinx.fem.Function(Q, dtype=dtype)
     leopart.transfer.transfer_to_function_constrained(
-        u, p, p.field("v"), 0.0, 0.5)
+        u, p, p.property("v"), 0.0, 0.5)
 
     l2error = mesh.comm.allreduce(
         dolfinx.fem.assemble_scalar(dolfinx.fem.form(
@@ -518,12 +518,12 @@ def test_transfer_to_function_convergence(k, dtype, cell_type):
                 [np.sin(np.pi * x[d]) for d in range(gdim)],
                 axis=0)
 
-        p.add_field("v", [1])
-        p.field("v").data().T[:] = func(p.x().data().T)
+        p.add_property("v", [1])
+        p.property("v").array.T[:] = func(p.x.array.T)
 
         # Transfer from particles to function
         u = dolfinx.fem.Function(Q, dtype=dtype)
-        leopart.transfer.transfer_to_function(u, p, p.field("v"))
+        leopart.transfer.transfer_to_function(u, p, p.property("v"))
 
         uh_exact = dolfinx.fem.Function(Q_high, dtype=dtype)
         uh_exact.interpolate(func)
@@ -540,17 +540,17 @@ def test_transfer_to_function_convergence(k, dtype, cell_type):
     assert np.all(rates > k + 0.9)
 
 
-def particles_for_projection(Q, field_shape):
+def particles_for_projection(Q, property_shape):
     """Particles filling Q's mesh, twice as many per cell as Q has DoFs
-    per cell, carrying a field "v" of the given shape set to one."""
+    per cell, carrying a property "v" of the given shape set to one."""
     mesh = Q.mesh
     np_per_cell = 2 * Q.dofmap.dof_layout.num_dofs
     x, c = leopart.generation.mesh_fill(mesh, np_per_cell, seed=1)
     if mesh.geometry.dim == 2:
         x = np.c_[x, np.zeros_like(x[:, 0])]
     p = leopart.Particles(mesh.comm, x, c)
-    p.add_field("v", list(field_shape))
-    p.field("v").data()[:] = 1.0
+    p.add_property("v", list(property_shape))
+    p.property("v").array[:] = 1.0
     return p
 
 
@@ -563,7 +563,7 @@ def test_transfer_to_function_rejects_continuous_space(element):
     p = particles_for_projection(Q, Q.value_shape or (1,))
     u = dolfinx.fem.Function(Q)
     with pytest.raises(RuntimeError, match="discontinuous"):
-        leopart.transfer.transfer_to_function(u, p, p.field("v"))
+        leopart.transfer.transfer_to_function(u, p, p.property("v"))
 
 
 @pytest.mark.parametrize("family", ["RT", "N1curl"])
@@ -577,29 +577,29 @@ def test_transfer_to_function_rejects_vector_valued_basis(family):
     p = particles_for_projection(Q, Q.value_shape)
     u = dolfinx.fem.Function(Q)
     with pytest.raises(RuntimeError, match="scalar-valued basis"):
-        leopart.transfer.transfer_to_function(u, p, p.field("v"))
+        leopart.transfer.transfer_to_function(u, p, p.property("v"))
 
 
-@pytest.mark.parametrize(("value_shape", "field_shape"),
+@pytest.mark.parametrize(("value_shape", "property_shape"),
                          [((), (2,)), ((2,), (1,)), ((2,), (3,))])
-def test_transfer_to_function_rejects_field_size_mismatch(
-        value_shape, field_shape):
+def test_transfer_to_function_rejects_property_size_mismatch(
+        value_shape, property_shape):
     mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
     Q = dolfinx.fem.functionspace(mesh, ("DG", 1, value_shape))
-    p = particles_for_projection(Q, field_shape)
+    p = particles_for_projection(Q, property_shape)
     u = dolfinx.fem.Function(Q)
     with pytest.raises(RuntimeError, match="value size"):
-        leopart.transfer.transfer_to_function(u, p, p.field("v"))
+        leopart.transfer.transfer_to_function(u, p, p.property("v"))
 
 
-def test_transfer_to_function_rejects_integer_field():
+def test_transfer_to_function_rejects_integer_property():
     mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64, 4)
     Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
     p = particles_for_projection(Q, (1,))
-    p.add_field("n", [1], np.int32)
+    p.add_property("n", [1], np.int32)
     u = dolfinx.fem.Function(Q)
     with pytest.raises(TypeError):
-        leopart.transfer.transfer_to_function(u, p, p.field("n"))
+        leopart.transfer.transfer_to_function(u, p, p.property("n"))
 
 
 def test_constrained_transfer_rejects_blocked_space():
@@ -610,7 +610,7 @@ def test_constrained_transfer_rejects_blocked_space():
     u = dolfinx.fem.Function(Q)
     with pytest.raises(RuntimeError, match="block size"):
         leopart.transfer.transfer_to_function_constrained(
-            u, p, p.field("v"), 0.0, 1.0)
+            u, p, p.property("v"), 0.0, 1.0)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -631,10 +631,10 @@ def test_transfer_to_function_rejects_too_few_particles(k, dtype, cell_type):
         x, c = leopart.generation.mesh_fill(
             mesh, Q.dofmap.dof_layout.num_dofs - 1, seed=seed)
         p = leopart.Particles(mesh.comm, x, c)
-        p.add_field("v", [1])
-        p.field("v").data()[:] = 1.0
+        p.add_property("v", [1])
+        p.property("v").array[:] = 1.0
         with pytest.raises(RuntimeError, match="Projection failed in cell"):
-            leopart.transfer.transfer_to_function(u, p, p.field("v"))
+            leopart.transfer.transfer_to_function(u, p, p.property("v"))
 
 
 def test_constrained_transfer_rejects_infeasible_bounds():
@@ -644,4 +644,4 @@ def test_constrained_transfer_rejects_infeasible_bounds():
     u = dolfinx.fem.Function(Q)
     with pytest.raises(RuntimeError, match="Projection failed in cell"):
         leopart.transfer.transfer_to_function_constrained(
-            u, p, p.field("v"), 1.0, 0.0)
+            u, p, p.property("v"), 1.0, 0.0)

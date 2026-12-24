@@ -43,9 +43,9 @@ def particles_per_cell(
         np_min: The least number of particles in a cell.
         np_max: The greatest number of particles in a cell, at least
             `np_min`.
-        functions: Pairs of a field's name and a function: a new
-            particle's datum of the field is the function at the
-            particle. Its data of fields not listed are zero.
+        functions: Pairs of a property's name and a function: a new
+            particle's datum of the property is the function at the
+            particle. Its data of properties not listed are zero.
         key: The index of a cell that selects its sequence of points.
 
     Returns:
@@ -60,7 +60,7 @@ def find_deficient_cells(f: dolfinx.fem.Function,
                          particles: Particles) -> npt.NDArray[np.int32]:
     """The cells that hold fewer particles than their DoFs of a
     function's space, in which the cell-local l_2 projection of a
-    particle field onto the space
+    particle property onto the space
     (`leopart.transfer.transfer_to_function`) is not determined.
 
     Args:

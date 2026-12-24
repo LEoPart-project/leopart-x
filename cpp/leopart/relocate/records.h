@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include <leopart/Field.h>
+#include <leopart/Property.h>
 
 #include <concepts>
 #include <cstddef>
@@ -25,7 +25,7 @@ namespace leopart::relocate::impl
 {
 /// The start of the record of a particle that Particles::relocate hands
 /// over to another process. The particle's position, global ID and
-/// fields follow in the same record.
+/// properties follow in the same record.
 struct Handover
 {
   /// Global index of the cell containing the particle, if found, or
@@ -39,7 +39,7 @@ struct Handover
   std::int32_t found;
 };
 
-/// Add \p dx to the leading values of a particle's entry of a field
+/// Add \p dx to the leading values of a particle's entry of a property
 template <typename T>
 void translate(std::span<T> values, std::span<const T> dx)
 {
@@ -47,7 +47,7 @@ void translate(std::span<T> values, std::span<const T> dx)
     values[j] += dx[j];
 }
 
-/// As translate, for a field's values packed in a record, unaligned, at
+/// As translate, for a property's values packed in a record, unaligned, at
 /// \p values
 template <typename T>
 void translate_packed(std::byte* values, std::span<const T> dx)
@@ -72,14 +72,14 @@ struct UnpackedRecords
   /// Global IDs
   std::vector<std::int64_t> global_ids;
 
-  /// The fields' values, indexed by handle, and views of them
-  std::vector<AnyField> fields;
+  /// The properties' values, indexed by handle, and views of them
+  std::vector<AnyProperty> properties;
   std::vector<AnyValues> values;
 };
 
 /// Layout of the record in which a particle is sent to another process:
 /// a header, then the particle's position (all of its components),
-/// global ID and the values of each field, in order of handle. Values
+/// global ID and the values of each property, in order of handle. Values
 /// are copied with std::memcpy, so need no alignment.
 template <std::floating_point T>
 class RecordLayout
@@ -87,20 +87,21 @@ class RecordLayout
 public:
   /// @param header_size Bytes before the position
   /// @param xdim Number of components of a position
-  /// @param fields The particles' fields, indexed by handle
+  /// @param properties The particles' properties, indexed by handle
   RecordLayout(std::size_t header_size, std::size_t xdim,
-               const std::deque<AnyField>& fields)
+               const std::deque<AnyProperty>& properties)
       : _xdim(xdim), _x_offset(header_size),
         _id_offset(header_size + xdim * sizeof(T)),
         _size(_id_offset + sizeof(std::int64_t))
   {
-    for (const AnyField& f : fields)
+    for (const AnyProperty& f : properties)
     {
-      _field_offsets.push_back(_size);
-      _field_bytes.push_back(std::visit(
-        []<class U>(const Field<U>& g) { return g.value_size() * sizeof(U); },
+      _property_offsets.push_back(_size);
+      _property_bytes.push_back(std::visit(
+        []<class U>(const Property<U>& g)
+        { return g.value_size() * sizeof(U); },
         f));
-      _size += _field_bytes.back();
+      _size += _property_bytes.back();
     }
   }
 
@@ -110,35 +111,38 @@ public:
   /// Offset of the position, the first value after the header
   std::size_t x_offset() const { return _x_offset; }
 
-  /// Offset of the values of the field with handle \p h
-  std::size_t field_offset(std::int32_t h) const { return _field_offsets[h]; }
+  /// Offset of the values of the property with handle \p h
+  std::size_t property_offset(std::int32_t h) const
+  {
+    return _property_offsets[h];
+  }
 
-  /// Write particle \p p's position, global ID and field values into
+  /// Write particle \p p's position, global ID and property values into
   /// \p record, after its header
-  void write(std::byte* record, const Field<T>& x,
-             const Field<std::int64_t>& global_ids,
-             const std::deque<AnyField>& fields, std::int32_t p) const
+  void write(std::byte* record, const Property<T>& x,
+             const Property<std::int64_t>& global_ids,
+             const std::deque<AnyProperty>& properties, std::int32_t p) const
   {
     std::memcpy(record + _x_offset, x.data(p).data(), _xdim * sizeof(T));
     std::memcpy(record + _id_offset, global_ids.data(p).data(),
                 sizeof(std::int64_t));
-    for (std::size_t h = 0; h < fields.size(); ++h)
+    for (std::size_t h = 0; h < properties.size(); ++h)
     {
       std::visit(
         [&](const auto& f)
         {
-          std::memcpy(record + _field_offsets[h], f.data(p).data(),
-                      _field_bytes[h]);
+          std::memcpy(record + _property_offsets[h], f.data(p).data(),
+                      _property_bytes[h]);
         },
-        fields[h]);
+        properties[h]);
     }
   }
 
   /// Unpack the particles of contiguous records
-  /// @param fields The particles' fields, whose names, shapes and value
-  /// types the unpacked fields take
+  /// @param properties The particles' properties, whose names, shapes and value
+  /// types the unpacked properties take
   UnpackedRecords<T> unpack(std::span<const std::byte> records,
-                            const std::deque<AnyField>& fields) const
+                            const std::deque<AnyProperty>& properties) const
   {
     const std::size_t n = records.size() / _size;
     UnpackedRecords<T> rows;
@@ -152,28 +156,29 @@ public:
       std::memcpy(&rows.global_ids[i], record + _id_offset,
                   sizeof(std::int64_t));
     }
-    rows.fields.reserve(fields.size());
-    for (std::size_t h = 0; h < fields.size(); ++h)
+    rows.properties.reserve(properties.size());
+    for (std::size_t h = 0; h < properties.size(); ++h)
     {
       std::visit(
-        [&]<class U>(const Field<U>& f)
+        [&]<class U>(const Property<U>& f)
         {
-          Field<U> g(f.name, f.value_shape(), n);
+          Property<U> g(f.name, f.value_shape(), n);
           for (std::size_t i = 0; i < n; ++i)
           {
             std::memcpy(g.data(i).data(),
-                        records.data() + i * _size + _field_offsets[h],
-                        _field_bytes[h]);
+                        records.data() + i * _size + _property_offsets[h],
+                        _property_bytes[h]);
           }
-          rows.fields.push_back(std::move(g));
+          rows.properties.push_back(std::move(g));
         },
-        fields[h]);
+        properties[h]);
     }
-    rows.values.reserve(rows.fields.size());
-    for (const AnyField& f : rows.fields)
+    rows.values.reserve(rows.properties.size());
+    for (const AnyProperty& f : rows.properties)
     {
       rows.values.push_back(std::visit(
-        []<class U>(const Field<U>& g) -> AnyValues { return g.data(); }, f));
+        []<class U>(const Property<U>& g) -> AnyValues { return g.data(); },
+        f));
     }
     return rows;
   }
@@ -183,8 +188,8 @@ private:
   std::size_t _x_offset;
   std::size_t _id_offset;
   std::size_t _size;
-  std::vector<std::size_t> _field_offsets;
-  std::vector<std::size_t> _field_bytes;
+  std::vector<std::size_t> _property_offsets;
+  std::vector<std::size_t> _property_bytes;
 };
 
 /// Send records over a neighbourhood communicator, each to one

@@ -80,11 +80,10 @@ ptcls = leopart.Particles(mesh.comm, xp, p2cell)
 volume = length / (2 * n)
 
 # The bar starts unstretched
-ptcls.add_field("v", [1])
-ptcls.add_field("F", [1])
-ptcls.field("v").data()[:, 0] = v0 * np.sin(
-    np.pi * ptcls.x().data()[:, 0] / length)
-ptcls.field("F").data()[:] = 1.0
+v_property = ptcls.add_property("v", ())
+F_property = ptcls.add_property("F", ())
+v_property.array[:] = v0 * np.sin(np.pi * ptcls.x.array[:, 0] / length)
+F_property.array[:] = 1.0
 
 # Two periods, in time steps of a fifth of the time that a wave of speed
 # $(E / \rho)^{1/2}$ takes to cross a cell
@@ -148,9 +147,9 @@ for j in range(1, n_steps + 1):
 
     # The particles take their velocities from the mesh, stretch and
     # move
-    ptcls.field("v").interpolate(new_v)
-    ptcls.field("F").interpolate(new_F)
-    ptcls.x().interpolate(new_x)
+    v_property.interpolate(new_v)
+    F_property.interpolate(new_F)
+    ptcls.x.interpolate(new_x)
     ptcls.relocate(mesh, tree, global_tree)
 
     mean_v_t[j] = mesh.comm.allreduce(

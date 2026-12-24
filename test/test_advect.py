@@ -77,12 +77,12 @@ def test_advect_exact_space(tableau, dtype):
         ptcls = leopart.Particles(
             mesh.comm, xp_arr.astype(dtype),
             np.zeros(xp_arr.shape[0], dtype=np.int32))
-        ptcls.add_field("idx", [1])
+        ptcls.add_property("idx", [1])
         if mesh.comm.rank == 0:
-            ptcls.field("idx").data().T[:] = np.arange(xp.shape[0],
+            ptcls.property("idx").array.T[:] = np.arange(xp.shape[0],
                                                        dtype=np.double)
         ptcls.relocate_bbox(mesh, tree, global_tree)
-        tableau.check_and_create_fields(ptcls)
+        tableau.check_and_create_properties(ptcls)
 
         t = 0.0
         for j in range(n_steps):
@@ -90,8 +90,8 @@ def test_advect_exact_space(tableau, dtype):
             leopart.advect.rk(mesh, tree, global_tree, ptcls,
                               tableau, lambda t: u, t, dt)
 
-        idxs = ptcls.field("idx").data()[:, 0].astype(int)
-        l2_err = np.linalg.norm(ptcls.x().data() - xp[idxs], axis=1)
+        idxs = ptcls.property("idx").array[:, 0].astype(int)
+        l2_err = np.linalg.norm(ptcls.x.array - xp[idxs], axis=1)
         idxs = np.concatenate(mesh.comm.allgather(idxs))
         l2_err = np.concatenate(mesh.comm.allgather(l2_err))
         l2_errors[idxs, run_num] = l2_err
@@ -105,7 +105,7 @@ def test_advect_exact_space(tableau, dtype):
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("gdim", [2, 3])
 @pytest.mark.parametrize("tableau", tableaus)
-def test_tableau_check_and_create_fields(gdim, tableau, dtype):
+def test_tableau_check_and_create_properties(gdim, tableau, dtype):
     if gdim == 2:
         mesh = dolfinx.mesh.create_unit_square(
             MPI.COMM_WORLD, 8, 8, dtype=dtype)
@@ -118,24 +118,25 @@ def test_tableau_check_and_create_fields(gdim, tableau, dtype):
         xp = np.c_[xp, np.zeros_like(xp[:, 0])]
     ptcls = leopart.Particles(mesh.comm, xp, p2c)
 
-    tableau.check_and_create_fields(ptcls)
+    tableau.check_and_create_properties(ptcls)
 
-    assert ptcls.field_exists(tableau.field_name_xn())
-    xdim = ptcls.x().value_shape
-    assert ptcls.field(tableau.field_name_xn()).value_shape == xdim
-    # The fields take the dtype of the positions
-    field_type = type(ptcls.field(tableau.field_name_xn()))
-    assert field_type is type(ptcls.x())
+    assert ptcls.property_exists(tableau.property_name_xn())
+    xdim = ptcls.x.value_shape
+    assert ptcls.property(tableau.property_name_xn()).value_shape == xdim
+    # The properties take the dtype of the positions
+    property_type = type(ptcls.property(tableau.property_name_xn()))
+    assert property_type is type(ptcls.x)
     for s in range(tableau.order):
-        assert ptcls.field_exists(tableau.field_name_substep(s))
-        assert ptcls.field(tableau.field_name_substep(s)).value_shape == xdim
-        assert type(ptcls.field(tableau.field_name_substep(s))) is field_type
+        assert ptcls.property_exists(tableau.property_name_substep(s))
+        k = ptcls.property(tableau.property_name_substep(s))
+        assert k.value_shape == xdim
+        assert type(k) is property_type
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("gdim", [2, 3])
 @pytest.mark.parametrize("tableau", low_storage_tableaus)
-def test_low_storage_tableau_check_and_create_fields(gdim, tableau, dtype):
+def test_low_storage_tableau_check_and_create_properties(gdim, tableau, dtype):
     if gdim == 2:
         mesh = dolfinx.mesh.create_unit_square(
             MPI.COMM_WORLD, 8, 8, dtype=dtype)
@@ -148,17 +149,17 @@ def test_low_storage_tableau_check_and_create_fields(gdim, tableau, dtype):
         xp = np.c_[xp, np.zeros_like(xp[:, 0])]
     ptcls = leopart.Particles(mesh.comm, xp, p2c)
 
-    # One field whatever the number of stages, with the value shape and
+    # One property whatever the number of stages, with the value shape and
     # dtype of the positions, and neither the start position nor the
     # stages' velocities of a ButcherTableau
-    assert not ptcls.field_exists(tableau.field_name_dx())
-    tableau.check_and_create_fields(ptcls)
-    tableau.check_and_create_fields(ptcls)
-    assert not ptcls.field_exists("xn")
-    assert not ptcls.field_exists("k0")
-    dx = ptcls.field(tableau.field_name_dx())
-    assert dx.value_shape == ptcls.x().value_shape
-    assert type(dx) is type(ptcls.x())
+    assert not ptcls.property_exists(tableau.property_name_dx())
+    tableau.check_and_create_properties(ptcls)
+    tableau.check_and_create_properties(ptcls)
+    assert not ptcls.property_exists("xn")
+    assert not ptcls.property_exists("k0")
+    dx = ptcls.property(tableau.property_name_dx())
+    assert dx.value_shape == ptcls.x.value_shape
+    assert type(dx) is type(ptcls.x)
     assert tableau.num_stages == len(tableau.A) == len(tableau.B) \
         == len(tableau.c)
 
@@ -181,9 +182,9 @@ def test_low_storage_tableau_rejects_a_register_of_another_size():
     xp = np.c_[xp, np.zeros_like(xp[:, 0])]
     ptcls = leopart.Particles(mesh.comm, xp, p2c)
     tableau = leopart.advect.tableaus.low_storage.order2.heun()
-    ptcls.add_field(tableau.field_name_dx(), [2])
+    ptcls.add_property(tableau.property_name_dx(), [2])
     with pytest.raises(RuntimeError, match="value size 2"):
-        tableau.check_and_create_fields(ptcls)
+        tableau.check_and_create_properties(ptcls)
 
 
 def test_low_storage_tableau_takes_float64_arrays_alone():
@@ -216,7 +217,7 @@ def test_low_storage_rk_does_not_take_stop_facets():
     xp, p2c = leopart.generation.mesh_fill(mesh, 1, seed=1)
     ptcls = leopart.Particles(mesh.comm, xp, p2c)
     tableau = leopart.advect.tableaus.low_storage.order2.heun()
-    tableau.check_and_create_fields(ptcls)
+    tableau.check_and_create_properties(ptcls)
     with pytest.raises(TypeError):
         leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
                           lambda t: u, 0.0, 0.01,
@@ -231,7 +232,7 @@ def test_rk_takes_its_arguments_by_keyword():
     xp, p2c = leopart.generation.mesh_fill(mesh, 1, seed=1)
     ptcls = leopart.Particles(mesh.comm, xp, p2c)
     tableau = leopart.advect.tableaus.order1.forward_euler()
-    tableau.check_and_create_fields(ptcls)
+    tableau.check_and_create_properties(ptcls)
     leopart.advect.rk(
         mesh=mesh, tree=tree, global_tree=global_tree, particles=ptcls,
         tableau=tableau, velocity_callback=lambda t: u, t=0.0, dt=0.5)
@@ -257,12 +258,12 @@ def test_low_storage_step_does_not_read_the_register(dtype):
         xp, p2c = leopart.generation.mesh_fill(mesh, 3, seed=1)
         xp = np.c_[xp, np.zeros_like(xp[:, 0])]
         ptcls = leopart.Particles(mesh.comm, xp, p2c)
-        tableau.check_and_create_fields(ptcls)
-        ptcls.field(tableau.field_name_dx()).data()[:] = fill
+        tableau.check_and_create_properties(ptcls)
+        ptcls.property(tableau.property_name_dx()).array[:] = fill
         leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
                           lambda t: u, 0.0, 0.01)
-        ids = np.argsort(ptcls.global_ids())
-        positions.append(ptcls.x().data()[ids].copy())
+        ids = np.argsort(ptcls.global_ids)
+        positions.append(ptcls.x.array[ids].copy())
     assert np.all(np.isfinite(positions[1]))
     assert np.array_equal(positions[0], positions[1])
     # Positions keep their third component on a 2D mesh

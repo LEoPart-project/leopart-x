@@ -65,8 +65,8 @@ def torus_distance(x, y, axes, length):
 
 
 def check_particles_in_their_cells(mesh, ptcls):
-    cells = np.asarray(ptcls.particle_to_cell(), dtype=np.int32)
-    dist = reference_distance(mesh, cells, ptcls.x().data())
+    cells = np.asarray(ptcls.particle_to_cell, dtype=np.int32)
+    dist = reference_distance(mesh, cells, ptcls.x.array)
     return np.all(dist <= containment_tol(mesh))
 
 
@@ -76,7 +76,7 @@ def all_ranks(comm, local_ok):
 
 def by_id(comm, ptcls, values):
     """Values of every particle on every process, ordered by global ID"""
-    ids = np.concatenate(comm.allgather(np.asarray(ptcls.global_ids())))
+    ids = np.concatenate(comm.allgather(np.asarray(ptcls.global_ids)))
     values = np.concatenate(comm.allgather(np.asarray(values)))
     return values[np.argsort(ids)]
 
@@ -93,7 +93,7 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
     # those near the upper sides cross to the lower, and with every
     # direction periodic those near the upper corner cross two or three
     # facets. None is lost or falls back, and each lands where the
-    # periodic move puts it, with its data and the field translated with
+    # periodic move puts it, with its data and the property translated with
     # it.
     tdim = dolfinx.mesh.cell_dim(cell_type)
     n = 8 if tdim == 2 else 4
@@ -104,12 +104,12 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
 
     x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    ids = np.asarray(ptcls.global_ids())
-    ptcls.add_field("id", [1], np.int64)
-    ptcls.field("id").data()[:, 0] = ids
-    ptcls.add_field("x0", [gdim])
-    ptcls.field("x0").data()[:] = ptcls.x().data()
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    ids = np.asarray(ptcls.global_ids)
+    ptcls.add_property("id", [1], np.int64)
+    ptcls.property("id").array[:, 0] = ids
+    ptcls.add_property("x0", [gdim])
+    ptcls.property("x0").array[:] = ptcls.x.array
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, axes, length)
@@ -118,7 +118,7 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
 
     shift = np.zeros(gdim, dtype=dtype)
     shift[axes] = 0.5 / n
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     xp += shift
     expected = by_id(comm, ptcls, xp.copy())
     num_crossing = comm.allreduce(
@@ -127,33 +127,33 @@ def test_relocate_crosses_periodic_facets(cell_type, dtype, axes):
 
     num_fallback = comm.allreduce(
         ptcls.relocate(mesh, tree, global_tree,
-                       periodic=periodic, translated_fields=["x0"]),
+                       periodic=periodic, translated_properties=["x0"]),
         op=MPI.SUM)
     assert num_fallback == 0
-    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
-    assert all_ranks(comm, np.array_equal(ptcls.field("id").data()[:, 0],
-                                          ptcls.global_ids()))
+    assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) == num_particles
+    assert all_ranks(comm, np.array_equal(ptcls.property("id").array[:, 0],
+                                          ptcls.global_ids))
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))
 
     # Positions are in the domain, where the periodic move puts them
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     tol = position_tol(dtype)
     assert all_ranks(comm, np.all((xp >= -tol) & (xp <= 1.0 + tol)))
     after = by_id(comm, ptcls, xp)
     assert np.all(torus_distance(after, expected, axes, length) < tol)
 
-    # The translated field moved with the positions: it is still the
+    # The translated property moved with the positions: it is still the
     # position before the move
-    x0 = ptcls.field("x0").data()
+    x0 = ptcls.property("x0").array
     assert all_ranks(comm, np.all(np.abs(xp - shift - x0) < tol))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_relocate_translates_fields_by_the_translation(dtype):
+def test_relocate_translates_properties_by_the_translation(dtype):
     # On the box [1, 2] x [0, 1], particles crossing the lower side in x
     # are translated by +1 to positions near 2, which rounds them, so
     # their positions change by a little other than 1. The translated
-    # field moves by the translation itself: from 0 to exactly 1.
+    # property moves by the translation itself: from 0 to exactly 1.
     n = 8
     mesh = create_box(dolfinx.mesh.CellType.triangle, dtype, n)
     mesh.geometry.x[:, 0] += 1.0
@@ -161,7 +161,7 @@ def test_relocate_translates_fields_by_the_translation(dtype):
     fdim = mesh.topology.dim - 1
     x, cells = leopart.generation.mesh_fill(mesh, 20, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    ptcls.add_field("u", [gdim])
+    ptcls.add_property("u", [gdim])
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = [], []
@@ -178,16 +178,16 @@ def test_relocate_translates_fields_by_the_translation(dtype):
 
     # Not a power of two, so that the positions below 1 use their last
     # bits
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     xp[:, 0] -= dtype(0.7 / n)
     num_crossing = comm.allreduce(int(np.count_nonzero(xp[:, 0] < 1.0)),
                                   op=MPI.SUM)
     assert num_crossing > 0
     assert comm.allreduce(
         ptcls.relocate(mesh, tree, global_tree,
-                       periodic=periodic, translated_fields=["u"]),
+                       periodic=periodic, translated_properties=["u"]),
         op=MPI.SUM) == 0
-    u = np.concatenate(comm.allgather(ptcls.field("u").data()))
+    u = np.concatenate(comm.allgather(ptcls.property("u").array))
     assert np.count_nonzero(u[:, 0]) == num_crossing
     assert np.all(np.isin(u[:, 0], (0.0, 1.0)))
     assert not np.any(u[:, 1])
@@ -210,9 +210,9 @@ def test_relocate_crosses_to_processes_that_are_not_neighbours(cell_type,
 
     x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    ptcls.add_field("rank", [1], np.int32)
-    ptcls.field("rank").data()[:] = comm.rank
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    ptcls.add_property("rank", [1], np.int32)
+    ptcls.property("rank").array[:] = comm.rank
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, [0], length)
@@ -221,14 +221,14 @@ def test_relocate_crosses_to_processes_that_are_not_neighbours(cell_type,
 
     h = length[0] / n[0]
     shift = np.array([0.5 * h, 0.0], dtype=dtype)
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     xp += shift
     expected = by_id(comm, ptcls, xp.copy())
     assert ptcls.relocate(mesh, tree, global_tree,
                           periodic=periodic) == 0
-    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
+    assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) == num_particles
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))
-    after = by_id(comm, ptcls, ptcls.x().data())
+    after = by_id(comm, ptcls, ptcls.x.array)
     assert np.all(torus_distance(after, expected, [0], length)
                   < position_tol(dtype) * length[0])
 
@@ -246,7 +246,7 @@ def test_relocate_crosses_to_processes_that_are_not_neighbours(cell_type,
     neighbours = set(mesh.topology.index_map(tdim).owners)
     apart = all_ranks(comm, comm.rank not in upper
                       or not neighbours.intersection(lower))
-    crossed = np.isin(ptcls.field("rank").data()[:, 0], upper)
+    crossed = np.isin(ptcls.property("rank").array[:, 0], upper)
     num_crossed = comm.allreduce(
         int(np.count_nonzero(crossed)) if comm.rank in lower else 0,
         op=MPI.SUM)
@@ -264,20 +264,20 @@ def test_relocate_deletes_particles_leaving_through_other_facets(dtype):
     comm = mesh.comm
     x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, [0], [1.0, 1.0])
     periodic = leopart.relocate.PeriodicFacetPairing(
         mesh, tree, global_tree, facets, translations)
 
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     xp[:, 1] += 0.5 / 8
     num_leaving = comm.allreduce(int(np.count_nonzero(xp[:, 1] > 1.0)),
                                  op=MPI.SUM)
     assert num_leaving > 0
     ptcls.relocate(mesh, tree, global_tree, periodic=periodic)
-    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) \
+    assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) \
         == num_particles - num_leaving
 
 
@@ -289,31 +289,31 @@ def test_relocate_subset_crosses_periodic_facets(dtype):
     comm = mesh.comm
     x, cells = leopart.generation.mesh_fill(mesh, 5, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, [0, 1], [1.0, 1.0])
     periodic = leopart.relocate.PeriodicFacetPairing(
         mesh, tree, global_tree, facets, translations)
 
-    xp = ptcls.x().data()
+    xp = ptcls.x.array
     moving = np.flatnonzero(np.any(xp > 1.0 - 0.5 / 8, axis=1)).astype(
         np.int32)
     xp[moving] += 0.5 / 8
     assert ptcls.relocate(mesh, tree, global_tree, moving,
                           periodic=periodic) == 0
-    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
+    assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) == num_particles
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_relocate_checks_translated_fields(dtype):
+def test_relocate_checks_translated_properties(dtype):
     mesh = create_box(dolfinx.mesh.CellType.triangle, dtype, 4)
     x, cells = leopart.generation.mesh_fill(mesh, 1, seed=1)
     ptcls = leopart.Particles(mesh.comm, x, cells)
     other = np.float64 if dtype == np.float32 else np.float32
-    ptcls.add_field("other_type", [2], other)
-    ptcls.add_field("other_size", [3])
+    ptcls.add_property("other_type", [2], other)
+    ptcls.add_property("other_size", [3])
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, [0], [1.0, 1.0])
@@ -322,7 +322,7 @@ def test_relocate_checks_translated_fields(dtype):
     for name in ("other_type", "other_size"):
         with pytest.raises(ValueError, match=f'"{name}"'):
             ptcls.relocate(mesh, tree, global_tree,
-                           periodic=periodic, translated_fields=[name])
+                           periodic=periodic, translated_properties=[name])
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -347,8 +347,8 @@ def test_pairing_keeps_the_facets_of_owned_cells(cell_type, dtype):
     f_to_c = mesh.topology.connectivity(tdim - 1, tdim)
     num_owned = mesh.topology.index_map(tdim).size_local
     owned = [f for f in facets if f_to_c.links(f)[0] < num_owned]
-    assert np.array_equal(periodic.facets(), np.sort(owned))
-    assert periodic.facets().dtype == np.int32
+    assert np.array_equal(periodic.facets, np.sort(owned))
+    assert periodic.facets.dtype == np.int32
 
 
 TABLEAUS = [leopart.advect.tableaus.order1.forward_euler(),
@@ -381,9 +381,9 @@ def test_rk_crosses_periodic_facets(cell_type, tableau, dtype):
 
     x, cells = leopart.generation.mesh_fill(mesh, 2, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    start = by_id(comm, ptcls, ptcls.x().data().copy())
-    num_particles = comm.allreduce(ptcls.num_particles(), op=MPI.SUM)
-    tableau.check_and_create_fields(ptcls)
+    start = by_id(comm, ptcls, ptcls.x.array.copy())
+    num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
+    tableau.check_and_create_properties(ptcls)
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, axes, length)
@@ -396,9 +396,9 @@ def test_rk_crosses_periodic_facets(cell_type, tableau, dtype):
                           lambda t: u, step * dt, dt,
                           periodic=periodic)
 
-    assert comm.allreduce(ptcls.num_particles(), op=MPI.SUM) == num_particles
+    assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) == num_particles
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))
-    after = by_id(comm, ptcls, ptcls.x().data())
+    after = by_id(comm, ptcls, ptcls.x.array)
     expected = start + num_steps * dt * velocity
     assert np.all(torus_distance(after, expected, axes, length)
                   < 1e3 * np.finfo(dtype).eps)

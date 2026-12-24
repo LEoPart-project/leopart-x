@@ -25,7 +25,7 @@ struct type_list
 {
 };
 
-/// The value types of the fields particles carry. The only list of
+/// The value types of the properties particles carry. The only list of
 /// them: everything else, including the Python bindings, follows it.
 using particle_value_types
   = type_list<double, float, std::int8_t, std::int32_t, std::int64_t>;
@@ -74,11 +74,11 @@ constexpr std::string_view value_type_name()
 }
 
 template <particle_value_type T>
-class Field
+class Property
 {
 public:
   /// Constructor
-  Field(std::string name_desc, const std::vector<std::size_t>& value_shape, std::size_t n) :
+  Property(std::string name_desc, const std::vector<std::size_t>& value_shape, std::size_t n) :
     name(name_desc), _value_shape(value_shape)
   {
     _value_size = 1;
@@ -88,13 +88,13 @@ public:
   }
 
   // Copy constructor
-  Field(const Field& field) = delete;
+  Property(const Property& property) = delete;
 
   /// Move constructor
-  Field(Field&& field) = default;
+  Property(Property&& property) = default;
 
   /// Destructor
-  ~Field() = default;
+  ~Property() = default;
 
   /// Get the data for a given particle p (const)
   std::span<const T> data(std::size_t p) const
@@ -108,10 +108,10 @@ public:
     return std::span<T>(_data).subspan(_value_size * p, _value_size);
   }
 
-  /// Get the associated field data (const)
+  /// Get the associated property data (const)
   std::span<const T> data() const { return std::span<const T>(_data); }
 
-  /// Get the associated field data (non-const)
+  /// Get the associated property data (non-const)
   std::span<T> data() { return std::span<T>(_data); };
 
   /// Value shape
@@ -121,7 +121,7 @@ public:
   /// the cached value_size.
   std::size_t value_size() const { return _value_size; };
 
-  /// Number of particles the field holds values for
+  /// Number of particles the property holds values for
   std::size_t size() const { return _data.size() / _value_size; };
 
   /// Replace the data with that of particles src[0], src[1], ..., in
@@ -169,17 +169,17 @@ private:
 namespace impl
 {
 template <class L>
-struct any_field;
+struct any_property;
 
 template <class... U>
-struct any_field<type_list<U...>>
+struct any_property<type_list<U...>>
 {
-  using type = std::variant<Field<U>...>;
+  using type = std::variant<Property<U>...>;
 };
 } // namespace impl
 
-/// A field of any of particle_value_types
-using AnyField = impl::any_field<particle_value_types>::type;
+/// A property of any of particle_value_types
+using AnyProperty = impl::any_property<particle_value_types>::type;
 
 namespace impl
 {
@@ -194,20 +194,20 @@ struct any_values<type_list<U...>>
 } // namespace impl
 
 /// Read-only values of any of particle_value_types, such as the initial
-/// values of a field for particles being added
+/// values of a property for particles being added
 using AnyValues = impl::any_values<particle_value_types>::type;
 
-/// Name of the field
-inline const std::string& name(const AnyField& f)
+/// Name of the property
+inline const std::string& name(const AnyProperty& f)
 {
   return std::visit([](const auto& g) -> const std::string& { return g.name; },
                     f);
 }
 
-/// Name of the field's value type, as NumPy names it
-inline std::string_view value_type_name(const AnyField& f)
+/// Name of the property's value type, as NumPy names it
+inline std::string_view value_type_name(const AnyProperty& f)
 {
   return std::visit(
-    []<class T>(const Field<T>&) { return value_type_name<T>(); }, f);
+    []<class T>(const Property<T>&) { return value_type_name<T>(); }, f);
 }
 } // namespace leopart

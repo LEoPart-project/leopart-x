@@ -19,7 +19,7 @@ Motions:
            rank, most further than a walk may go. This exercises the
            global search and communication.
 
-The particles carry --num-fields scalar fields, which relocation
+The particles carry --num-properties scalar properties, which relocation
 communicates along with the positions."""
 
 import common
@@ -56,8 +56,8 @@ class Relocate(common.Benchmark):
     def add_arguments(self, parser):
         parser.add_argument("--motion", choices=MOTIONS, default="small")
         parser.add_argument("--method", choices=METHODS, default="walk")
-        parser.add_argument("--num-fields", type=int, default=2,
-                            help="Scalar fields carried by each particle")
+        parser.add_argument("--num-properties", type=int, default=2,
+                            help="Scalar properties carried by each particle")
 
     def setup(self, mesh, args, state):
         state["trees"] = leopart.relocate.create_relocation_trees(mesh)
@@ -65,14 +65,14 @@ class Relocate(common.Benchmark):
     def create_particles(self, mesh, args, state):
         ptcls = common.fill_mesh(
             mesh, common.default_np_per_cell(args, DEFAULT_PPC))
-        for i in range(args.num_fields):
-            ptcls.add_field(f"f{i}", [1])
-            ptcls.field(f"f{i}").data()[:] = float(i)
+        for i in range(args.num_properties):
+            ptcls.add_property(f"f{i}", ())
+            ptcls.property(f"f{i}").array[:] = float(i)
         return ptcls
 
     def prepare(self, mesh, args, state):
         ptcls = state["ptcls"]
-        x = ptcls.x().data()
+        x = ptcls.x.array
         x[:] = MOTIONS[args.motion](x, mesh.geometry.dim, 1.0 / state["n"])
 
     def run(self, mesh, args, state):
@@ -83,7 +83,7 @@ class Relocate(common.Benchmark):
     def config(self, args, state):
         return {"ppc": common.default_np_per_cell(args, DEFAULT_PPC),
                 "motion": args.motion, "method": args.method,
-                "num_fields": args.num_fields}
+                "num_properties": args.num_properties}
 
 
 if __name__ == "__main__":

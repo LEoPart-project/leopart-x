@@ -65,8 +65,8 @@ def linear_function(mesh):
 def counts(ptcls, num_cells):
     """Number of particles in each of the first num_cells cells."""
     n = np.zeros(num_cells, dtype=np.int64)
-    offsets = ptcls.cell_offsets()
-    held = min(num_cells, ptcls.num_cells())
+    offsets = ptcls.cell_offsets
+    held = min(num_cells, ptcls.num_cells)
     n[:held] = np.diff(offsets)[:held]
     return n
 
@@ -74,7 +74,7 @@ def counts(ptcls, num_cells):
 def create_unbalanced_particles(mesh):
     """Particles with NP_PER_CELL in each cell, except that on each
     process the first cell is empty, the second holds 2 and the third
-    16 (where the process owns as many cells). Field "u" is 3 and "w"
+    16 (where the process owns as many cells). Property "u" is 3 and "w"
     is 7, and "gid" holds each particle's global ID."""
     gdim = mesh.geometry.dim
     num_cells = num_owned_cells(mesh)
@@ -86,12 +86,12 @@ def create_unbalanced_particles(mesh):
         mesh, np_per_cell, np.arange(num_cells, dtype=np.int32),
         seed=1)
     ptcls = leopart.Particles(mesh.comm, x, cells)
-    ptcls.add_field("u", [gdim])
-    ptcls.add_field("w", [1])
-    ptcls.add_field("gid", [1], dtype=np.int64)
-    ptcls.field("u").data()[:] = 3.0
-    ptcls.field("w").data()[:] = 7.0
-    ptcls.field("gid").data()[:, 0] = ptcls.global_ids()
+    ptcls.add_property("u", [gdim])
+    ptcls.add_property("w", [1])
+    ptcls.add_property("gid", [1], dtype=np.int64)
+    ptcls.property("u").array[:] = 3.0
+    ptcls.property("w").array[:] = 7.0
+    ptcls.property("gid").array[:, 0] = ptcls.global_ids
     return ptcls, np_per_cell
 
 
@@ -105,9 +105,9 @@ def test_balance_bounds_counts_and_interpolates(cell_type, dtype, deformed):
     num_cells = num_owned_cells(mesh)
     f = linear_function(mesh)
     ptcls, n0 = create_unbalanced_particles(mesh)
-    gids0 = ptcls.global_ids().copy()
-    offsets0 = ptcls.cell_offsets().copy()
-    num_global0 = comm.allreduce(ptcls.num_particles())
+    gids0 = ptcls.global_ids.copy()
+    offsets0 = ptcls.cell_offsets.copy()
+    num_global0 = comm.allreduce(ptcls.num_particles)
 
     num_deleted, num_added = leopart.balance.particles_per_cell(
         ptcls, mesh, NP_MIN, NP_MAX, [("u", f)])
@@ -121,24 +121,24 @@ def test_balance_bounds_counts_and_interpolates(cell_type, dtype, deformed):
                              np.clip(n0, NP_MIN, NP_MAX)),
         "Cells not within the bounds, or changed within them")
 
-    # New particles carry zeros except in the field given a function
-    w = ptcls.field("w").data()[:, 0]
+    # New particles carry zeros except in the property given a function
+    w = ptcls.property("w").array[:, 0]
     new = w == 0
     old = w == 7
     assert_on_all_ranks(
         comm, np.count_nonzero(new) == num_added and np.all(new | old),
-        "New particles' field without a function is not zero")
+        "New particles' property without a function is not zero")
 
     # Existing particles keep their data and global IDs, and the
     # survivors of the cell cut down are every other one
-    gids = ptcls.global_ids()
-    u = ptcls.field("u").data()
+    gids = ptcls.global_ids
+    u = ptcls.property("u").array
     assert_on_all_ranks(
         comm, np.all(u[old] == 3)
-        and np.array_equal(gids[old], ptcls.field("gid").data()[old, 0]),
+        and np.array_equal(gids[old], ptcls.property("gid").array[old, 0]),
         "Existing particles' data changed")
     if num_cells > 2:
-        kept = gids[ptcls.cell_offsets()[2]:ptcls.cell_offsets()[3]]
+        kept = gids[ptcls.cell_offsets[2]:ptcls.cell_offsets[3]]
         expected = gids0[offsets0[2]:offsets0[3]][0::2]
     else:
         kept = expected = np.empty(0)
@@ -147,7 +147,7 @@ def test_balance_bounds_counts_and_interpolates(cell_type, dtype, deformed):
         "Deleted particles are not evenly spaced through the cell")
 
     # New particles carry the function, and new global IDs
-    x = ptcls.x().data()
+    x = ptcls.x.array
     exact = linear(x[new].T, gdim).T
     tol = 1e-5 if dtype == np.float32 else 1e-12
     assert_on_all_ranks(
@@ -158,11 +158,11 @@ def test_balance_bounds_counts_and_interpolates(cell_type, dtype, deformed):
         new_gids, num_global0 + np.arange(new_gids.size))
 
     # As interpolating at every particle gives them
-    ptcls.add_field("u_all", [gdim])
-    leopart.transfer.transfer_to_particles(ptcls, ptcls.field("u_all"),
+    ptcls.add_property("u_all", [gdim])
+    leopart.transfer.transfer_to_particles(ptcls, ptcls.property("u_all"),
                                            f)
     assert_on_all_ranks(
-        comm, np.allclose(u[new], ptcls.field("u_all").data()[new],
+        comm, np.allclose(u[new], ptcls.property("u_all").array[new],
                           rtol=tol, atol=tol),
         "New particles differ from transfer_to_particles")
 
@@ -173,15 +173,15 @@ def test_balance_within_bounds_changes_nothing(dtype):
     comm = mesh.comm
     x, cells = leopart.generation.mesh_fill(mesh, NP_PER_CELL, seed=1)
     ptcls = leopart.Particles(comm, x, cells)
-    gids = ptcls.global_ids().copy()
+    gids = ptcls.global_ids.copy()
 
     changed = leopart.balance.particles_per_cell(
         ptcls, mesh, NP_MIN, NP_MAX)
 
     assert_on_all_ranks(
         comm, tuple(changed) == (0, 0)
-        and np.array_equal(ptcls.x().data(), x)
-        and np.array_equal(ptcls.global_ids(), gids),
+        and np.array_equal(ptcls.x.array, x)
+        and np.array_equal(ptcls.global_ids, gids),
         "Particles within the bounds changed")
 
 
@@ -192,27 +192,27 @@ def test_balance_fills_positions_with_more_components_than_gdim(dtype):
     f = linear_function(mesh)
     ptcls = leopart.Particles(
         comm, np.empty((0, 3), dtype=dtype), np.empty(0, dtype=np.int32))
-    ptcls.add_field("u", [2])
+    ptcls.add_property("u", [2])
 
     leopart.balance.particles_per_cell(
         ptcls, mesh, NP_MIN, NP_MAX, [("u", f)])
 
-    x = ptcls.x().data()
+    x = ptcls.x.array
     tol = 1e-5 if dtype == np.float32 else 1e-12
     assert_on_all_ranks(
         comm, x.shape == (NP_MIN * num_owned_cells(mesh), 3)
         and np.all(x[:, 2] == 0)
-        and np.allclose(ptcls.field("u").data(), linear(x.T, 2).T,
+        and np.allclose(ptcls.property("u").array, linear(x.T, 2).T,
                         rtol=tol, atol=tol),
         "Padded positions not filled, or with the wrong values")
 
 
-def test_balance_rejects_field_of_another_dtype():
+def test_balance_rejects_property_of_another_dtype():
     mesh = create_mesh(dolfinx.mesh.CellType.triangle, np.float64)
     f = linear_function(mesh)
     x, cells = leopart.generation.mesh_fill(mesh, NP_PER_CELL, seed=1)
     ptcls = leopart.Particles(mesh.comm, x, cells)
-    ptcls.add_field("u", [2], dtype=np.float32)
+    ptcls.add_property("u", [2], dtype=np.float32)
     with pytest.raises(ValueError, match="value type"):
         leopart.balance.particles_per_cell(
             ptcls, mesh, NP_MIN, NP_MAX, [("u", f)])

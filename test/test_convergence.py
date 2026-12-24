@@ -67,7 +67,7 @@ def test_l2_project_convergence(tableau, dtype, cell_type):
         xp, p2cell = leopart.generation.mesh_fill(mesh, 15, seed=1)
         xp = np.c_[xp, np.zeros_like(xp[:, 0])]
         ptcls = leopart.Particles(mesh.comm, xp, p2cell)
-        tableau.check_and_create_fields(ptcls)
+        tableau.check_and_create_properties(ptcls)
 
         V = dolfinx.fem.functionspace(
             mesh, ("Lagrange", max(tableau.order - 1, 1), (mesh.geometry.dim,)))
@@ -81,9 +81,9 @@ def test_l2_project_convergence(tableau, dtype, cell_type):
 
         phi0.interpolate(phi0_f)
 
-        ptcls.add_field("phi", [1])
+        ptcls.add_property("phi", [1])
         leopart.transfer.transfer_to_particles(
-            ptcls, ptcls.field("phi"), phi0)
+            ptcls, ptcls.property("phi"), phi0)
 
         t = 0.0
         for j in range(n_steps):
@@ -97,7 +97,7 @@ def test_l2_project_convergence(tableau, dtype, cell_type):
 
         phi1 = dolfinx.fem.Function(DG0)
         leopart.transfer.transfer_to_function(phi1, ptcls,
-                                              ptcls.field("phi"))
+                                              ptcls.property("phi"))
 
         l2_error = mesh.comm.allreduce(
             dolfinx.fem.assemble_scalar(

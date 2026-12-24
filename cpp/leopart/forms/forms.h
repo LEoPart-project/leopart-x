@@ -5,8 +5,8 @@
 
 #pragma once
 #include <leopart/forms/kernel.h>
-#include <leopart/Field.h>
 #include <leopart/Particles.h>
+#include <leopart/Property.h>
 #include <leopart/common/utils.h>
 #include <leopart/transfer/l2_projection.h>
 #include <leopart/transfer/pull_back.h>
@@ -36,7 +36,7 @@
 ///    M_{ij} = \sum_p \phi_i(x_p) \phi_j(x_p)
 /// \f]
 ///
-/// and the load vector of a particle field
+/// and the load vector of a particle property
 ///
 /// \f[
 ///    b_i = \sum_p \phi_i(x_p) u_p,
@@ -44,7 +44,7 @@
 ///
 /// where \f(\phi_i\f) is the basis of a function space, \f(x_p\f) the
 /// \f(p\f)th particle's position and \f(u_p\f) its datum. They are the
-/// matrix and the right-hand side of the l_2 projection of the field
+/// matrix and the right-hand side of the l_2 projection of the property
 /// onto the space, which transfer::transfer_to_function solves cell by
 /// cell on a discontinuous space. Assembled globally they serve a
 /// continuous space too, and can be added to the matrices and vectors
@@ -161,46 +161,46 @@ mass_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
   return impl::cell_form<T, U>(V->mesh(), {V, V}, std::move(kernel));
 }
 
-/// The linear form of the load vector of a particle field on a function
+/// The linear form of the load vector of a particle property on a function
 /// space,
 ///
 /// \f[
 ///    b_i = \sum_p \phi_i(x_p) u_p.
 /// \f]
 ///
-/// On a blocked space, block k is the load of the field's kth
+/// On a blocked space, block k is the load of the property's kth
 /// component.
 ///
 /// The space and the form's use are as for mass_form(). The form also
-/// holds a view of the field's data.
+/// holds a view of the property's data.
 ///
-/// @tparam T The scalar type of the form, and the field's value type
+/// @tparam T The scalar type of the form, and the property's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
 /// @param V The function space of the test function
 /// @param pax The particles, sorted by cell, which must outlive the
 /// form
-/// @param field The field of \p pax, which must outlive the form
+/// @param property The property of \p pax, which must outlive the form
 /// @param timer_name As for mass_form()
 /// @throws std::runtime_error if the space's basis does not qualify, or
-/// the field's value size is not the space's block size
+/// the property's value size is not the space's block size
 template <std::floating_point T, std::floating_point U = T>
 dolfinx::fem::Form<T, U>
 load_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
-          const Particles<U>& pax, const Field<T>& field,
+          const Particles<U>& pax, const Property<T>& property,
           const std::string& timer_name = "leopart::forms::load_form")
 {
   std::shared_ptr<const dolfinx::fem::FiniteElement<U>> element
       = V->element();
   assert(element);
   transfer::check_scalar_basis(*element, "Assembly of a particle form");
-  transfer::check_field_value_size(*element, field);
+  transfer::check_property_value_size(*element, property);
   const std::size_t bs = element->block_size();
   const std::size_t n = element->space_dimension() / bs;
 
   auto state
       = std::make_shared<impl::KernelState<U>>(*V, pax, timer_name, n * bs);
-  const std::span<const T> values = field.data();
+  const std::span<const T> values = property.data();
   auto kernel = [state, values, n, bs](T* be, const T* w, const T*, const U*,
                                        const int*, const std::uint8_t*, void*)
   {
@@ -243,7 +243,7 @@ load_form(std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
 ///
 /// for a bilinear form, without the trial function for a linear form,
 /// and \f(\sum_p G(p)\f) for a functional. So mass_form() has
-/// \f(G_{ab} = \delta_{ab}\f), and load_form() has the field's
+/// \f(G_{ab} = \delta_{ab}\f), and load_form() has the property's
 /// \f(a\f)th component for \f(G_a\f).
 ///
 /// An integrand in the gradient of an argument has, for that argument,
@@ -649,30 +649,31 @@ void assemble_matrix(
       bcs);
 }
 
-/// Add the load vector of a particle field on a function space (see
+/// Add the load vector of a particle property on a function space (see
 /// load_form()) to a vector.
 ///
 /// As for DOLFINx's assembly of a form, the vector is not zeroed, and
 /// the values added to ghost DoFs are left for the caller to send to
 /// their owners.
 ///
-/// @tparam T The scalar type of the vector, and the field's value type
+/// @tparam T The scalar type of the vector, and the property's value type
 /// @tparam U The geometry type of the mesh and of the particles'
 /// positions
 /// @param b The vector's array, including its ghosts
 /// @param V The function space of the test function
 /// @param pax The particles, sorted by cell
-/// @param field The field of \p pax
+/// @param property The property of \p pax
 /// @throws std::runtime_error As load_form() and cell_coefficients(),
 /// or if the pull-back of a particle does not converge
 template <std::floating_point T, std::floating_point U = T>
 void assemble_vector(std::span<T> b,
                      std::shared_ptr<const dolfinx::fem::FunctionSpace<U>> V,
-                     const Particles<U>& pax, const Field<T>& field)
+                     const Particles<U>& pax, const Property<T>& property)
 {
   const std::string timer_name = "leopart::forms::assemble_vector";
   dolfinx::common::Timer timer(timer_name);
-  const dolfinx::fem::Form<T, U> L = load_form<T, U>(V, pax, field, timer_name);
+  const dolfinx::fem::Form<T, U> L
+    = load_form<T, U>(V, pax, property, timer_name);
   const std::vector<T> cells = cell_coefficients<T>(
       L.domain(dolfinx::fem::IntegralType::cell, 0, 0).size());
   dolfinx::fem::assemble_vector(

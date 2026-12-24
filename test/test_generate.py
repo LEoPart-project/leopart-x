@@ -53,8 +53,8 @@ def test_simple_mesh_fill(dtype, cell_type):
     mesh = create_mesh(cell_type, dtype, n=2)
     x, c = leopart.generation.mesh_fill(mesh, num_p)
     p = leopart.Particles(mesh.comm, x, c)
-    assert p.x().data().shape[1] == mesh.geometry.dim
-    assert np.all(p.x().data() == x)
+    assert p.x.array.shape[1] == mesh.geometry.dim
+    assert np.all(p.x.array == x)
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
@@ -240,7 +240,7 @@ def test_minimum_particles_per_cell_of_a_submesh(dtype):
     leopart.balance.particles_per_cell(
         ptcls, submesh, num_p, num_p,
         key=leopart.generation.CellKey.global_index)
-    assert ptcls.x().data().shape[0] == num_p * num_cells
+    assert ptcls.x.array.shape[0] == num_p * num_cells
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])

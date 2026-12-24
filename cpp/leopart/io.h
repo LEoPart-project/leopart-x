@@ -5,8 +5,8 @@
 
 #pragma once
 
-#include <leopart/Field.h>
 #include <leopart/Particles.h>
+#include <leopart/Property.h>
 
 #include <array>
 #include <concepts>
@@ -54,9 +54,9 @@ inline void close_file(hid_t file) { dolfinx::io::hdf5::close_file(file); }
 /// - `x`, the positions, shape `(num_global, x().value_size())`, of
 ///   type T,
 /// - `global_ids`, shape `(num_global, 1)`, int64, and
-/// - `fields/<name>` for each field given, shape
-///   `(num_global, value_size)`, of the field's value type, except that
-///   an int8 field is written as int32,
+/// - `properties/<name>` for each property given, shape
+///   `(num_global, value_size)`, of the property's value type, except that
+///   an int8 property is written as int32,
 ///
 /// with a row per particle and the same particle in the same row of
 /// each. The rows are the particles of process 0 in their order, then
@@ -68,13 +68,13 @@ inline void close_file(hid_t file) { dolfinx::io::hdf5::close_file(file); }
 /// @param file Handle from open_file(), opened to write or add
 /// @param group Name of the group, such as "/Step0", which is created
 /// @param ptcls The particles
-/// @param fields Handles of the fields to write
+/// @param properties Handles of the properties to write
 /// @return The number of particles written, over all processes
-/// @throws std::out_of_range if a handle is not that of a field
+/// @throws std::out_of_range if a handle is not that of a property
 template <std::floating_point T>
 std::int64_t write_particles(hid_t file, const std::string& group,
                              const Particles<T>& ptcls,
-                             std::span<const std::int32_t> fields)
+                             std::span<const std::int32_t> properties)
 {
   MPI_Comm comm = ptcls.comm();
   const bool mpi_io = use_mpi_io(comm);
@@ -101,12 +101,12 @@ std::int64_t write_particles(hid_t file, const std::string& group,
 
   write("x", ptcls.x().data(), ptcls.x().value_size());
   write("global_ids", ptcls.global_ids(), 1);
-  for (std::int32_t handle : fields)
+  for (std::int32_t handle : properties)
   {
     std::visit(
-      [&write]<class U>(const Field<U>& f)
+      [&write]<class U>(const Property<U>& f)
       {
-        const std::string name = "fields/" + f.name;
+        const std::string name = "properties/" + f.name;
         if constexpr (std::same_as<U, std::int8_t>)
         {
           // DOLFINx's HDF5 interface has no int8
@@ -117,7 +117,7 @@ std::int64_t write_particles(hid_t file, const std::string& group,
         else
           write(name, f.data(), f.value_size());
       },
-      ptcls.any_field(handle));
+      ptcls.any_property(handle));
   }
 
   dolfinx::io::hdf5::flush_file(file);

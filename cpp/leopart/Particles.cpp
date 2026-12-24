@@ -133,32 +133,32 @@ std::vector<std::int32_t> Particles<T>::delete_and_add_particles(
   if (std::ranges::any_of(cells, [](std::int32_t c) { return c < 0; }))
     throw std::invalid_argument("Particle cells must be non-negative");
 
-  // Initial values indexed by field handle. A default AnyValues is empty,
-  // so fields without values are zero.
-  std::vector<AnyValues> field_values(_fields.size());
-  std::vector<bool> given(_fields.size(), false);
+  // Initial values indexed by property handle. A default AnyValues is empty,
+  // so properties without values are zero.
+  std::vector<AnyValues> property_values(_properties.size());
+  std::vector<bool> given(_properties.size(), false);
   for (const auto& [handle, v] : values)
   {
-    const AnyField& f = any_field(handle);
+    const AnyProperty& f = any_property(handle);
     if (given[handle])
       throw std::invalid_argument(
-        "Initial values of field \"" + leopart::name(f) + "\" given twice");
+        "Initial values of property \"" + leopart::name(f) + "\" given twice");
     given[handle] = true;
     std::visit(
-      [&]<class U>(const Field<U>& g)
+      [&]<class U>(const Property<U>& g)
       {
         const auto* s = std::get_if<std::span<const U>>(&v);
         if (!s)
           throw std::invalid_argument(
-            "Initial values of field \"" + g.name + "\" must have value "
+            "Initial values of property \"" + g.name + "\" must have value "
             "type " + std::string(value_type_name<U>()));
         if (s->size() != cells.size() * g.value_size())
           throw std::invalid_argument(
-            "Initial values of field \"" + g.name + "\" must have "
+            "Initial values of property \"" + g.name + "\" must have "
             + std::to_string(g.value_size()) + " values per new particle");
       },
       f);
-    field_values[handle] = v;
+    property_values[handle] = v;
   }
 
   std::vector<std::int64_t> ids(cells.size());
@@ -172,7 +172,7 @@ std::vector<std::int32_t> Particles<T>::delete_and_add_particles(
                              .x = x,
                              .x_stride = xdim,
                              .global_ids = ids,
-                             .fields = field_values});
+                             .properties = property_values});
 
   // The sort is stable and places rows after the existing particles, so
   // in each cell the new particles are the last, in the order given
@@ -239,27 +239,27 @@ void Particles<T>::sort_by_cell(std::int32_t num_cells, const NewRows& rows)
   }
 
   // Move the particle data, unless it is already in place. Sources
-  // beyond num_slots are rows, which every Field::gather reads from the
+  // beyond num_slots are rows, which every Property::gather reads from the
   // given arrays.
   const bool identity = num_particles == num_slots
     and std::ranges::equal(src, std::views::iota(std::int32_t(0), num_slots));
   if (!identity)
   {
     _x.gather(src, rows.x, rows.x_stride);
-    for (std::size_t h = 0; h < _fields.size(); ++h)
+    for (std::size_t h = 0; h < _properties.size(); ++h)
     {
       std::visit(
-        [&]<class U>(Field<U>& f)
+        [&]<class U>(Property<U>& f)
         {
           std::span<const U> values;
-          if (h < rows.fields.size())
+          if (h < rows.properties.size())
           {
-            if (auto* v = std::get_if<std::span<const U>>(&rows.fields[h]))
+            if (auto* v = std::get_if<std::span<const U>>(&rows.properties[h]))
               values = *v;
           }
           f.gather(src, values);
         },
-        _fields[h]);
+        _properties[h]);
     }
     _global_ids.gather(src, rows.global_ids);
   }
@@ -366,7 +366,7 @@ void Particles<T>::relocate_bbox_or_stop(
   dolfinx::common::Timer timer_send(
     "leopart::Particles::relocate_bbox send particles");
   const RecordLayout<T> layout(sizeof(std::int32_t), _x.value_size(),
-                               _fields);
+                               _properties);
   std::vector<std::byte> outgoing;
   std::vector<int> outgoing_dest;
   Stopper<T> stopper(mesh, _x, stop_cells);
@@ -382,7 +382,7 @@ void Particles<T>::relocate_bbox_or_stop(
       const std::size_t pos = outgoing.size();
       outgoing.resize(pos + layout.size());
       std::memcpy(outgoing.data() + pos, &cell, sizeof(std::int32_t));
-      layout.write(outgoing.data() + pos, _x, _global_ids, _fields, p);
+      layout.write(outgoing.data() + pos, _x, _global_ids, _properties, p);
       outgoing_dest.push_back(n);
       _particle_to_cell[p] = INVALID_CELL;
     }
@@ -393,7 +393,7 @@ void Particles<T>::relocate_bbox_or_stop(
   std::vector<std::byte> received = exchange_records(
     _search_comm->comm(), outgoing, outgoing_dest, layout.size());
   std::vector<std::byte>().swap(outgoing);
-  const UnpackedRecords<T> rows = layout.unpack(received, _fields);
+  const UnpackedRecords<T> rows = layout.unpack(received, _properties);
   std::vector<std::int32_t> row_cells(rows.global_ids.size());
   for (std::size_t i = 0; i < row_cells.size(); ++i)
   {
@@ -410,7 +410,7 @@ void Particles<T>::relocate_bbox_or_stop(
                              .x = rows.x,
                              .x_stride = _x.value_size(),
                              .global_ids = rows.global_ids,
-                             .fields = rows.values});
+                             .properties = rows.values});
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
@@ -442,12 +442,12 @@ std::int32_t Particles<T>::relocate(
   const dolfinx::geometry::BoundingBoxTree<T>& tree,
   const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
   const relocate::PeriodicFacetPairing<T>& periodic,
-  std::span<const std::int32_t> translated_fields)
+  std::span<const std::int32_t> translated_properties)
 {
   std::vector<std::int32_t> pidxs(num_particles());
   std::iota(pidxs.begin(), pidxs.end(), 0);
-  return relocate_walk(mesh, tree, global_tree, &periodic, translated_fields,
-                       pidxs, {});
+  return relocate_walk(mesh, tree, global_tree, &periodic,
+                       translated_properties, pidxs, {});
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
@@ -456,12 +456,12 @@ std::int32_t Particles<T>::relocate(
   const dolfinx::geometry::BoundingBoxTree<T>& tree,
   const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
   const relocate::PeriodicFacetPairing<T>& periodic,
-  std::span<const std::int32_t> translated_fields,
+  std::span<const std::int32_t> translated_properties,
   std::span<const std::int32_t> pidxs,
   std::span<const std::int32_t> stop_facets)
 {
-  return relocate_walk(mesh, tree, global_tree, &periodic, translated_fields,
-                       pidxs, stop_facets);
+  return relocate_walk(mesh, tree, global_tree, &periodic,
+                       translated_properties, pidxs, stop_facets);
 }
 //------------------------------------------------------------------------
 template <std::floating_point T>
@@ -490,7 +490,7 @@ std::int32_t Particles<T>::relocate_walk(
   const dolfinx::geometry::BoundingBoxTree<T>& tree,
   const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
   const relocate::PeriodicFacetPairing<T>* periodic,
-  std::span<const std::int32_t> translated_fields,
+  std::span<const std::int32_t> translated_properties,
   std::span<const std::int32_t> pidxs,
   std::span<const std::int32_t> stop_facets)
 {
@@ -517,15 +517,15 @@ std::int32_t Particles<T>::relocate_walk(
         "Particles::relocate cannot stop particles in pyramids");
   }
 
-  // Fields moved with the positions across periodic facets
+  // Properties moved with the positions across periodic facets
   const std::size_t xdim = _x.value_size();
   std::vector<std::span<T>> moved;
-  for (const std::int32_t h : translated_fields)
+  for (const std::int32_t h : translated_properties)
   {
-    Field<T>& f = field<T>(h);
+    Property<T>& f = property<T>(h);
     if (f.value_size() != xdim)
       throw std::invalid_argument(
-        "Translated field \"" + f.name + "\" must have the value size of "
+        "Translated property \"" + f.name + "\" must have the value size of "
         "the positions");
     moved.push_back(f.data());
   }
@@ -559,7 +559,7 @@ std::int32_t Particles<T>::relocate_walk(
   // A particle handed over is one record, whose header is a Handover
   const std::size_t gdim = mesh.geometry().dim();
   const std::size_t ncopy = std::min(xdim, gdim);
-  const RecordLayout<T> layout(sizeof(Handover), xdim, _fields);
+  const RecordLayout<T> layout(sizeof(Handover), xdim, _properties);
   const std::size_t record_size = layout.size();
   const std::size_t x_offset = layout.x_offset();
 
@@ -645,7 +645,7 @@ std::int32_t Particles<T>::relocate_walk(
   std::array<T, 3> xp{};
 
   // A walk crossing periodic facets translates the point xp, and adds
-  // the translations to `shift`, zero before each walk. The fields in
+  // the translations to `shift`, zero before each walk. The properties in
   // `moved` are translated by dx, the stored components of `shift`,
   // rather than by the change of xp, whose rounding would make them
   // drift from the positions. The components of xp beyond those stored
@@ -683,7 +683,7 @@ std::int32_t Particles<T>::relocate_walk(
       _particle_to_cell[p] = w.cell;
     else if (hand_over(w, steps))
     {
-      layout.write(queue(w, steps), _x, _global_ids, _fields, p);
+      layout.write(queue(w, steps), _x, _global_ids, _properties, p);
       _particle_to_cell[p] = INVALID_CELL;
       ++num_sent;
     }
@@ -768,8 +768,8 @@ std::int32_t Particles<T>::relocate_walk(
       }
       if (w.translated)
       {
-        for (const std::int32_t f : translated_fields)
-          translate_packed(record + layout.field_offset(f), dx);
+        for (const std::int32_t f : translated_properties)
+          translate_packed(record + layout.property_offset(f), dx);
         std::memcpy(record + x_offset, xp.data(), ncopy * sizeof(T));
         std::fill(xp.begin() + ncopy, xp.end(), T(0));
         shift.fill(T(0));
@@ -795,12 +795,12 @@ std::int32_t Particles<T>::relocate_walk(
 
   // Unpack the received particles staying on this process into arrays
   const std::size_t num_rows = staged_cells.size();
-  const UnpackedRecords<T> unpacked = layout.unpack(staged, _fields);
+  const UnpackedRecords<T> unpacked = layout.unpack(staged, _properties);
   const NewRows rows{.cells = staged_cells,
                      .x = unpacked.x,
                      .x_stride = xdim,
                      .global_ids = unpacked.global_ids,
-                     .fields = unpacked.values};
+                     .properties = unpacked.values};
 
   // Free the records before the sort allocates the particles' storage
   std::vector<std::byte>().swap(staged);

@@ -74,36 +74,36 @@ public:
   /// Destructor
   ~Tableau() = default;
 
-  /// @brief Field name generator for each RK substep index
+  /// @brief Property name generator for each RK substep index
   ///
   /// @param substep_n Substep index (first substep is 0)
-  std::string field_name_substep(const std::size_t substep_n) const
+  std::string property_name_substep(const std::size_t substep_n) const
   {
     return std::string("k") + std::to_string(substep_n);
   };
 
-  /// @brief Field name of the particles' original positions used
+  /// @brief Property name of the particles' original positions used
   /// in RK integration.
   ///
-  /// @return Field name
-  constexpr std::string field_name_xn() const { return "xn"; }
+  /// @return Property name
+  constexpr std::string property_name_xn() const { return "xn"; }
 
-  /// @brief Ensure the particles object has Fields necessary
-  /// to store RK integration data. The fields have the value type of
+  /// @brief Ensure the particles object has Properties necessary
+  /// to store RK integration data. The properties have the value type of
   /// the particles' positions, U.
   ///
   /// @param particles Particles data to be used in RK integration
   template <std::floating_point U>
-  void check_and_create_fields(Particles<U>& particles) const
+  void check_and_create_properties(Particles<U>& particles) const
   {
     const std::size_t gdim = particles.x().value_size();
 
-    if (!particles.field_exists(field_name_xn()))
-      particles.add_field(field_name_xn(), {gdim});
+    if (!particles.property_exists(property_name_xn()))
+      particles.add_property(property_name_xn(), {gdim});
     
     for (std::size_t i = 0; i < order; ++i)
-      if (!particles.field_exists(field_name_substep(i)))
-        particles.add_field(field_name_substep(i), {gdim});
+      if (!particles.property_exists(property_name_substep(i)))
+        particles.add_property(property_name_substep(i), {gdim});
   }
 
   /// @brief Map unrolled a matrix to mdspan with shape.
@@ -120,7 +120,7 @@ public:
 };
 
 /// Coefficients of an explicit Runge-Kutta method in the low-storage
-/// (2N) form of Williamson (1980). The particles carry one field, the
+/// (2N) form of Williamson (1980). The particles carry one property, the
 /// register dx, whatever the number of stages, where a Tableau's method
 /// carries the start position and the velocity of every stage. Each
 /// stage s is
@@ -172,32 +172,32 @@ public:
   /// The number of stages
   std::size_t num_stages() const { return A.size(); }
 
-  /// Name of the field holding the register
-  constexpr std::string field_name_dx() const { return "rk_dx"; }
+  /// Name of the property holding the register
+  constexpr std::string property_name_dx() const { return "rk_dx"; }
 
-  /// Add the register to the particles' fields, with the value type
-  /// and size of their positions. A field that already has the
+  /// Add the register to the particles' properties, with the value type
+  /// and size of their positions. A property that already has the
   /// register's name is taken as the register, and a step overwrites
   /// it.
-  /// @throws std::runtime_error if a field with the register's name
+  /// @throws std::runtime_error if a property with the register's name
   /// does not have the value size of the positions
   /// @throws std::invalid_argument if it does not have their value type
   template <std::floating_point U>
-  void check_and_create_fields(Particles<U>& particles) const
+  void check_and_create_properties(Particles<U>& particles) const
   {
     const std::size_t value_size = particles.x().value_size();
-    if (!particles.field_exists(field_name_dx()))
+    if (!particles.property_exists(property_name_dx()))
     {
-      particles.add_field(field_name_dx(), {value_size});
+      particles.add_property(property_name_dx(), {value_size});
       return;
     }
 
     const std::size_t dx_size
-      = particles.template field<U>(field_name_dx()).value_size();
+      = particles.template property<U>(property_name_dx()).value_size();
     if (dx_size != value_size)
     {
       throw std::runtime_error(
-        "Particle field \"" + field_name_dx() + "\" has value size "
+        "Particle property \"" + property_name_dx() + "\" has value size "
         + std::to_string(dx_size) + ", not that of the positions, "
         + std::to_string(value_size) + ".");
     }
@@ -347,7 +347,7 @@ Tableau<T> ralston()
 }
 } // end namespace order4
 
-/// Methods in low-storage form, which keep one field whatever their
+/// Methods in low-storage form, which keep one property whatever their
 /// number of stages (see LowStorageTableau)
 namespace low_storage
 {
@@ -422,8 +422,8 @@ LowStorageTableau<T> carpenter_kennedy()
 /// mesh geometry
 /// @tparam S Value type of the tableau's coefficients and of time. The
 /// position increments are formed in S, then rounded to T.
-/// @param ptcls The particles, whose fields include those of
-/// Tableau::check_and_create_fields()
+/// @param ptcls The particles, whose properties include those of
+/// Tableau::check_and_create_properties()
 /// @param tableau The Runge-Kutta method
 /// @param velocity_callback The velocity at a given time
 /// @param relocation_callback Relocates the particles after their
@@ -445,16 +445,17 @@ void rk(
   const std::vector<S>& b = tableau.b;
   const std::vector<S>& c = tableau.c;
 
-  // Fields created by Tableau::check_and_create_fields. Their handles
+  // Properties created by Tableau::check_and_create_properties. Their handles
   // stay valid through relocation.
-  const std::int32_t xn_field = ptcls.field_handle(tableau.field_name_xn());
-  std::vector<std::int32_t> k_fields(num_steps);
+  const std::int32_t xn_property
+    = ptcls.property_handle(tableau.property_name_xn());
+  std::vector<std::int32_t> k_properties(num_steps);
   for (std::size_t s = 0; s < num_steps; ++s)
-    k_fields[s] = ptcls.field_handle(tableau.field_name_substep(s));
+    k_properties[s] = ptcls.property_handle(tableau.property_name_substep(s));
 
   // Store initial position
   std::copy(ptcls.x().data().begin(), ptcls.x().data().end(),
-            ptcls.field(xn_field).data().begin());
+            ptcls.property(xn_property).data().begin());
 
   // Set x = x_n + sum_i w_i k_i over the stages whose weight is not
   // zero, a particle at a time, so that no array of the particles' size
@@ -467,11 +468,11 @@ void rk(
     {
       if (w[i] != 0)
       {
-        k_data.push_back(ptcls.field(k_fields[i]).data());
+        k_data.push_back(ptcls.property(k_properties[i]).data());
         weights.push_back(static_cast<T>(w[i]));
       }
     }
-    std::span<const T> xn = ptcls.field(xn_field).data();
+    std::span<const T> xn = ptcls.property(xn_property).data();
     std::span<T> xp = ptcls.x().data();
     for (std::size_t j = 0; j < xp.size(); ++j)
     {
@@ -495,8 +496,9 @@ void rk(
     }
 
     std::shared_ptr<dolfinx::fem::Function<T>> uh_t = velocity_callback(t + c[s] * dt);
-    leopart::Field<T>& substep_field = ptcls.field(k_fields[s]);
-    leopart::transfer::transfer_to_particles<T, T>(ptcls, substep_field, uh_t);
+    leopart::Property<T>& substep_property = ptcls.property(k_properties[s]);
+    leopart::transfer::transfer_to_particles<T, T>(ptcls, substep_property,
+                                                   uh_t);
   }
 
   // Compute \vec{x} = \vec{x}_0 + \Delta t \sum^s_{i=1} b_i k_i
@@ -564,7 +566,7 @@ void rk(
   std::span<const std::int32_t> stop_facets = {})
 {
   const std::array<std::int32_t, 1> xn{
-    ptcls.field_handle(tableau.field_name_xn())};
+    ptcls.property_handle(tableau.property_name_xn())};
   std::function<void(leopart::Particles<T>&)> relocation_callback
     = [&mesh, &tree, &global_tree, &periodic, xn,
        stop_facets](leopart::Particles<T>& p)
@@ -584,8 +586,8 @@ void rk(
 /// @tparam T Value type of the positions, of the velocity and of the
 /// mesh geometry
 /// @tparam S Value type of the tableau's coefficients and of time
-/// @param ptcls The particles, whose fields include that of
-/// LowStorageTableau::check_and_create_fields()
+/// @param ptcls The particles, whose properties include that of
+/// LowStorageTableau::check_and_create_properties()
 /// @param tableau The Runge-Kutta method
 /// @param velocity_callback The velocity at a given time
 /// @param relocation_callback Relocates the particles after their
@@ -603,18 +605,19 @@ void rk(
   dolfinx::common::Timer timer("leopart::advect::rk");
 
   // The register's handle stays valid through relocation
-  const std::int32_t dx_field = ptcls.field_handle(tableau.field_name_dx());
+  const std::int32_t dx_property
+    = ptcls.property_handle(tableau.property_name_dx());
   for (std::size_t s = 0; s < tableau.num_stages(); ++s)
   {
     // dx = A_s dx + h u(t_n + c_s h, x)
     std::shared_ptr<dolfinx::fem::Function<T>> uh_t
       = velocity_callback(t + tableau.c[s] * dt);
     leopart::transfer::accumulate_to_particles<T, T>(
-      ptcls, ptcls.field(dx_field), static_cast<T>(tableau.A[s]),
+      ptcls, ptcls.property(dx_property), static_cast<T>(tableau.A[s]),
       static_cast<T>(dt), uh_t);
 
     // x = x + B_s dx
-    std::span<const T> dx = ptcls.field(dx_field).data();
+    std::span<const T> dx = ptcls.property(dx_property).data();
     std::span<T> xp = ptcls.x().data();
     const T B_s = static_cast<T>(tableau.B[s]);
     for (std::size_t j = 0; j < xp.size(); ++j)
@@ -649,7 +652,7 @@ void rk(
 
 /// As the rk() of a LowStorageTableau, relocating the particles in
 /// \p mesh with Particles::relocate() with the periodic facets of
-/// \p periodic. The register is a displacement, so no field is
+/// \p periodic. The register is a displacement, so no property is
 /// translated with the positions.
 ///
 /// @pre relocate::CellWalker<T>::supported(mesh), as for
