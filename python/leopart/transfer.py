@@ -138,8 +138,9 @@ def evaluate_value_and_gradient_at_particles(
         particles._cpp_object, f._cpp_object)
 
 
-def transfer_to_function(f: dolfinx.fem.Function, particles: Particles,
-                         prop: Property) -> None:
+def transfer_to_function(
+        f: dolfinx.fem.Function, particles: Particles, prop: Property,
+        cells: npt.NDArray[np.int32] | None = None) -> None:
     """Set a function to the l_2 projection of a property of particles,
     cell by cell: the function u of the space that minimises
 
@@ -157,15 +158,19 @@ def transfer_to_function(f: dolfinx.fem.Function, particles: Particles,
         particles: The particles, in the function's mesh.
         prop: The property of `particles`, of the function's dtype, with
             a component for each block of the space.
+        cells: The cells to project in, owned by this process, as an
+            int32 array. The DoFs of the other cells are left as they
+            are, so cells that hold too few particles can be left out.
+            By default, every owned cell.
 
     Raises:
-        RuntimeError: If the space does not qualify, or a cell's
-            particles do not determine its DoFs: too few of them, or a
-            degenerate layout. Some cells' DoFs are then already
-            overwritten.
+        RuntimeError: If the space does not qualify, or the particles
+            of a cell to project in do not determine its DoFs: too few
+            of them, or a degenerate layout. Some cells' DoFs are then
+            already overwritten.
     """
     _cpp.transfer_to_function(
-        f._cpp_object, particles._cpp_object, prop._cpp_object)
+        f._cpp_object, particles._cpp_object, prop._cpp_object, cells)
 
 
 def transfer_to_function_constrained(
