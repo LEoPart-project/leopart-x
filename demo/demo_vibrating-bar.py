@@ -111,10 +111,16 @@ P_property = ptcls.add_property("P", ())
 v_property.array[:] = v0 * np.sin(np.pi * ptcls.x.array[:, 0] / length)
 F_property.array[:] = 1.0
 
+# The Runge-Kutta method, by its Butcher tableau
+tableau = leopart.advect.tableaus.order4.classic()
+num_stages = len(tableau.b)
+
 # For each of the position, the velocity and the stretch: its values
-# now, and properties for its values at the start of a time step, its
-# rate of change and the Runge-Kutta sum of its rates
-state = [(values, *(ptcls.add_property(f"{name}_{i}", ()) for i in range(3)))
+# now, and properties for its values at the start of a time step and
+# its rate of change at each stage
+state = [(values, ptcls.add_property(f"{name}_start", ()),
+          [ptcls.add_property(f"{name}_rate_{i}", ())
+           for i in range(num_stages)])
          for name, values in (("x", lambda: ptcls.x.array[:, 0]),
                               ("v", lambda: v_property.array),
                               ("F", lambda: F_property.array))]
@@ -166,7 +172,7 @@ ksp.getPC().setType("lu")
 ksp.getPC().setFactorSolverType("mumps")
 
 
-def compute_rates():
+def compute_rates(stage):
     # The matrix and the momentum are sums over the particles where
     # they are now, and the force is that of their stresses now
     A.zeroEntries()
@@ -185,13 +191,8 @@ def compute_rates():
         dolfinx.fem.petsc.set_bc(b, [bc])
         ksp.solve(b, f_h.x.petsc_vec)
         f_h.x.scatter_forward()
-    for (_, _, rate, _), new_rate in zip(state, rates):
-        rate.interpolate(new_rate)
-
-
-# The stages of the Runge-Kutta method: the share of the time step at
-# which the next begins, and the weight of its rates
-stages = ((0.5, 1 / 6), (0.5, 1 / 3), (1.0, 1 / 3), (None, 1 / 6))
+    for (_, _, stage_rates), new_rate in zip(state, rates):
+        stage_rates[stage].interpolate(new_rate)
 
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 t = dt * np.arange(n_steps + 1)
@@ -199,22 +200,21 @@ mean_v_t = np.zeros_like(t)
 mean_v_t[0] = mesh.comm.allreduce(
     leopart.forms.assemble_scalar(mean_v), op=MPI.SUM)
 for j in range(1, n_steps + 1):
-    for values, start, _, total in state:
+    for values, start, _ in state:
         start.array[:] = values()
-        total.array[:] = 0.0
 
     # The particles carry their properties from cell to cell and from
     # process to process as they move from stage to stage
-    for c, weight in stages:
-        compute_rates()
-        for values, start, rate, total in state:
-            total.array[:] += weight * rate.array
-            if c is not None:
-                values()[:] = start.array + c * dt * rate.array
-        if c is not None:
+    for i in range(num_stages):
+        if i > 0:
+            for values, start, stage_rates in state:
+                values()[:] = start.array + dt * sum(
+                    tableau.a[i, k] * stage_rates[k].array for k in range(i))
             ptcls.relocate(mesh, tree, global_tree)
-    for values, start, _, total in state:
-        values()[:] = start.array + dt * total.array
+        compute_rates(i)
+    for values, start, stage_rates in state:
+        values()[:] = start.array + dt * sum(
+            b_k * rate.array for b_k, rate in zip(tableau.b, stage_rates))
     ptcls.relocate(mesh, tree, global_tree)
 
     mean_v_t[j] = mesh.comm.allreduce(
