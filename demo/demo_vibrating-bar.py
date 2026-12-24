@@ -194,6 +194,7 @@ def compute_rates(stage):
     for (_, _, stage_rates), new_rate in zip(state, rates):
         stage_rates[stage].interpolate(new_rate)
 
+
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 t = dt * np.arange(n_steps + 1)
 mean_v_t = np.zeros_like(t)
