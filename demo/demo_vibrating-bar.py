@@ -31,14 +31,28 @@
 #
 # $$
 #   \sum_p V_p \, \rho \, v_h(x_p) \, w(x_p) =
-#   \sum_p V_p \left( \rho \, v_p \, w(x_p) - \Delta t \, P(F_p) F_p
-#     \frac{\partial w}{\partial x}(x_p) \right)
+#   \sum_p V_p \, \rho \, v_p \, w(x_p)
+#     - \Delta t \int_0^L \sigma_h \frac{\partial w}{\partial x}
+#     \, \mathrm{d}x
 # $$
 #
 # for all test functions $w$, the equation of motion multiplied by $w$
-# and integrated by parts over the bar at rest, where the integral is a
-# sum over the particles. The particles then take their velocities from
-# $v_h$, stretch by its gradient and move with it.
+# and integrated by parts. The momentum is a sum over the particles. The
+# force is an integral over the mesh of $\sigma_h$, the $l_2$ projection
+# of the particles' stresses $P(F_p)$ onto each cell. The particles then
+# take their velocities from $v_h$, stretch by its gradient and move
+# with it.
+#
+# The force is not a sum over the particles, as
+#
+# $$
+#   \sum_p V_p \, P(F_p) F_p \frac{\partial w}{\partial x}(x_p),
+# $$
+#
+# because the gradient of $w$ is discontinuous from cell to cell. Each
+# particle's piece of the bar then counts wholly in the cell of the
+# particle, also where it lies across two cells, and the error of the
+# sum grows as the mesh is refined.
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -46,7 +60,6 @@ from petsc4py import PETSc
 import matplotlib.pyplot as plt
 import numpy as np
 
-import basix.ufl
 import dolfinx
 import dolfinx.fem.petsc
 import leopart
@@ -60,28 +73,29 @@ def pprint(*msg, rank=None):
     print(f"[{MPI.COMM_WORLD.rank}]: {' '.join(map(str, msg))}", flush=True)
 
 
-# The amplitude $v_0$ is small enough that no particle leaves its cell.
-# The gradient of $w$ is discontinuous from cell to cell, and the sum
-# of the force is in error where particles have crossed: with
-# $v_0 = 0.03$ the error of the mean velocity is 15% of its amplitude,
-# where here it is 1%.
-length, rho, E, v0 = 1.0, 1.0, 1.0, 0.01
+# With the amplitude $v_0$ the bar stretches by up to 10%, and its
+# particles cross from cell to cell
+length, rho, E, v0 = 1.0, 1.0, 1.0, 0.1
 omega = np.pi / length * (E / rho) ** 0.5
 
 n = 32
 mesh = dolfinx.mesh.create_interval(MPI.COMM_WORLD, n, [0.0, length])
 
-# Particles at the two Gauss points of each cell. Each is half of a cell.
-gauss_points = dolfinx.fem.functionspace(mesh, basix.ufl.element(
-    "Lagrange", mesh.basix_cell(), 1, discontinuous=True,
-    lagrange_variant=basix.LagrangeVariant.gl_warped))
-xp, p2cell = leopart.generation.generate_at_dof_coords(gauss_points)
+# Eight particles in each cell, each at the middle of an eighth of it
+np_per_cell = 8
+num_cells = mesh.topology.index_map(mesh.topology.dim).size_local
+ends = mesh.geometry.x[mesh.geometry.dofmaps[0][:num_cells], 0]
+s = (np.arange(np_per_cell) + 0.5) / np_per_cell
+xp = np.zeros((num_cells * np_per_cell, 3))
+xp[:, 0] = (ends[:, :1] + s * (ends[:, 1:] - ends[:, :1])).ravel()
+p2cell = np.repeat(np.arange(num_cells, dtype=np.int32), np_per_cell)
 ptcls = leopart.Particles(mesh.comm, xp, p2cell)
-volume = length / (2 * n)
+volume = length / (np_per_cell * n)
 
 # The bar starts unstretched
 v_property = ptcls.add_property("v", ())
 F_property = ptcls.add_property("F", ())
+P_property = ptcls.add_property("P", ())
 v_property.array[:] = v0 * np.sin(np.pi * ptcls.x.array[:, 0] / length)
 F_property.array[:] = 1.0
 
@@ -104,10 +118,15 @@ mesh.topology.create_connectivity(0, 1)
 bc = dolfinx.fem.dirichletbc(0.0, dolfinx.fem.locate_dofs_topological(
     V, 0, dolfinx.mesh.exterior_facet_indices(mesh.topology)), V)
 
-# The sums over the particles of the momentum and the force
-P = E * (F_p - 1)
+# The stress of the particles and its projection onto each cell
+new_P = expression(E * (F_p - 1), ptcls)
+sigma_h = dolfinx.fem.Function(dolfinx.fem.functionspace(mesh, ("DG", 1)))
+
+# The sums over the particles of the momentum, and the integral over the
+# mesh of the force
 a = form(volume * rho * u * w * dp)
-L = form(volume * (rho * v_p * w - dt * P * F_p * w.dx(0)) * dp)
+L_p = form(volume * rho * v_p * w * dp)
+L_dx = dolfinx.fem.form(-dt * sigma_h * w.dx(0) * ufl.dx)
 
 # The updates of the particles from the mesh. Positions have three
 # components, whatever the dimension of the mesh.
@@ -132,14 +151,17 @@ mean_v_t = np.zeros_like(t)
 mean_v_t[0] = mesh.comm.allreduce(
     leopart.forms.assemble_scalar(mean_v), op=MPI.SUM)
 for j in range(1, n_steps + 1):
-    # The matrix and the right-hand side are sums over the particles
-    # where they are now
+    # The matrix and the momentum are sums over the particles where
+    # they are now, and the force is that of their stresses now
     A.zeroEntries()
     leopart.forms.assemble_matrix(A, a, [bc])
     A.assemble()
     with b.localForm() as b_local:
         b_local.set(0)
-    leopart.forms.assemble_vector(b, L)
+    leopart.forms.assemble_vector(b, L_p)
+    P_property.interpolate(new_P)
+    leopart.transfer.transfer_to_function(sigma_h, ptcls, P_property)
+    dolfinx.fem.petsc.assemble_vector(b, L_dx)
     b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
     dolfinx.fem.petsc.set_bc(b, [bc])
     ksp.solve(b, v_h.x.petsc_vec)
