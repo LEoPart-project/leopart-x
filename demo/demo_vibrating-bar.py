@@ -25,23 +25,33 @@
 # $$
 #
 # The particles are the bar: each is a piece of it, of length $V_p$ at
-# rest, that carries its velocity $v_p$ and its stretch $F_p$ as it
-# moves. The mesh holds nothing from one time step to the next. In each
-# step the velocity $v_h$ of the mesh is such that
+# rest, that carries its position $x_p$, its velocity $v_p$ and its
+# stretch $F_p$. The mesh holds nothing of its own. Where the particles
+# are now, the velocity $v_h$ and the acceleration $a_h$ of the mesh are
+# such that
 #
 # $$
 #   \sum_p V_p \, \rho \, v_h(x_p) \, w(x_p) =
-#   \sum_p V_p \, \rho \, v_p \, w(x_p)
-#     - \Delta t \int_0^L \sigma_h \frac{\partial w}{\partial x}
-#     \, \mathrm{d}x
+#   \sum_p V_p \, \rho \, v_p \, w(x_p), \qquad
+#   \sum_p V_p \, \rho \, a_h(x_p) \, w(x_p) =
+#     - \int_0^L \sigma_h \frac{\partial w}{\partial x} \, \mathrm{d}x
 # $$
 #
-# for all test functions $w$, the equation of motion multiplied by $w$
-# and integrated by parts. The momentum is a sum over the particles. The
-# force is an integral over the mesh of $\sigma_h$, the $l_2$ projection
-# of the particles' stresses $P(F_p)$ onto each cell. The particles then
-# take their velocities from $v_h$, stretch by its gradient and move
-# with it.
+# for all test functions $w$. The first is the projection of the
+# particles' velocities. The second is the equation of motion multiplied
+# by $w$ and integrated by parts, in which $\sigma_h$ is the $l_2$
+# projection of the particles' stresses $P(F_p)$ onto each cell, and
+# the force an integral of it over the mesh. The particles move with
+# the mesh, accelerate with it and stretch by its gradient,
+#
+# $$
+#   \frac{\mathrm{d} x_p}{\mathrm{d} t} = v_h(x_p), \qquad
+#   \frac{\mathrm{d} v_p}{\mathrm{d} t} = a_h(x_p), \qquad
+#   \frac{\mathrm{d} F_p}{\mathrm{d} t} =
+#     F_p \frac{\partial v_h}{\partial x}(x_p),
+# $$
+#
+# which the fourth order Runge-Kutta method integrates in time.
 #
 # The force is not a sum over the particles, as
 #
@@ -52,7 +62,9 @@
 # because the gradient of $w$ is discontinuous from cell to cell. Each
 # particle's piece of the bar then counts wholly in the cell of the
 # particle, also where it lies across two cells, and the error of the
-# sum grows as the mesh is refined.
+# sum grows as the mesh is refined. Nor is the method in time of first
+# order: with particles crossing from cell to cell, its error feeds
+# energy to the bar, which in the end tears it apart.
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -99,6 +111,14 @@ P_property = ptcls.add_property("P", ())
 v_property.array[:] = v0 * np.sin(np.pi * ptcls.x.array[:, 0] / length)
 F_property.array[:] = 1.0
 
+# For each of the position, the velocity and the stretch: its values
+# now, and properties for its values at the start of a time step, its
+# rate of change and the Runge-Kutta sum of its rates
+state = [(values, *(ptcls.add_property(f"{name}_{i}", ()) for i in range(3)))
+         for name, values in (("x", lambda: ptcls.x.array[:, 0]),
+                              ("v", lambda: v_property.array),
+                              ("F", lambda: F_property.array))]
+
 # Two periods, in time steps of a fifth of the time that a wave of speed
 # $(E / \rho)^{1/2}$ takes to cross a cell
 t_max = 2 * 2 * np.pi / omega
@@ -110,10 +130,11 @@ v_p = ParticleCoefficient(mesh, ptcls, "v")
 F_p = ParticleCoefficient(mesh, ptcls, "F")
 x = ufl.SpatialCoordinate(mesh)
 
-# The velocity of the mesh, which is zero at the ends of the bar
+# The velocity and the acceleration of the mesh, which are zero at the
+# ends of the bar
 V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1))
 u, w = ufl.TrialFunction(V), ufl.TestFunction(V)
-v_h = dolfinx.fem.Function(V)
+v_h, a_h = dolfinx.fem.Function(V), dolfinx.fem.Function(V)
 mesh.topology.create_connectivity(0, 1)
 bc = dolfinx.fem.dirichletbc(0.0, dolfinx.fem.locate_dofs_topological(
     V, 0, dolfinx.mesh.exterior_facet_indices(mesh.topology)), V)
@@ -122,17 +143,16 @@ bc = dolfinx.fem.dirichletbc(0.0, dolfinx.fem.locate_dofs_topological(
 new_P = expression(E * (F_p - 1), ptcls)
 sigma_h = dolfinx.fem.Function(dolfinx.fem.functionspace(mesh, ("DG", 1)))
 
-# The sums over the particles of the momentum, and the integral over the
-# mesh of the force
+# The sums over the particles of the mass and the momentum, and the
+# integral over the mesh of the force
 a = form(volume * rho * u * w * dp)
-L_p = form(volume * rho * v_p * w * dp)
-L_dx = dolfinx.fem.form(-dt * sigma_h * w.dx(0) * ufl.dx)
+L_v = form(volume * rho * v_p * w * dp)
+L_a = dolfinx.fem.form(-sigma_h * w.dx(0) * ufl.dx)
 
-# The updates of the particles from the mesh. Positions have three
-# components, whatever the dimension of the mesh.
-new_v = expression(v_h, ptcls)
-new_F = expression(F_p + dt * v_h.dx(0) * F_p, ptcls)
-new_x = expression(ufl.as_vector([x[0] + dt * v_h, 0.0, 0.0]), ptcls)
+# The rates of change of the particles' positions, velocities and
+# stretches
+rates = [expression(v_h, ptcls), expression(a_h, ptcls),
+         expression(F_p * v_h.dx(0), ptcls)]
 
 # The mean velocity of the bar
 mean_v = form(volume / length * v_p * dp)
@@ -145,33 +165,56 @@ ksp.setType("preonly")
 ksp.getPC().setType("lu")
 ksp.getPC().setFactorSolverType("mumps")
 
+
+def compute_rates():
+    # The matrix and the momentum are sums over the particles where
+    # they are now, and the force is that of their stresses now
+    A.zeroEntries()
+    leopart.forms.assemble_matrix(A, a, [bc])
+    A.assemble()
+    P_property.interpolate(new_P)
+    leopart.transfer.transfer_to_function(sigma_h, ptcls, P_property)
+    for f_h, L, assemble_vector in (
+            (v_h, L_v, leopart.forms.assemble_vector),
+            (a_h, L_a, dolfinx.fem.petsc.assemble_vector)):
+        with b.localForm() as b_local:
+            b_local.set(0)
+        assemble_vector(b, L)
+        b.ghostUpdate(
+            addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
+        dolfinx.fem.petsc.set_bc(b, [bc])
+        ksp.solve(b, f_h.x.petsc_vec)
+        f_h.x.scatter_forward()
+    for (_, _, rate, _), new_rate in zip(state, rates):
+        rate.interpolate(new_rate)
+
+
+# The stages of the Runge-Kutta method: the share of the time step at
+# which the next begins, and the weight of its rates
+stages = ((0.5, 1 / 6), (0.5, 1 / 3), (1.0, 1 / 3), (None, 1 / 6))
+
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 t = dt * np.arange(n_steps + 1)
 mean_v_t = np.zeros_like(t)
 mean_v_t[0] = mesh.comm.allreduce(
     leopart.forms.assemble_scalar(mean_v), op=MPI.SUM)
 for j in range(1, n_steps + 1):
-    # The matrix and the momentum are sums over the particles where
-    # they are now, and the force is that of their stresses now
-    A.zeroEntries()
-    leopart.forms.assemble_matrix(A, a, [bc])
-    A.assemble()
-    with b.localForm() as b_local:
-        b_local.set(0)
-    leopart.forms.assemble_vector(b, L_p)
-    P_property.interpolate(new_P)
-    leopart.transfer.transfer_to_function(sigma_h, ptcls, P_property)
-    dolfinx.fem.petsc.assemble_vector(b, L_dx)
-    b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)
-    dolfinx.fem.petsc.set_bc(b, [bc])
-    ksp.solve(b, v_h.x.petsc_vec)
-    v_h.x.scatter_forward()
+    for values, start, _, total in state:
+        start.array[:] = values()
+        total.array[:] = 0.0
 
-    # The particles take their velocities from the mesh, stretch and
-    # move
-    v_property.interpolate(new_v)
-    F_property.interpolate(new_F)
-    ptcls.x.interpolate(new_x)
+    # The particles carry their properties from cell to cell and from
+    # process to process as they move from stage to stage
+    for c, weight in stages:
+        compute_rates()
+        for values, start, rate, total in state:
+            total.array[:] += weight * rate.array
+            if c is not None:
+                values()[:] = start.array + c * dt * rate.array
+        if c is not None:
+            ptcls.relocate(mesh, tree, global_tree)
+    for values, start, _, total in state:
+        values()[:] = start.array + dt * total.array
     ptcls.relocate(mesh, tree, global_tree)
 
     mean_v_t[j] = mesh.comm.allreduce(
