@@ -26,7 +26,6 @@
 
 #include <leopart/Particles.h>
 #include <leopart/common/utils.h>
-#include <leopart/relocate/search.h>
 
 
 namespace leopart
@@ -481,72 +480,6 @@ disc(std::array<T, 2> centre, T radius, T spacing)
     }
   }
   return {std::move(x), std::move(areas)};
-}
-
-/// Of a global set of points, which every process holds whole, those
-/// in the owned cells of this process, and their cells: what a process
-/// creates its Particles from, each with the points it is given here.
-///
-/// Every process is given the same points, in the same order. A point
-/// is in a cell by relocation's containment test (see
-/// Particles::relocate_bbox), which accepts points just outside a cell,
-/// so a point at a boundary between processes may be in cells of
-/// several: it is given to the process of lowest rank among them, and
-/// so to one process only. A point in no cell of the mesh is given to
-/// none.
-///
-/// Collective over the communicator of \p mesh: the processes agree
-/// on the owner of each point, in one reduction over the points.
-///
-/// @tparam T Position data type
-/// @param mesh The mesh
-/// @param tree Tree of the owned cells of \p mesh, and of no others,
-/// as relocate::create_relocation_trees(mesh) creates it
-/// @param x The points, shape (number of points, xdim), row major,
-/// the same on every process
-/// @param xdim The number of components of each point, at most 3
-/// @return The indices in \p x of the points in this process's owned
-/// cells, in increasing order, and the cell of each
-template <std::floating_point T>
-std::tuple<std::vector<std::int32_t>, std::vector<std::int32_t>>
-claim_from_global_points(const dolfinx::mesh::Mesh<T>& mesh,
-              const dolfinx::geometry::BoundingBoxTree<T>& tree,
-              std::span<const T> x, std::size_t xdim)
-{
-  dolfinx::common::Timer timer(
-    "leopart::generation::claim_from_global_points");
-  assert(xdim > 0 and xdim <= 3);
-  const std::size_t num_points = x.size() / xdim;
-
-  // DOLFINx's geometry routines take points of three components
-  std::vector<T> padded(3 * num_points, 0.0);
-  for (std::size_t i = 0; i < num_points; ++i)
-    std::copy_n(x.begin() + i * xdim, xdim, padded.begin() + 3 * i);
-  const std::vector<std::int32_t> found
-    = relocate::locate_in_tree(mesh, tree, std::span<const T>(padded));
-
-  // The owner of each point is the process of lowest rank that found
-  // it
-  const int rank = dolfinx::MPI::rank(mesh.comm());
-  const int no_rank = std::numeric_limits<int>::max();
-  std::vector<int> candidate(num_points), owner(num_points);
-  std::ranges::transform(found, candidate.begin(), [rank, no_rank](auto c)
-                         { return relocate::exists(c) ? rank : no_rank; });
-  candidate.reserve(1);
-  owner.reserve(1);
-  MPI_Allreduce(candidate.data(), owner.data(), static_cast<int>(num_points),
-                MPI_INT, MPI_MIN, mesh.comm());
-
-  std::vector<std::int32_t> indices, cells;
-  for (std::size_t i = 0; i < num_points; ++i)
-  {
-    if (owner[i] == rank)
-    {
-      indices.push_back(static_cast<std::int32_t>(i));
-      cells.push_back(found[i]);
-    }
-  }
-  return {std::move(indices), std::move(cells)};
 }
 
 } // namespace generation

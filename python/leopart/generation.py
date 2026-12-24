@@ -20,8 +20,7 @@ if typing.TYPE_CHECKING:
 
     import dolfinx
 
-__all__ = ["CellKey", "claim_from_global_points", "disc",
-           "generate_at_dof_coords", "mesh_fill",
+__all__ = ["CellKey", "disc", "generate_at_dof_coords", "mesh_fill",
            "random_reference_tetrahedron", "random_reference_triangle"]
 
 
@@ -82,37 +81,6 @@ def generate_at_dof_coords(
         int32 array.
     """
     return _cpp.generate_at_dof_coords(V._cpp_object)
-
-
-def claim_from_global_points(
-        mesh: dolfinx.mesh.Mesh, tree: dolfinx.geometry.BoundingBoxTree,
-        x: npt.NDArray[np.floating],
-) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
-    """Of a global set of points, which every process holds whole,
-    those in the owned cells of this process, and their cells. Each
-    process creates its particles from the points it is given:
-
-        indices, cells = leopart.generation.claim_from_global_points(
-            mesh, tree, x)
-        particles = leopart.Particles(mesh.comm, x[indices], cells)
-
-    Every process passes the same points, in the same order. A point at
-    a boundary between processes is given to one of them only, that of
-    lowest rank, and a point outside the mesh to none. Collective.
-
-    Args:
-        mesh: The mesh.
-        tree: The mesh's relocation tree of its owned cells
-            (`leopart.relocate.create_relocation_trees`).
-        x: The points, shape (number of points, up to 3), of the
-            mesh's geometry dtype, the same on every process.
-
-    Returns:
-        The indices in `x` of the points in this process's owned cells,
-        in increasing order, and the cell of each, int32 arrays.
-    """
-    return _cpp.claim_from_global_points(
-        mesh._cpp_object, tree._cpp_object, x)
 
 
 def disc(centre: Sequence[float], radius: float, spacing: float,

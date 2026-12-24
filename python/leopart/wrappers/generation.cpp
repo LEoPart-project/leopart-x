@@ -54,19 +54,6 @@ void declare_generation(nb::module_& m)
           return points_and_cells(std::move(xp_all), std::move(np_cells), 3);
         },
         nb::arg("V"));
-  m.def("claim_from_global_points",
-        [](const dolfinx::mesh::Mesh<T>& mesh,
-           const dolfinx::geometry::BoundingBoxTree<T>& tree,
-           array_view<T, 2> x)
-        {
-          auto [indices, cells]
-            = leopart::generation::claim_from_global_points(
-              mesh, tree, as_span(x), x.shape(1));
-          const std::size_t n = indices.size();
-          return std::make_tuple(as_nbarray(std::move(indices), {n}),
-                                 as_nbarray(std::move(cells), {n}));
-        },
-        nb::arg("mesh"), nb::arg("tree"), nb::arg("x").noconvert());
 
   m.def("find_deficient_cells",
         [](std::shared_ptr<dolfinx::fem::Function<T>> f,
