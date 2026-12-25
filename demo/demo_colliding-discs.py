@@ -46,46 +46,25 @@ num_cells = mesh.topology.index_map(mesh.topology.dim).size_local
 
 # The particles of a disc lie on rings about its centre, so that its
 # surface is a circle. The rings are a quarter of a cell apart, as are
-# the particles around each ring, and each ring is turned from the one
-# inside it. The volume $V_p$ at rest of a particle's piece of the disc
-# is its share of the area between its ring's two edges.
+# the particles around each ring. The volume $V_p$ at rest of a
+# particle's piece of the disc is its share of the area of its ring.
+#
+# The first process generates all of the points, with the volume and
+# the velocity of each. The discs move towards each other. Each point
+# is then found in the mesh, and becomes a particle of the process that
+# owns its cell.
 radius = 0.18
-num_rings = round(radius / (0.25 * h))
-ring_width = radius / num_rings
-
-
-def disc(centre):
-    points, volumes = [], []
-    for i in range(num_rings):
-        r = (i + 0.5) * ring_width
-        num_points = round(2 * np.pi * r / ring_width)
-        angle = i + 2 * np.pi * np.arange(num_points) / num_points
-        points.append(centre + r * np.c_[np.cos(angle), np.sin(angle)])
-        volumes.append(
-            np.full(num_points, 2 * np.pi * r * ring_width / num_points))
-    return np.vstack(points), np.concatenate(volumes)
-
-
-# The first process creates all of the particles, in any one of its
-# cells, with the volume and the velocity of each. The discs move
-# towards each other. Relocation then finds each particle's cell and
-# sends it to the process that owns the cell.
-xp, volumes, velocities = np.zeros((0, 3)), np.zeros(0), np.zeros((0, 2))
+xp, volumes, velocities = np.zeros((0, 2)), np.zeros(0), np.zeros((0, 2))
 if mesh.comm.rank == 0:
-    discs = [disc(centre) for centre in ([0.28, 0.44], [0.72, 0.56])]
-    xp = np.zeros((sum(len(volume) for _, volume in discs), 3))
-    xp[:, :2] = np.vstack([points for points, _ in discs])
+    discs = [leopart.generation.disc(centre, radius, 0.25 * h)
+             for centre in ([0.28, 0.44], [0.72, 0.56])]
+    xp = np.vstack([points for points, _ in discs])
     volumes = np.concatenate([volume for _, volume in discs])
     velocities = np.zeros((len(xp), 2))
     velocities[:, 0] = np.where(xp[:, 0] < 0.5, 0.25, -0.25)
-ptcls = leopart.Particles(
-    mesh.comm, xp, np.zeros(len(xp), dtype=np.int32))
-volume_property = ptcls.add_property("volume", ())
-v_property = ptcls.add_property("v", [2])
-volume_property.array[:] = volumes
-v_property.array[:] = velocities
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
-ptcls.relocate_bbox(mesh, tree, global_tree)
+ptcls = leopart.Particles.from_points(
+    mesh, tree, global_tree, xp, {"volume": volumes, "v": velocities})
 pprint(f"num particles: {ptcls.num_particles}")
 
 # The deformation gradient and the stress of each particle. The discs
@@ -202,12 +181,10 @@ def assemble(f, *assemblies):
 #   \frac{\mathrm{d} v_p}{\mathrm{d} t} = a_h(x_p), \qquad
 #   \frac{\mathrm{d} F_p}{\mathrm{d} t} = \nabla v_h(x_p) \, F_p.
 # $$
-#
-# Positions have three components, whatever the dimension of the mesh.
-rates = {"x": expression(ufl.as_vector([v_h[0], v_h[1], 0.0]), ptcls),
+rates = {"x": expression(v_h, ptcls),
          "v": expression(a_h, ptcls),
          "F": expression(ufl.grad(v_h) * F_p, ptcls)}
-shapes = {"x": [3], "v": [2], "F": [2, 2]}
+shapes = {"x": [2], "v": [2], "F": [2, 2]}
 
 
 def values(name):
@@ -299,8 +276,7 @@ def total(M):
 
 def snapshot(t):
     shear_property.interpolate(shear_stress)
-    data = mesh.comm.gather(np.c_[
-        ptcls.x.array[:, :2], shear_property.array])
+    data = mesh.comm.gather(np.c_[ptcls.x.array, shear_property.array])
     if mesh.comm.rank == 0:
         snapshots.append((t, np.vstack(data)))
 
