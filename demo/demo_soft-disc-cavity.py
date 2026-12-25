@@ -27,8 +27,13 @@
 # continuous across the surface of the disc, which is that the fluid
 # does not slip over it.
 #
+# The deformation gradient of an incompressible solid has $\det F = 1$,
+# and a particle keeps it only if the divergence of the velocity that
+# deforms it vanishes at each point, not just on average over the mesh.
+# The Scott-Vogelius element gives such a velocity.
+#
 # The problem is that of Zhao, Freund and Moser, J. Comput. Phys. 227
-# (2008).
+# (2008), which Sugiyama et al., J. Comput. Phys. 230 (2011), repeat.
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -50,21 +55,40 @@ def pprint(*msg, rank=None):
     print(f"[{MPI.COMM_WORLD.rank}]: {' '.join(map(str, msg))}", flush=True)
 
 
+def create_split_unit_square(comm, n):
+    # The triangles of a mesh of the unit square, each split in three
+    # at its centroid. The first process creates the cells, which are
+    # then shared among the processes.
+    x, cells = np.zeros((0, 2)), np.zeros((0, 3), dtype=np.int64)
+    if comm.rank == 0:
+        triangles = dolfinx.mesh.create_unit_square(MPI.COMM_SELF, n, n)
+        vertices = triangles.geometry.dofmaps[0]
+        x = triangles.geometry.x[:, :2]
+        centroids = len(x) + np.arange(len(vertices))
+        cells = np.vstack([
+            np.c_[vertices[:, i], vertices[:, (i + 1) % 3], centroids]
+            for i in range(3)]).astype(np.int64)
+        x = np.vstack([x, x[vertices].mean(axis=1)])
+    return dolfinx.mesh.create_mesh(
+        comm, cells, basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)),
+        x)
+
+
 n = 32
 h = 1.0 / n
-mesh = dolfinx.mesh.create_unit_square(
-    MPI.COMM_WORLD, n, n, cell_type=dolfinx.mesh.CellType.quadrilateral)
+mesh = create_split_unit_square(MPI.COMM_WORLD, n)
 
 # The density, the viscosity and the shear modulus of the disc
 rho, mu, G = 1.0, 0.01, 0.1
 
-# The particles of the disc lie on rings about its centre, a quarter of
-# a cell apart, and each holds the volume $V_p$ of its piece of the
-# disc. The first process generates the points. Each is then found in
-# the mesh, and becomes a particle of the process that owns its cell.
+# The particles of the disc lie on rings about its centre, $h / 8$
+# apart, which is some ten to each triangle. Each holds the volume
+# $V_p$ of its piece of the disc. The first process generates the
+# points. Each is then found in the mesh, and becomes a particle of the
+# process that owns its cell.
 xp, volumes = np.zeros((0, 2)), np.zeros(0)
 if mesh.comm.rank == 0:
-    xp, volumes = leopart.generation.disc([0.6, 0.5], 0.2, 0.25 * h)
+    xp, volumes = leopart.generation.disc([0.6, 0.5], 0.2, h / 8)
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 ptcls = leopart.Particles.from_points(
     mesh, tree, global_tree, xp, {"volume": volumes})
@@ -84,24 +108,26 @@ x = ufl.SpatialCoordinate(mesh)
 
 # ## The flow
 #
-# The velocity is continuous and biquadratic in each cell and the
-# pressure continuous and bilinear: the Taylor-Hood element.
+# The velocity is continuous and quadratic in each cell and the
+# pressure linear in each cell and discontinuous between them: the
+# Scott-Vogelius element, which is stable on triangles split at their
+# centroids. The divergence of a velocity is in the pressure's space,
+# so that of the solution vanishes at each point.
 cell = mesh.basix_cell()
 W = dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element([
     basix.ufl.element("Lagrange", cell, 2, shape=(2,)),
-    basix.ufl.element("Lagrange", cell, 1)]))
+    basix.ufl.element("DG", cell, 1)]))
 V, V_to_W = W.sub(0).collapse()
-Q, _ = W.sub(1).collapse()
 u, p = ufl.TrialFunctions(W)
 v, q = ufl.TestFunctions(W)
 w_h, b = dolfinx.fem.Function(W), dolfinx.fem.Function(W)
 u_h = dolfinx.fem.Function(V)
 
-# The time step is a third of the time that the lid takes to pass a
-# cell. The elastic waves of the disc, of speed $(G / \rho)^{1/2}$, are
-# three times slower.
+# The time step is a sixth of the time that the lid takes to pass an
+# unsplit triangle, of side $h$. The elastic waves of the disc, of
+# speed $(G / \rho)^{1/2}$, are three times slower.
 t_max = 8.0
-n_steps = round(t_max / (0.32 * h))
+n_steps = round(t_max / (h / 6))
 dt = t_max / n_steps
 
 # Each time step is one linear solve: the viscous stress and the
@@ -118,7 +144,7 @@ L = dolfinx.fem.form(
     + dolfinx.fem.Constant(mesh, 0.0) * q * ufl.dx)
 
 # The lid moves to the right at unit speed, and the other walls are
-# still. The pressure is zero in the lower left corner.
+# still
 fdim = mesh.topology.dim - 1
 lid_facets = dolfinx.mesh.locate_entities_boundary(
     mesh, fdim, lambda x: np.isclose(x[1], 1.0))
@@ -128,16 +154,13 @@ wall_facets = dolfinx.mesh.locate_entities_boundary(
 u_lid, u_wall = dolfinx.fem.Function(V), dolfinx.fem.Function(V)
 u_lid.interpolate(lambda x: np.stack([np.ones_like(x[0]),
                                       np.zeros_like(x[0])]))
-corner_dofs = dolfinx.fem.locate_dofs_geometrical(
-    (W.sub(1), Q), lambda x: np.isclose(x[0], 0.0) & np.isclose(x[1], 0.0))
 bcs = [
     dolfinx.fem.dirichletbc(
         u_lid, dolfinx.fem.locate_dofs_topological(
             (W.sub(0), V), fdim, lid_facets), W.sub(0)),
     dolfinx.fem.dirichletbc(
         u_wall, dolfinx.fem.locate_dofs_topological(
-            (W.sub(0), V), fdim, wall_facets), W.sub(0)),
-    dolfinx.fem.dirichletbc(dolfinx.fem.Function(Q), corner_dofs, W.sub(1))]
+            (W.sub(0), V), fdim, wall_facets), W.sub(0))]
 
 A = dolfinx.fem.petsc.assemble_matrix(a, bcs=bcs)
 A.assemble()
@@ -146,6 +169,12 @@ solver.setOperators(A)
 solver.setType("preonly")
 solver.getPC().setType("lu")
 solver.getPC().setFactorSolverType("mumps")
+
+# The pressure is known up to a constant, which the factorisation
+# leaves out
+solver.getPC().setFactorSetUpSolverType()
+solver.getPC().getFactorMatrix().setMumpsIcntl(icntl=24, ival=1)
+solver.getPC().getFactorMatrix().setMumpsIcntl(icntl=25, ival=0)
 
 # ## From the particles to the mesh
 #
@@ -260,15 +289,10 @@ for j in range(1, n_steps + 1):
             stage_rates[name][i].interpolate(rate)
     set_state(tableau.b)
 
-    # The divergence of the Taylor-Hood velocity vanishes on average
-    # over the mesh but not at each point, so $\det F_p$ drifts from
-    # one, most in the film of fluid between the disc and the lid, and
-    # no less on a finer mesh. Each particle's deformation gradient is
-    # scaled back to keep the volume of its piece of the disc.
-    F = F_property.array.reshape(-1, 2, 2)
-    det_F = np.linalg.det(F)
+    # The particles' volumes change only by the error of the Runge-Kutta
+    # method
+    det_F = np.linalg.det(F_property.array.reshape(-1, 2, 2))
     largest_drift = max(largest_drift, np.abs(det_F - 1).max(initial=0.0))
-    F /= np.sqrt(det_F)[:, None, None]
 
     if j % steps_per_unit_time == 0:
         pprint(f"Time step {j}, t = {j * dt:.2f}", rank=0)
@@ -280,7 +304,7 @@ pprint(f"Centre of the disc at t = {t_max:g}:           "
        f"({centre_x:.4f}, {centre_y:.4f})", rank=0)
 pprint(f"Elastic energy of the disc:              {total(elastic):.3e}",
        rank=0)
-pprint(f"Largest drift of det F in a time step:   {largest_drift:.2e}",
+pprint(f"Largest |det F - 1| of a particle:       {largest_drift:.2e}",
        rank=0)
 
 # Plot the particles coloured by their elastic energy density
