@@ -58,7 +58,9 @@ def pprint(*msg, rank=None):
 def create_split_unit_square(comm, n):
     # The triangles of a mesh of the unit square, each split in three
     # at its centroid. The first process creates the cells, which are
-    # then shared among the processes.
+    # then shared among the processes, each with the cells across the
+    # facets of its own as ghosts, so that particles are handed from
+    # process to process directly.
     x, cells = np.zeros((0, 2)), np.zeros((0, 3), dtype=np.int64)
     if comm.rank == 0:
         triangles = dolfinx.mesh.create_unit_square(MPI.COMM_SELF, n, n)
@@ -71,7 +73,8 @@ def create_split_unit_square(comm, n):
         x = np.vstack([x, x[vertices].mean(axis=1)])
     return dolfinx.mesh.create_mesh(
         comm, cells, basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)),
-        x)
+        x, partitioner=dolfinx.mesh.create_cell_partitioner(
+            dolfinx.mesh.GhostMode.shared_facet, 2))
 
 
 n = 32
@@ -96,7 +99,6 @@ pprint(f"num particles: {ptcls.num_particles}")
 
 # The deformation gradient of each particle. The disc starts undeformed.
 F_property = ptcls.add_property("F", [2, 2])
-energy_property = ptcls.add_property("energy", ())
 F_property.array[:] = np.eye(2)
 
 # The particles' properties as coefficients of forms, and the measure
@@ -140,8 +142,7 @@ a = dolfinx.fem.form(
     - p * ufl.div(v) * ufl.dx - q * ufl.div(u) * ufl.dx)
 L = dolfinx.fem.form(
     rho / dt * ufl.inner(u_h, v) * ufl.dx
-    - rho * ufl.inner(ufl.grad(u_h) * u_h, v) * ufl.dx
-    + dolfinx.fem.Constant(mesh, 0.0) * q * ufl.dx)
+    - rho * ufl.inner(ufl.grad(u_h) * u_h, v) * ufl.dx)
 
 # The lid moves to the right at unit speed, and the other walls are
 # still
@@ -244,7 +245,12 @@ disc_volume = form(volume * dp)
 centre = [form(volume * x[i] * dp) for i in range(2)]
 energy_density = G / 2 * (ufl.inner(F_p, F_p) - 2)
 elastic = form(volume * energy_density * dp)
+
+# The particles' positions and elastic energy densities at times through
+# the run, gathered on the first process to plot
+energy_property = ptcls.add_property("energy", ())
 new_energy = expression(energy_density, ptcls)
+snapshots = []
 
 
 def total(M):
@@ -258,7 +264,6 @@ def snapshot(t):
         snapshots.append((t, np.vstack(data)))
 
 
-snapshots = []
 largest_drift = 0.0
 steps_per_unit_time = round(n_steps / t_max)
 for j in range(1, n_steps + 1):
