@@ -78,7 +78,8 @@ if mesh.comm.rank == 0:
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 ptcls = leopart.Particles.from_points(
     mesh, tree, global_tree, xp, {"volume": volumes})
-pprint(f"num particles: {ptcls.num_particles}")
+pprint("Number of particles:",
+       mesh.comm.allreduce(ptcls.num_particles, op=MPI.SUM), rank=0)
 
 # The deformation gradient of each particle. The disc starts undeformed.
 F_property = ptcls.add_property("F", [2, 2])
@@ -189,13 +190,8 @@ f_h = dolfinx.fem.Function(V)
 # $$
 rates = {"x": expression(u_h, ptcls),
          "F": expression(ufl.grad(u_h) * F_p, ptcls)}
+state = {"x": ptcls.x, "F": F_property}
 shapes = {"x": [2], "F": [2, 2]}
-
-
-def values(name):
-    # The position or the deformation gradient of the particles now
-    return ptcls.x.array if name == "x" else ptcls.property(name).array
-
 
 # The fourth order Runge-Kutta method, by its Butcher tableau,
 # integrates the particles' positions and deformation gradients over a
@@ -217,7 +213,7 @@ def set_state(weights):
     # of its rates of change at the stages. The particles then carry
     # their properties from cell to cell and from process to process.
     for name in rates:
-        values(name)[:] = start[name].array + dt * sum(
+        state[name].array[:] = start[name].array + dt * sum(
             weight * rate.array
             for weight, rate in zip(weights, stage_rates[name]))
     ptcls.relocate(mesh, tree, global_tree)
@@ -270,7 +266,7 @@ for j in range(1, n_steps + 1):
     # from the rates of change of the stages before it, and the time
     # step ends with those of all of them.
     for name in rates:
-        start[name].array[:] = values(name)
+        start[name].array[:] = state[name].array
     for i in range(num_stages):
         set_state(tableau.a[i, :i])
         for name, rate in rates.items():
