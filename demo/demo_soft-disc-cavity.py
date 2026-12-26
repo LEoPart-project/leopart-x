@@ -55,31 +55,14 @@ def pprint(*msg, rank=None):
     print(f"[{MPI.COMM_WORLD.rank}]: {' '.join(map(str, msg))}", flush=True)
 
 
-def create_split_unit_square(comm, n):
-    # The triangles of a mesh of the unit square, each split in three
-    # at its centroid. The first process creates the cells, which are
-    # then shared among the processes, each with the cells across the
-    # facets of its own as ghosts, so that particles are handed from
-    # process to process directly.
-    x, cells = np.zeros((0, 2)), np.zeros((0, 3), dtype=np.int64)
-    if comm.rank == 0:
-        triangles = dolfinx.mesh.create_unit_square(MPI.COMM_SELF, n, n)
-        vertices = triangles.geometry.dofmaps[0]
-        x = triangles.geometry.x[:, :2]
-        centroids = len(x) + np.arange(len(vertices))
-        cells = np.vstack([
-            np.c_[vertices[:, i], vertices[:, (i + 1) % 3], centroids]
-            for i in range(3)]).astype(np.int64)
-        x = np.vstack([x, x[vertices].mean(axis=1)])
-    return dolfinx.mesh.create_mesh(
-        comm, cells, basix.ufl.element("Lagrange", "triangle", 1, shape=(2,)),
-        x, partitioner=dolfinx.mesh.create_cell_partitioner(
-            dolfinx.mesh.GhostMode.shared_facet, 2))
-
-
 n = 32
 h = 1.0 / n
-mesh = create_split_unit_square(MPI.COMM_WORLD, n)
+
+# The triangles of a mesh of the unit square, each split in three at its
+# centroid. Each process has the cells across the facets of its own as
+# ghosts, so that particles are handed from process to process directly.
+mesh = leopart.mesh.barycentric_split(
+    dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, n, n))
 
 # The density, the viscosity and the shear modulus of the disc
 rho, mu, G = 1.0, 0.01, 0.1
