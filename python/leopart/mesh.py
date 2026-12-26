@@ -37,8 +37,8 @@ def barycentric_split(
     pieces may belong to different processes.
 
     Args:
-        mesh: A mesh of triangles or tetrahedra with straight edges
-            (geometry of degree one).
+        mesh: A mesh of triangles in two dimensions or tetrahedra in
+            three, with straight edges (geometry of degree one).
         partitioner: The partitioner of the cells of the split mesh, as
             `dolfinx.mesh.create_mesh` takes it. Without one, each
             process is given the cells across the facets of its own as
@@ -53,6 +53,10 @@ def barycentric_split(
     if cell_type not in (dolfinx.mesh.CellType.triangle,
                          dolfinx.mesh.CellType.tetrahedron):
         msg = f"Cannot split cells of type {cell_type.name}"
+        raise ValueError(msg)
+    if mesh.topology.dim != mesh.geometry.dim:
+        msg = (f"Cannot split cells of dimension {mesh.topology.dim} "
+               f"in {mesh.geometry.dim} dimensions")
         raise ValueError(msg)
     if mesh.geometry.cmaps[0].degree != 1:
         msg = "Cannot split cells with geometry of degree greater than one"

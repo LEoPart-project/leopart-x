@@ -91,6 +91,14 @@ def test_barycentric_split_unsupported_cells():
         leopart.mesh.barycentric_split(mesh)
 
     num_cells = 1 if MPI.COMM_WORLD.rank == 0 else 0
+    cells = np.array([[0, 1, 2]], dtype=np.int64)[:num_cells]
+    x = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
+                  [0.0, 1.0, 1.0]])[:3 * num_cells]
+    element = basix.ufl.element("Lagrange", "triangle", 1, shape=(3,))
+    surface = dolfinx.mesh.create_mesh(MPI.COMM_WORLD, cells, element, x)
+    with pytest.raises(ValueError):
+        leopart.mesh.barycentric_split(surface)
+
     cells = np.array([[0, 1, 2, 3, 4, 5]], dtype=np.int64)[:num_cells]
     x = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0],
                   [0.5, 0.5], [0.0, 0.5], [0.5, 0.0]])[:6 * num_cells]
