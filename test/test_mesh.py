@@ -87,7 +87,7 @@ def test_barycentric_split_partitioner():
 def test_barycentric_split_unsupported_cells():
     mesh = dolfinx.mesh.create_unit_square(
         MPI.COMM_WORLD, 2, 2, cell_type=dolfinx.mesh.CellType.quadrilateral)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="cells of type"):
         leopart.mesh.barycentric_split(mesh)
 
     num_cells = 1 if MPI.COMM_WORLD.rank == 0 else 0
@@ -96,7 +96,7 @@ def test_barycentric_split_unsupported_cells():
                   [0.0, 1.0, 1.0]])[:3 * num_cells]
     element = basix.ufl.element("Lagrange", "triangle", 1, shape=(3,))
     surface = dolfinx.mesh.create_mesh(MPI.COMM_WORLD, cells, element, x)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="cells of dimension"):
         leopart.mesh.barycentric_split(surface)
 
     cells = np.array([[0, 1, 2, 3, 4, 5]], dtype=np.int64)[:num_cells]
@@ -104,7 +104,7 @@ def test_barycentric_split_unsupported_cells():
                   [0.5, 0.5], [0.0, 0.5], [0.5, 0.0]])[:6 * num_cells]
     element = basix.ufl.element("Lagrange", "triangle", 2, shape=(2,))
     curved = dolfinx.mesh.create_mesh(MPI.COMM_WORLD, cells, element, x)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="geometry of degree"):
         leopart.mesh.barycentric_split(curved)
 
 
