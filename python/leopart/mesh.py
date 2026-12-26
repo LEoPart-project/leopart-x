@@ -49,6 +49,15 @@ def barycentric_split(
         The split mesh, on the communicator of `mesh` and with its
         floating point type.
     """
+    cell_type = mesh.topology.cell_type
+    if cell_type not in (dolfinx.mesh.CellType.triangle,
+                         dolfinx.mesh.CellType.tetrahedron):
+        msg = f"Cannot split cells of type {cell_type.name}"
+        raise ValueError(msg)
+    if mesh.geometry.cmaps[0].degree != 1:
+        msg = "Cannot split cells with geometry of degree greater than one"
+        raise ValueError(msg)
+
     tdim = mesh.topology.dim
     gdim = mesh.geometry.dim
     cell_map = mesh.topology.index_map(tdim)
