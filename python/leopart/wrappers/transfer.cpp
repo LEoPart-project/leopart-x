@@ -49,11 +49,15 @@ void declare_transfer(nb::module_& m)
   m.def("transfer_to_function",
         [](std::shared_ptr<dolfinx::fem::Function<T>> f,
            const Particles<T>& pax,
-           const Property<T>& property)
+           const Property<T>& property,
+           std::optional<array_view<std::int32_t>> cells)
         {
-          leopart::transfer::transfer_to_function<T, T>(f, pax, property);
+          leopart::transfer::transfer_to_function<T, T>(
+            f, pax, property,
+            cells ? std::optional(as_span(*cells)) : std::nullopt);
         },
-        nb::arg("f"), nb::arg("particles"), nb::arg("prop"));
+        nb::arg("f"), nb::arg("particles"), nb::arg("prop"),
+        nb::arg("cells").noconvert().none() = nb::none());
   m.def("transfer_to_function_constrained",
         [](std::shared_ptr<dolfinx::fem::Function<T>> f,
            const Particles<T>& pax,

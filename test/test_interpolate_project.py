@@ -438,6 +438,49 @@ def test_transfer_to_function_far_from_the_origin(dtype, cell_type):
                        rtol=0.0, atol=1000 * np.finfo(dtype).eps)
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
+                                       dolfinx.mesh.CellType.quadrilateral])
+def test_transfer_to_function_in_cells(dtype, cell_type):
+    """Only the given cells are projected in: the DoFs of the others
+    keep their values, also those of cells without any particles, in
+    which the projection would fail"""
+    mesh = create_mesh(cell_type, dtype, 4)
+    Q = dolfinx.fem.functionspace(mesh, ("DG", 1))
+    num_cells = mesh.topology.index_map(mesh.topology.dim).size_local
+
+    # Particles in every second cell, and a third of those cells left
+    # out of the projection
+    x, c = leopart.generation.mesh_fill(
+        mesh, 8 * Q.dofmap.dof_layout.num_dofs, seed=1)
+    keep = c % 2 == 0
+    p = leopart.Particles(mesh.comm, x[keep], c[keep])
+    p.add_property("v", [1])
+    p.property("v").array[:, 0] = 1.0 + 2.0 * p.x.array[:, 0]
+    cells = np.arange(0, num_cells, 2, dtype=np.int32)
+    cells = cells[cells % 3 != 0]
+
+    u = dolfinx.fem.Function(Q, dtype=dtype)
+    u.x.array[:] = -7.0
+    with pytest.raises(RuntimeError, match="Projection failed"):
+        leopart.transfer.transfer_to_function(u, p, p.property("v"))
+
+    u.x.array[:] = -7.0
+    leopart.transfer.transfer_to_function(u, p, p.property("v"), cells)
+
+    expected = np.full_like(u.x.array, -7.0)
+    dofs = Q.dofmap.list[cells].ravel()
+    expected[dofs] = 1.0 + 2.0 * Q.tabulate_dof_coordinates()[dofs, 0]
+    assert np.allclose(u.x.array, expected,
+                       rtol=0.0, atol=1000 * np.finfo(dtype).eps)
+
+    # No cells: nothing changes
+    leopart.transfer.transfer_to_function(
+        u, p, p.property("v"), np.empty(0, dtype=np.int32))
+    assert np.allclose(u.x.array, expected,
+                       rtol=0.0, atol=1000 * np.finfo(dtype).eps)
+
+
 @pytest.mark.parametrize("k", [1, 2])
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
