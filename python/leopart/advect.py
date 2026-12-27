@@ -354,6 +354,11 @@ class RungeKutta:
                 `particles`, with as many components as the property and
                 of its value type. All are evaluated before any property
                 changes, so their order does not matter.
+
+        Raises:
+            ValueError: If a property that a step would store its data
+                in is one that evolves, or exists with another value
+                shape or type than the property it is for.
         """
         self._particles = particles
         self._tableau = tableau
@@ -363,10 +368,21 @@ class RungeKutta:
             for name in self._rates}
 
         def storage(name: str, prop: Property) -> Property:
-            if particles.property_exists(name):
-                return particles.property(name)
-            return particles.add_property(
-                name, prop.value_shape, prop.array.dtype)
+            if name in self._properties:
+                msg = (f'Particle property "{name}" evolves, so a step '
+                       "cannot store its data in it.")
+                raise ValueError(msg)
+            shape, dtype = tuple(prop.value_shape), prop.array.dtype
+            if not particles.property_exists(name):
+                return particles.add_property(name, prop.value_shape, dtype)
+            existing = particles.property(name)
+            existing_shape = tuple(existing.value_shape)
+            if existing_shape != shape or existing.array.dtype != dtype:
+                msg = (f'Particle property "{name}" has value shape '
+                       f"{existing_shape} and type {existing.array.dtype}, "
+                       f"not {shape} and {dtype} as a step needs.")
+                raise ValueError(msg)
+            return existing
 
         self._start = {name: storage(f"{name}_start", prop)
                        for name, prop in self._properties.items()}
