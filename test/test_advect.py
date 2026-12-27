@@ -120,15 +120,15 @@ def test_tableau_check_and_create_properties(gdim, tableau, dtype):
 
     tableau.check_and_create_properties(ptcls)
 
-    assert ptcls.property_exists(tableau.property_name_start())
+    assert ptcls.property_exists(tableau.property_name_start("x"))
     xdim = ptcls.x.value_shape
-    assert ptcls.property(tableau.property_name_start()).value_shape == xdim
+    assert ptcls.property(tableau.property_name_start("x")).value_shape == xdim
     # The properties take the dtype of the positions
-    property_type = type(ptcls.property(tableau.property_name_start()))
+    property_type = type(ptcls.property(tableau.property_name_start("x")))
     assert property_type is type(ptcls.x)
     for s in range(tableau.order):
-        assert ptcls.property_exists(tableau.property_name_substep(s))
-        k = ptcls.property(tableau.property_name_substep(s))
+        assert ptcls.property_exists(tableau.property_name_substep(s, "x"))
+        k = ptcls.property(tableau.property_name_substep(s, "x"))
         assert k.value_shape == xdim
         assert type(k) is property_type
 

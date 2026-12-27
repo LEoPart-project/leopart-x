@@ -147,9 +147,9 @@ void leopart_wrappers::advect(nb::module_& m)
                    nb::rv_policy::reference_internal)
       .def_ro("order", &Tableau::order)
       .def("property_name_start", &Tableau::property_name_start,
-           nb::arg("name") = "x")
+           nb::arg("name"))
       .def("property_name_substep", &Tableau::property_name_substep,
-           nb::arg("substep_n"), nb::arg("name") = "x")
+           nb::arg("substep_n"), nb::arg("name"))
       .def("check_and_create_properties",
            &Tableau::check_and_create_properties<float>,
            nb::arg("particles"), nb::arg("names"))

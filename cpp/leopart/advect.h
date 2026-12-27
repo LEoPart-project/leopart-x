@@ -87,7 +87,7 @@ public:
   /// @param name Name of the property that evolves, "x" being the
   /// positions
   std::string property_name_substep(const std::size_t substep_n,
-                                    const std::string& name = "x") const
+                                    const std::string& name) const
   {
     return name + "_rate_" + std::to_string(substep_n);
   }
@@ -97,7 +97,7 @@ public:
   ///
   /// @param name Name of the property that evolves, "x" being the
   /// positions
-  std::string property_name_start(const std::string& name = "x") const
+  std::string property_name_start(const std::string& name) const
   {
     return name + "_start";
   }
@@ -511,10 +511,11 @@ void rk(
   // Properties created by Tableau::check_and_create_properties. Their handles
   // stay valid through relocation.
   const std::int32_t xn_property
-    = ptcls.property_handle(tableau.property_name_start());
+    = ptcls.property_handle(tableau.property_name_start("x"));
   std::vector<std::int32_t> k_properties(num_steps);
   for (std::size_t s = 0; s < num_steps; ++s)
-    k_properties[s] = ptcls.property_handle(tableau.property_name_substep(s));
+    k_properties[s]
+      = ptcls.property_handle(tableau.property_name_substep(s, "x"));
 
   // Store initial position
   std::copy(ptcls.x().data().begin(), ptcls.x().data().end(),
@@ -629,7 +630,7 @@ void rk(
   std::span<const std::int32_t> stop_facets = {})
 {
   const std::array<std::int32_t, 1> xn{
-    ptcls.property_handle(tableau.property_name_start())};
+    ptcls.property_handle(tableau.property_name_start("x"))};
   std::function<void(leopart::Particles<T>&)> relocation_callback
     = [&mesh, &tree, &global_tree, &periodic, xn,
        stop_facets](leopart::Particles<T>& p)

@@ -94,7 +94,7 @@ class ButcherTableau:
         """The number of stages"""
         return self._cpp_object.order
 
-    def property_name_start(self, name: str = "x") -> str:
+    def property_name_start(self, name: str) -> str:
         """The name of the property that holds the value of a property at
         the start of a step.
 
@@ -103,7 +103,7 @@ class ButcherTableau:
         """
         return self._cpp_object.property_name_start(name)
 
-    def property_name_substep(self, substep_n: int, name: str = "x") -> str:
+    def property_name_substep(self, substep_n: int, name: str) -> str:
         """The name of the property that holds the rate of change of a
         property at a stage, which is the velocity for the positions.
 
@@ -442,7 +442,7 @@ class RungeKutta:
                 self._particles.relocate(
                     mesh, tree, global_tree, periodic=periodic,
                     translated_properties=[
-                        self._tableau.property_name_start()])
+                        self._tableau.property_name_start("x")])
 
         for name, prop in self._properties.items():
             self._start[name].array[:] = prop.array
