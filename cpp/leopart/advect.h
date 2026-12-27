@@ -5,9 +5,15 @@
 
 #pragma once
 
+#include <algorithm>
 #include <iostream>
 #include <numeric>
 #include <ranges>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
 #include <dolfinx.h>
 
 #include <leopart/Particles.h>
@@ -74,36 +80,93 @@ public:
   /// Destructor
   ~Tableau() = default;
 
-  /// @brief Property name generator for each RK substep index
+  /// @brief Name of the property holding the rate of change of a
+  /// property at an RK substep
   ///
   /// @param substep_n Substep index (first substep is 0)
-  std::string property_name_substep(const std::size_t substep_n) const
+  /// @param name Name of the property that evolves, "x" being the
+  /// positions
+  std::string property_name_substep(const std::size_t substep_n,
+                                    const std::string& name = "x") const
   {
-    return std::string("k") + std::to_string(substep_n);
-  };
+    return name + "_rate_" + std::to_string(substep_n);
+  }
 
-  /// @brief Property name of the particles' original positions used
-  /// in RK integration.
+  /// @brief Name of the property holding the value of a property at the
+  /// start of an RK step
   ///
-  /// @return Property name
-  constexpr std::string property_name_xn() const { return "xn"; }
+  /// @param name Name of the property that evolves, "x" being the
+  /// positions
+  std::string property_name_start(const std::string& name = "x") const
+  {
+    return name + "_start";
+  }
 
   /// @brief Ensure the particles object has Properties necessary
-  /// to store RK integration data. The properties have the value type of
-  /// the particles' positions, U.
+  /// to store RK integration data: for each property that evolves, its
+  /// value at the start of a step and its rate of change at each
+  /// substep, of its value shape and type. Those that exist already are
+  /// used. If this throws, no property has been added.
   ///
   /// @param particles Particles data to be used in RK integration
+  /// @param names Names of the properties that evolve, "x" being the
+  /// positions
+  /// @throws std::out_of_range if there is no property of a name
+  /// @throws std::invalid_argument if a property to store data in is one
+  /// that evolves, or exists with another value shape or type
   template <std::floating_point U>
-  void check_and_create_properties(Particles<U>& particles) const
+  void check_and_create_properties(
+    Particles<U>& particles, const std::vector<std::string>& names = {"x"}) const
   {
-    const std::size_t gdim = particles.x().value_size();
+    // Call f with the property that evolves, of its value type
+    const auto visit = [&particles](const std::string& name, auto&& f)
+    {
+      if (name == "x")
+        f(std::as_const(particles).x());
+      else
+        std::visit(f, std::as_const(particles).any_property(
+                        particles.property_handle(name)));
+    };
 
-    if (!particles.property_exists(property_name_xn()))
-      particles.add_property(property_name_xn(), {gdim});
-    
-    for (std::size_t i = 0; i < order; ++i)
-      if (!particles.property_exists(property_name_substep(i)))
-        particles.add_property(property_name_substep(i), {gdim});
+    const auto storage_names = [this](const std::string& name)
+    {
+      std::vector<std::string> storage{property_name_start(name)};
+      for (std::size_t i = 0; i < order; ++i)
+        storage.push_back(property_name_substep(i, name));
+      return storage;
+    };
+
+    for (const std::string& name : names)
+    {
+      visit(name, [&]<class V>(const Property<V>& evolving)
+      {
+        for (const std::string& storage : storage_names(name))
+        {
+          if (std::ranges::find(names, storage) != names.end())
+            throw std::invalid_argument(
+              "Particle property \"" + storage
+              + "\" evolves, so a step cannot store its data in it.");
+          // property() throws if the value type is another
+          if (particles.property_exists(storage)
+              and std::as_const(particles).template property<V>(storage)
+                      .value_shape() != evolving.value_shape())
+            throw std::invalid_argument(
+              "Particle property \"" + storage
+              + "\" has another value shape than \"" + name
+              + "\", whose data a step stores in it.");
+        }
+      });
+    }
+
+    for (const std::string& name : names)
+    {
+      visit(name, [&]<class V>(const Property<V>& evolving)
+      {
+        for (const std::string& storage : storage_names(name))
+          if (!particles.property_exists(storage))
+            particles.template add_property<V>(storage, evolving.value_shape());
+      });
+    }
   }
 
   /// @brief Map unrolled a matrix to mdspan with shape.
@@ -448,7 +511,7 @@ void rk(
   // Properties created by Tableau::check_and_create_properties. Their handles
   // stay valid through relocation.
   const std::int32_t xn_property
-    = ptcls.property_handle(tableau.property_name_xn());
+    = ptcls.property_handle(tableau.property_name_start());
   std::vector<std::int32_t> k_properties(num_steps);
   for (std::size_t s = 0; s < num_steps; ++s)
     k_properties[s] = ptcls.property_handle(tableau.property_name_substep(s));
@@ -566,7 +629,7 @@ void rk(
   std::span<const std::int32_t> stop_facets = {})
 {
   const std::array<std::int32_t, 1> xn{
-    ptcls.property_handle(tableau.property_name_xn())};
+    ptcls.property_handle(tableau.property_name_start())};
   std::function<void(leopart::Particles<T>&)> relocation_callback
     = [&mesh, &tree, &global_tree, &periodic, xn,
        stop_facets](leopart::Particles<T>& p)

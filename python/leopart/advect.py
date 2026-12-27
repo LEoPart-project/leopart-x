@@ -35,14 +35,14 @@ import typing
 import leopart.cpp as _cpp
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     import numpy as np
     import numpy.typing as npt
 
     import dolfinx
     from leopart.forms import Expression
-    from leopart.particles import Particles, Property
+    from leopart.particles import Particles
     from leopart.relocate import PeriodicFacetPairing
 
 
@@ -55,8 +55,10 @@ class ButcherTableau:
           | b
 
     with a an s by s matrix of coefficients, and b and c vectors of s
-    coefficients. The particles carry a property for the positions at the
-    start of a step and one for the velocity at each stage.
+    coefficients. For each property that evolves, the positions among
+    them, the particles carry a property for its value at the start of a
+    step, `<name>_start`, and one for its rate of change at each stage i,
+    `<name>_rate_<i>`.
     """
 
     def __init__(self, a: npt.NDArray[np.float64], b: Sequence[float],
@@ -92,27 +94,43 @@ class ButcherTableau:
         """The number of stages"""
         return self._cpp_object.order
 
-    def property_name_xn(self) -> str:
-        """The name of the property of the positions at the start of a
-        step"""
-        return self._cpp_object.property_name_xn()
+    def property_name_start(self, name: str = "x") -> str:
+        """The name of the property that holds the value of a property at
+        the start of a step.
 
-    def property_name_substep(self, substep_n: int) -> str:
-        """The name of the property of the velocity at a stage.
+        Args:
+            name: The property that evolves, `"x"` being the positions.
+        """
+        return self._cpp_object.property_name_start(name)
+
+    def property_name_substep(self, substep_n: int, name: str = "x") -> str:
+        """The name of the property that holds the rate of change of a
+        property at a stage, which is the velocity for the positions.
 
         Args:
             substep_n: The stage, the first being 0.
+            name: The property that evolves, `"x"` being the positions.
         """
-        return self._cpp_object.property_name_substep(substep_n)
+        return self._cpp_object.property_name_substep(substep_n, name)
 
-    def check_and_create_properties(self, particles: Particles) -> None:
+    def check_and_create_properties(self, particles: Particles,
+                                    names: Iterable[str] = ("x",)) -> None:
         """Add to the particles the properties that a step stores its data
-        in, of the value type of the positions.
+        in, of the value shape and type of the property that evolves.
+        Those that exist already are used.
 
         Args:
-            particles: The particles to advect.
+            particles: The particles.
+            names: The properties that evolve, `"x"` being the positions,
+                which are all that `rk` advances.
+
+        Raises:
+            ValueError: If a property to store data in is one that
+                evolves, or exists with another value shape or type. No
+                property is added.
         """
-        self._cpp_object.check_and_create_properties(particles._cpp_object)
+        self._cpp_object.check_and_create_properties(
+            particles._cpp_object, list(names))
 
 
 class LowStorageTableau:
@@ -338,7 +356,7 @@ class RungeKutta:
     for a method of s stages: `<name>_start`, its value at the start of
     a step, and `<name>_rate_<i>`, its rate of change at stage i. Those
     that exist already are used, and a step overwrites them, so steppers
-    of the same particles can share them.
+    of the same particles, and `rk`, can share them.
     """
 
     def __init__(self, particles: Particles, tableau: ButcherTableau,
@@ -367,29 +385,14 @@ class RungeKutta:
             name: particles.x if name == "x" else particles.property(name)
             for name in self._rates}
 
-        def storage(name: str, prop: Property) -> Property:
-            if name in self._properties:
-                msg = (f'Particle property "{name}" evolves, so a step '
-                       "cannot store its data in it.")
-                raise ValueError(msg)
-            shape, dtype = tuple(prop.value_shape), prop.array.dtype
-            if not particles.property_exists(name):
-                return particles.add_property(name, prop.value_shape, dtype)
-            existing = particles.property(name)
-            existing_shape = tuple(existing.value_shape)
-            if existing_shape != shape or existing.array.dtype != dtype:
-                msg = (f'Particle property "{name}" has value shape '
-                       f"{existing_shape} and type {existing.array.dtype}, "
-                       f"not {shape} and {dtype} as a step needs.")
-                raise ValueError(msg)
-            return existing
-
-        self._start = {name: storage(f"{name}_start", prop)
-                       for name, prop in self._properties.items()}
+        tableau.check_and_create_properties(particles, self._rates)
+        self._start = {
+            name: particles.property(tableau.property_name_start(name))
+            for name in self._rates}
         self._stage_rates = {
-            name: [storage(f"{name}_rate_{i}", prop)
+            name: [particles.property(tableau.property_name_substep(i, name))
                    for i in range(len(tableau.b))]
-            for name, prop in self._properties.items()}
+            for name in self._rates}
 
     def step(self, mesh: dolfinx.mesh.Mesh,
              tree: dolfinx.geometry.BoundingBoxTree,
@@ -438,7 +441,8 @@ class RungeKutta:
             if "x" in self._properties:
                 self._particles.relocate(
                     mesh, tree, global_tree, periodic=periodic,
-                    translated_properties=["x_start"])
+                    translated_properties=[
+                        self._tableau.property_name_start()])
 
         for name, prop in self._properties.items():
             self._start[name].array[:] = prop.array

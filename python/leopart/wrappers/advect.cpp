@@ -146,13 +146,16 @@ void leopart_wrappers::advect(nb::module_& m)
       .def_prop_ro("c", vector_view(&Tableau::c),
                    nb::rv_policy::reference_internal)
       .def_ro("order", &Tableau::order)
-      .def("property_name_xn", &Tableau::property_name_xn)
+      .def("property_name_start", &Tableau::property_name_start,
+           nb::arg("name") = "x")
       .def("property_name_substep", &Tableau::property_name_substep,
-           nb::arg("substep_n"))
+           nb::arg("substep_n"), nb::arg("name") = "x")
       .def("check_and_create_properties",
-           &Tableau::check_and_create_properties<float>, nb::arg("particles"))
+           &Tableau::check_and_create_properties<float>,
+           nb::arg("particles"), nb::arg("names"))
       .def("check_and_create_properties",
-           &Tableau::check_and_create_properties<double>, nb::arg("particles"));
+           &Tableau::check_and_create_properties<double>,
+           nb::arg("particles"), nb::arg("names"));
 
   // Low-storage Runge-Kutta tableau
   using LowStorageTableau = leopart::advect::LowStorageTableau<double>;
