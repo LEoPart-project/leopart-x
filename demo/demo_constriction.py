@@ -7,6 +7,14 @@
 # drop along a channel pushes the disc into a throat narrower than
 # itself, through which it passes by deforming.
 #
+# This is a simplified model of a cell passing through a narrow
+# capillary, or through a microfluidic device that sorts cells by how
+# easily they deform: the stiffer the cell, the longer it takes to pass.
+# The disc is elastic throughout, as a gel bead is, where a red blood
+# cell is a thin membrane around a liquid. The model is also two
+# dimensional, its walls are rigid, and its parameters are dimensionless
+# and not those of a particular cell.
+#
 # The flow is slow, so inertia is negligible. The fluid and the solid
 # are both incompressible and of one viscosity, so one velocity $u$ and
 # one pressure $p$ describe both,
