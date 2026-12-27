@@ -82,7 +82,7 @@ x_start, x_enter, x_leave = -2.5, -2.0, 2.0
 # mesh does not make up for too few.
 n = 12
 particle_spacing = 1 / 24
-cfl = 0.5
+cfl = 0.25
 
 
 def wall(x):
@@ -116,14 +116,8 @@ if mesh.comm.rank == 0:
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 ptcls = leopart.Particles.from_points(
     mesh, tree, global_tree, xp, {"volume": volumes})
-
-
-def num_particles():
-    return mesh.comm.allreduce(ptcls.num_particles, op=MPI.SUM)
-
-
-initial_num_particles = num_particles()
-pprint("Number of particles:", initial_num_particles, rank=0)
+pprint("Number of particles:",
+       mesh.comm.allreduce(ptcls.num_particles, op=MPI.SUM), rank=0)
 
 # The deformation gradient of each particle. The disc starts undeformed.
 F_property = ptcls.add_property("F", [2, 2])
@@ -141,7 +135,8 @@ x = ufl.SpatialCoordinate(mesh)
 # The Scott-Vogelius element: the velocity is continuous and quadratic
 # in each cell, and the pressure linear in each cell and discontinuous
 # between them. The divergence of the velocity vanishes at each point,
-# which keeps $\det F = 1$ at the particles.
+# so $\det F$ of a particle departs from one only by the error of the
+# time stepping.
 cell = mesh.basix_cell()
 W = dolfinx.fem.functionspace(mesh, basix.ufl.mixed_element([
     basix.ufl.element("Lagrange", cell, 2, shape=(2,)),
@@ -151,37 +146,32 @@ v, q = ufl.TestFunctions(W)
 w_h, b = dolfinx.fem.Function(W), dolfinx.fem.Function(W)
 u_h, _ = ufl.split(w_h)
 
-# The inlet, at which the pressure is the pressure drop. At the outlet
-# it is zero.
-fdim = mesh.topology.dim - 1
-inlet_facets = dolfinx.mesh.locate_entities_boundary(
-    mesh, fdim, lambda x: np.isclose(x[0], -half_length))
-outlet_facets = dolfinx.mesh.locate_entities_boundary(
-    mesh, fdim, lambda x: np.isclose(x[0], half_length))
-inlet = ufl.Measure("ds", mesh, subdomain_data=dolfinx.mesh.meshtags(
-    mesh, fdim, inlet_facets, np.ones_like(inlet_facets)))(1)
+# The pressure falls from the pressure drop at the inlet to zero at the
+# outlet. The walls do not feel it, since the velocity vanishes there.
+end_pressure = pressure_drop * (half_length - x[0]) / (2 * half_length)
 normal = ufl.FacetNormal(mesh)
 
 # The matrix is the same at all times and is factorised once
 a = dolfinx.fem.form(
     2 * mu * ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) * ufl.dx
     - p * ufl.div(v) * ufl.dx - q * ufl.div(u) * ufl.dx)
-L = dolfinx.fem.form(-pressure_drop * ufl.inner(normal, v) * inlet)
+L = dolfinx.fem.form(-end_pressure * ufl.inner(normal, v) * ufl.ds)
 
 # The fluid is still at the walls, and passes the ends of the channel
 # along it
+fdim = mesh.topology.dim - 1
 mesh.topology.create_connectivity(fdim, mesh.topology.dim)
-wall_facets = np.setdiff1d(
-    dolfinx.mesh.exterior_facet_indices(mesh.topology),
-    np.union1d(inlet_facets, outlet_facets))
+exterior_facets = dolfinx.mesh.exterior_facet_indices(mesh.topology)
+end_facets = dolfinx.mesh.locate_entities_boundary(
+    mesh, fdim, lambda x: np.isclose(np.abs(x[0]), half_length))
+wall_facets = np.setdiff1d(exterior_facets, end_facets)
 zero = dolfinx.fem.Constant(mesh, 0.0)
 W_x, W_y = W.sub(0).sub(0), W.sub(0).sub(1)
 bcs = [
     dolfinx.fem.dirichletbc(zero, dolfinx.fem.locate_dofs_topological(
         W_x, fdim, wall_facets), W_x),
     dolfinx.fem.dirichletbc(zero, dolfinx.fem.locate_dofs_topological(
-        W_y, fdim, np.union1d(
-            wall_facets, np.union1d(inlet_facets, outlet_facets))), W_y)]
+        W_y, fdim, exterior_facets), W_y)]
 
 A = dolfinx.fem.petsc.assemble_matrix(a, bcs=bcs)
 A.assemble()
@@ -272,11 +262,10 @@ def set_state(weights, dt):
 # $v = u_h$ and since $\nabla \cdot u_h = 0$ at the particles, so what is
 # left over is the error of the time stepping.
 eps_h = ufl.sym(ufl.grad(u_h))
-net_power = dolfinx.fem.form(
-    -pressure_drop * ufl.inner(normal, u_h) * inlet
-    - 2 * mu * ufl.inner(eps_h, eps_h) * ufl.dx)
 pressure_power = dolfinx.fem.form(
-    -pressure_drop * ufl.inner(normal, u_h) * inlet)
+    -end_pressure * ufl.inner(normal, u_h) * ufl.ds)
+viscous_power = dolfinx.fem.form(
+    2 * mu * ufl.inner(eps_h, eps_h) * ufl.dx)
 energy_density = G / 2 * (ufl.inner(F_p, F_p) - 2)
 elastic = form(volume * energy_density * dp)
 
@@ -315,7 +304,7 @@ max_speed = mesh.comm.allreduce(np.linalg.norm(
 dt = cfl * h / max_speed
 
 t, times, centres = 0.0, [0.0], [total(moment) / total(disc_volume)]
-stored, work = 0.0, 0.0
+work, dissipated = 0.0, 0.0
 largest_drift, smallest_gap = 0.0, np.inf
 snapshot(t)
 while centres[-1] < x_leave:
@@ -326,8 +315,8 @@ while centres[-1] < x_leave:
         solve_flow()
         for name, rate in rates.items():
             stage_rates[name][i].interpolate(rate)
-        stored += dt * tableau.b[i] * total(net_power)
         work += dt * tableau.b[i] * total(pressure_power)
+        dissipated += dt * tableau.b[i] * total(viscous_power)
     set_state(tableau.b, dt)
     t += dt
 
@@ -347,18 +336,16 @@ while centres[-1] < x_leave:
 # particles are refined together. With particles h / 24 apart, 8, 12, 16
 # and 24 squares across the channel give 18.24, 18.36, 18.37 and 18.36.
 # On 24 squares, particles h / 8, h / 12, h / 16, h / 24 and h / 32 apart
-# give 17.81, 18.14, 18.29, 18.36 and 18.38.
+# give 17.82, 18.14, 18.28, 18.36 and 18.38.
 transit_time = np.interp(x_leave, centres, times) - np.interp(
     x_enter, centres, times)
-imbalance = abs(stored - total(elastic)) / work
+imbalance = abs(work - dissipated - total(elastic)) / work
 largest_drift = mesh.comm.allreduce(largest_drift, op=MPI.MAX)
 smallest_gap = mesh.comm.allreduce(smallest_gap, op=MPI.MIN)
 pprint(f"Transit time:                        {transit_time:.4f}", rank=0)
 pprint(f"Energy unaccounted for, of the work: {imbalance:.2e}", rank=0)
 pprint(f"Largest |det F - 1| of a particle:   {largest_drift:.2e}", rank=0)
 pprint(f"Smallest gap to the walls:           {smallest_gap:.4f}", rank=0)
-pprint("Particles lost:                      "
-       f"{initial_num_particles - num_particles()}", rank=0)
 
 # Plot the particles coloured by their elastic energy density, and the
 # speed of the disc along the channel
