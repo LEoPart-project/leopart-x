@@ -196,6 +196,7 @@ if mesh.comm.size == 1:
         pprint("Matplotlib is needed to plot the electrons")
     else:
         fig, ax = plt.subplots()
+        ax.axhline(0.0, color="black", label="Exact")
         for name, (x_start, x_end) in end_points.items():
             ax.plot(x_start[:, 0], (x_end - x_start)[:, 0], ".", label=name)
         ax.set_xlabel("Initial position in x")
