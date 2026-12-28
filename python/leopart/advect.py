@@ -3,8 +3,8 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-"""Advection of particles in a velocity field by explicit Runge-Kutta
-methods.
+"""Advection of particles in a velocity field, and evolution of their
+properties, by explicit Runge-Kutta methods.
 
 A method is a `ButcherTableau` or a `LowStorageTableau`, and
 `tableaus` holds the predefined ones by their order of accuracy:
@@ -13,6 +13,17 @@ A method is a `ButcherTableau` or a `LowStorageTableau`, and
     tableau.check_and_create_properties(particles)
     leopart.advect.rk(mesh, tree, global_tree, particles, tableau,
                       lambda t: u, t, dt)
+
+`rk` advances the positions alone. `RungeKutta` advances any properties
+of the particles together, the positions among them or not, each by an
+expression for its rate of change:
+
+    F_p = leopart.forms.ParticleCoefficient(mesh, particles, "F")
+    stepper = leopart.advect.RungeKutta(
+        particles, tableau,
+        {"x": leopart.forms.expression(u, particles),
+         "F": leopart.forms.expression(ufl.grad(u) * F_p, particles)})
+    stepper.step(mesh, tree, global_tree, t, dt)
 """
 
 from __future__ import annotations
@@ -24,12 +35,13 @@ import typing
 import leopart.cpp as _cpp
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     import numpy as np
     import numpy.typing as npt
 
     import dolfinx
+    from leopart.forms import Expression
     from leopart.particles import Particles
     from leopart.relocate import PeriodicFacetPairing
 
@@ -43,8 +55,10 @@ class ButcherTableau:
           | b
 
     with a an s by s matrix of coefficients, and b and c vectors of s
-    coefficients. The particles carry a property for the positions at the
-    start of a step and one for the velocity at each stage.
+    coefficients. For each property that evolves, the positions among
+    them, the particles carry a property for its value at the start of a
+    step, `<name>_start`, and one for its rate of change at each stage i,
+    `<name>_rate_<i>`.
     """
 
     def __init__(self, a: npt.NDArray[np.float64], b: Sequence[float],
@@ -80,27 +94,43 @@ class ButcherTableau:
         """The number of stages"""
         return self._cpp_object.order
 
-    def property_name_xn(self) -> str:
-        """The name of the property of the positions at the start of a
-        step"""
-        return self._cpp_object.property_name_xn()
+    def property_name_start(self, name: str) -> str:
+        """The name of the property that holds the value of a property at
+        the start of a step.
 
-    def property_name_substep(self, substep_n: int) -> str:
-        """The name of the property of the velocity at a stage.
+        Args:
+            name: The property that evolves, `"x"` being the positions.
+        """
+        return self._cpp_object.property_name_start(name)
+
+    def property_name_substep(self, substep_n: int, name: str) -> str:
+        """The name of the property that holds the rate of change of a
+        property at a stage, which is the velocity for the positions.
 
         Args:
             substep_n: The stage, the first being 0.
+            name: The property that evolves, `"x"` being the positions.
         """
-        return self._cpp_object.property_name_substep(substep_n)
+        return self._cpp_object.property_name_substep(substep_n, name)
 
-    def check_and_create_properties(self, particles: Particles) -> None:
+    def check_and_create_properties(self, particles: Particles,
+                                    names: Iterable[str] = ("x",)) -> None:
         """Add to the particles the properties that a step stores its data
-        in, of the value type of the positions.
+        in, of the value shape and type of the property that evolves.
+        Those that exist already are used.
 
         Args:
-            particles: The particles to advect.
+            particles: The particles.
+            names: The properties that evolve, `"x"` being the positions,
+                which are all that `rk` advances.
+
+        Raises:
+            ValueError: If a property to store data in is one that
+                evolves, or exists with another value shape or type. No
+                property is added.
         """
-        self._cpp_object.check_and_create_properties(particles._cpp_object)
+        self._cpp_object.check_and_create_properties(
+            particles._cpp_object, list(names))
 
 
 class LowStorageTableau:
@@ -312,3 +342,116 @@ def _rk_mesh(mesh, tree, global_tree, particles, tableau, velocity_callback,
     _cpp.rk(mesh._cpp_object, tree._cpp_object, global_tree._cpp_object,
             particles._cpp_object, tableau._cpp_object,
             _velocity(velocity_callback), t, dt, **kwargs)
+
+
+class RungeKutta:
+    """Advances properties y of particles together by an explicit
+    Runge-Kutta method,
+
+        dy_p/dt = f(y_p, x_p, functions of the mesh, t),
+
+    where the positions x may be one of the properties.
+
+    The particles carry s + 1 more properties for each one that evolves,
+    for a method of s stages: `<name>_start`, its value at the start of
+    a step, and `<name>_rate_<i>`, its rate of change at stage i. Those
+    that exist already are used, and a step overwrites them, so steppers
+    of the same particles, and `rk`, can share them.
+    """
+
+    def __init__(self, particles: Particles, tableau: ButcherTableau,
+                 rates: Mapping[str, Expression]) -> None:
+        """
+        Args:
+            particles: The particles, to which the properties that a step
+                stores its data in are added.
+            tableau: The method.
+            rates: The rate of change of each property that evolves, by
+                the property's name, `"x"` being the positions: an
+                expression that `leopart.forms.expression` compiled for
+                `particles`, with as many components as the property and
+                of its value type. All are evaluated before any property
+                changes, so their order does not matter.
+
+        Raises:
+            ValueError: If a property that a step would store its data
+                in is one that evolves, or exists with another value
+                shape or type than the property it is for.
+        """
+        self._particles = particles
+        self._tableau = tableau
+        self._rates = dict(rates)
+        self._properties = {
+            name: particles.x if name == "x" else particles.property(name)
+            for name in self._rates}
+
+        tableau.check_and_create_properties(particles, self._rates)
+        self._start = {
+            name: particles.property(tableau.property_name_start(name))
+            for name in self._rates}
+        self._stage_rates = {
+            name: [particles.property(tableau.property_name_substep(i, name))
+                   for i in range(len(tableau.b))]
+            for name in self._rates}
+
+    def step(self, mesh: dolfinx.mesh.Mesh,
+             tree: dolfinx.geometry.BoundingBoxTree,
+             global_tree: dolfinx.geometry.BoundingBoxTree,
+             t: float, dt: float,
+             stage_callback: Callable[[int, float], typing.Any] | None = None,
+             *, periodic: PeriodicFacetPairing | None = None) -> None:
+        """Advance the properties one time step.
+
+        If the positions evolve, the particles are relocated by
+        `particles.relocate(mesh, tree, global_tree)` each time they
+        change, and otherwise not at all.
+
+        After the step, what `stage_callback` updated is as it was at the
+        last stage, and not at the end of the step.
+
+        Args:
+            mesh: The mesh that the particles are in.
+            tree: The mesh's relocation tree of its owned cells
+                (`leopart.relocate.create_relocation_trees`).
+            global_tree: The mesh's global relocation tree.
+            t: The time at the start of the step.
+            dt: The time step.
+            stage_callback: Called as `stage_callback(i, t_i)` at each
+                stage i, the first being 0, of time t_i, with the
+                particles in the state of the stage and before the rates
+                are evaluated. It updates the functions and constants
+                that the rates read, ghost values included. It must not
+                add particles.
+            periodic: Periodic boundaries of the mesh, which the
+                particles are relocated with. Of the properties, only
+                the positions are translated.
+        """
+        def set_state(weights: npt.NDArray[np.float64]) -> None:
+            """Set each property to its value at the start of the step
+            plus dt times a weighted sum of its rates"""
+            for name, prop in self._properties.items():
+                # Views do not survive relocation, so none is kept
+                values = prop.array
+                values[:] = self._start[name].array
+                for weight, rate in zip(weights, self._stage_rates[name]):
+                    if weight != 0:
+                        # With a NumPy scalar the product of a float32
+                        # array would be float64
+                        values += float(dt * weight) * rate.array
+            if "x" in self._properties:
+                self._particles.relocate(
+                    mesh, tree, global_tree, periodic=periodic,
+                    translated_properties=[
+                        self._tableau.property_name_start("x")])
+
+        for name, prop in self._properties.items():
+            self._start[name].array[:] = prop.array
+        tableau = self._tableau
+        for i in range(len(tableau.b)):
+            if i > 0:
+                set_state(tableau.a[i, :i])
+            if stage_callback is not None:
+                stage_callback(i, t + float(tableau.c[i]) * dt)
+            for name, rate in self._rates.items():
+                self._stage_rates[name][i].interpolate(rate)
+        set_state(tableau.b)

@@ -120,15 +120,15 @@ def test_tableau_check_and_create_properties(gdim, tableau, dtype):
 
     tableau.check_and_create_properties(ptcls)
 
-    assert ptcls.property_exists(tableau.property_name_xn())
+    assert ptcls.property_exists(tableau.property_name_start("x"))
     xdim = ptcls.x.value_shape
-    assert ptcls.property(tableau.property_name_xn()).value_shape == xdim
+    assert ptcls.property(tableau.property_name_start("x")).value_shape == xdim
     # The properties take the dtype of the positions
-    property_type = type(ptcls.property(tableau.property_name_xn()))
+    property_type = type(ptcls.property(tableau.property_name_start("x")))
     assert property_type is type(ptcls.x)
     for s in range(tableau.order):
-        assert ptcls.property_exists(tableau.property_name_substep(s))
-        k = ptcls.property(tableau.property_name_substep(s))
+        assert ptcls.property_exists(tableau.property_name_substep(s, "x"))
+        k = ptcls.property(tableau.property_name_substep(s, "x"))
         assert k.value_shape == xdim
         assert type(k) is property_type
 
@@ -155,8 +155,8 @@ def test_low_storage_tableau_check_and_create_properties(gdim, tableau, dtype):
     assert not ptcls.property_exists(tableau.property_name_dx())
     tableau.check_and_create_properties(ptcls)
     tableau.check_and_create_properties(ptcls)
-    assert not ptcls.property_exists("xn")
-    assert not ptcls.property_exists("k0")
+    assert not ptcls.property_exists("x_start")
+    assert not ptcls.property_exists("x_rate_0")
     dx = ptcls.property(tableau.property_name_dx())
     assert dx.value_shape == ptcls.x.value_shape
     assert type(dx) is type(ptcls.x)
