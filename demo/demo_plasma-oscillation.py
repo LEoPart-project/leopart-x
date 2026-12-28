@@ -69,8 +69,7 @@ X = np.zeros((0, 2))
 if mesh.comm.rank == 0:
     grid = (np.arange(n_grid) + 0.5) / n_grid
     X = np.stack(np.meshgrid(grid, grid), axis=-1).reshape(-1, 2)
-x_initial = X.copy()
-x_initial[:, 0] += amplitude * np.sin(2.0 * np.pi * X[:, 0])
+x_initial = X + amplitude * np.sin(2.0 * np.pi * X) * [1.0, 0.0]
 
 ptcls = leopart.Particles.from_points(
     mesh, tree, global_tree, x_initial,
@@ -123,45 +122,32 @@ def solve_potential():
 rates = {"x": leopart.forms.expression(v_p, ptcls),
          "v": leopart.forms.expression(ufl.grad(phi), ptcls)}
 
-# The kinetic energy, a sum over the electrons, the energy of the field, an
-# integral over the mesh, and the mean square distance of the electrons
-# from where they started
+# The kinetic energy, a sum over the electrons
 kinetic_form = leopart.forms.form(0.5 * w * ufl.inner(v_p, v_p) * dp)
+
+# The energy of the field, an integral over the mesh
 field_form = dolfinx.fem.form(
     0.5 * ufl.inner(ufl.grad(phi), ufl.grad(phi)) * ufl.dx)
+
+# The mean square distance of the electrons from where they started
 offset = ufl.SpatialCoordinate(mesh) - x_initial_p
 distance_form = leopart.forms.form(w * ufl.inner(offset, offset) * dp)
 
 
 def energy():
-    # After a step the potential is that of the last stage, and not of the
-    # end of the step
-    solve_potential()
+    """The sum of the energies, for the potential as last solved for"""
     return mesh.comm.allreduce(
         leopart.forms.assemble_scalar(kinetic_form)
         + dolfinx.fem.assemble_scalar(field_form), op=MPI.SUM)
 
 
-n_steps = 40
-dt = 2.0 * np.pi / n_steps
-
-
-# An electron near X = 1/4, where the displacement is greatest, is followed
-# for the plot, by its global ID as relocation changes the indices of
-# particles
-tracked_id = None
-if mesh.comm.size == 1:
-    tracked_id = ptcls.global_ids[np.argmin(np.abs(
-        ptcls.x.array[:, 0] - (0.25 + amplitude)))]
-
-
-def run(tableau):
+def run(tableau, n_steps):
     """Advance the electrons by one period from their initial state.
-    Returns the position and velocity in x of the tracked electron at the
-    start and after each step."""
+    Returns where this process's electrons started and where they end."""
     ptcls.x.array[:] = ptcls.property("x_initial").array
     ptcls.relocate(mesh, tree, global_tree)
     ptcls.property("v").array[:] = 0.0
+    solve_potential()
     energy_initial = energy()
 
     # The stepper adds the storage that the method needs to the particles.
@@ -169,26 +155,20 @@ def run(tableau):
     # `step` with the number of the stage and its time, and then evaluates
     # the rates.
     stepper = leopart.advect.RungeKutta(ptcls, tableau, rates)
-    orbit = []
-
-    def record():
-        if tracked_id is not None:
-            p = np.flatnonzero(ptcls.global_ids == tracked_id)[0]
-            orbit.append((ptcls.x.array[p, 0],
-                          ptcls.property("v").array[p, 0]))
-
-    record()
+    dt = 2.0 * np.pi / n_steps
     for j in range(n_steps):
         stepper.step(mesh, tree, global_tree, j * dt, dt,
                      lambda i, t: solve_potential())
-        record()
 
+    # After a step the potential is that of the last stage, and not of the
+    # end of the step
+    solve_potential()
+    energy_change = energy() / energy_initial - 1.0
     distance = mesh.comm.allreduce(
         leopart.forms.assemble_scalar(distance_form), op=MPI.SUM) ** 0.5
-    pprint(f"  relative change of the energy:   "
-           f"{energy() / energy_initial - 1.0:+.2e}")
+    pprint(f"  relative change of the energy:   {energy_change:+.2e}")
     pprint(f"  distance from the start, over A: {distance / amplitude:.2e}")
-    return np.array(orbit)
+    return ptcls.property("x_initial").array.copy(), ptcls.x.array.copy()
 
 
 # The methods differ in their tableau alone. The energy shows the error of
@@ -197,28 +177,28 @@ def run(tableau):
 methods = {
     "Forward Euler": leopart.advect.tableaus.order1.forward_euler(),
     "Classic fourth order": leopart.advect.tableaus.order4.classic()}
-orbits = {}
+n_steps = 40
+end_points = {}
 for name, tableau in methods.items():
     pprint(f"{name}, {n_steps} steps")
-    orbits[name] = run(tableau)
+    end_points[name] = run(tableau, n_steps)
 
 for obj in (ksp, b, A):
     obj.destroy()
 
-# Optionally, with Matplotlib and on one process, plot the velocity of the
-# tracked electron against its position, which is a closed curve in the
-# exact solution
+# Optionally, with Matplotlib and on one process, plot how far from its
+# start each electron is after the period, which is zero in the exact
+# solution
 if mesh.comm.size == 1:
     try:
         import matplotlib.pyplot as plt
     except ModuleNotFoundError:
-        pprint("Matplotlib is needed to plot the orbit of an electron")
+        pprint("Matplotlib is needed to plot the electrons")
     else:
         fig, ax = plt.subplots()
-        for name, orbit in orbits.items():
-            ax.plot(*orbit.T, ".-", label=name)
-        ax.set_xlabel("Position of an electron")
-        ax.set_ylabel("Velocity")
-        ax.set_aspect("equal")
+        for name, (x_start, x_end) in end_points.items():
+            ax.plot(x_start[:, 0], (x_end - x_start)[:, 0], ".", label=name)
+        ax.set_xlabel("Initial position in x")
+        ax.set_ylabel("Displacement in x after one period")
         ax.legend()
         plt.show()
