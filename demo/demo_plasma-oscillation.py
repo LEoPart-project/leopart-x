@@ -36,9 +36,8 @@
 # $$
 #
 # which is exact as long as no electron overtakes another,
-# $A < 1 / (2 \pi)$. After the period $2 \pi$ all are back where they
-# started, and the sum of their kinetic energy and the energy of the
-# field has not changed. This is compared for two methods.
+# $A < 1 / (2 \pi)$. The sum of their kinetic energy and the energy of the
+# field does not change. Both are checked after the period $2 \pi$.
 
 from mpi4py import MPI
 from petsc4py import PETSc
@@ -56,14 +55,14 @@ def pprint(*msg):
         print(*msg, flush=True)
 
 
-n = 16
+n = 32
 mesh = dolfinx.mesh.create_unit_square(
     MPI.COMM_WORLD, n, n, cell_type=dolfinx.mesh.CellType.quadrilateral)
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 
-# The electrons' balanced positions X, a regular grid with 4 by 4 in each
+# The electrons' balanced positions X, a regular grid with 8 by 8 in each
 # cell, and their displaced positions. One process creates all of them.
-n_grid = 4 * n
+n_grid = 8 * n
 amplitude = 0.05
 X = np.zeros((0, 2))
 if mesh.comm.rank == 0:
@@ -73,8 +72,8 @@ x_initial = X + amplitude * np.sin(2.0 * np.pi * X) * [1.0, 0.0]
 
 ptcls = leopart.Particles.from_points(
     mesh, tree, global_tree, x_initial,
-    {"x_initial": x_initial, "v": np.zeros_like(x_initial)})
-x_initial_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "x_initial")
+    {"X": X, "v": np.zeros_like(x_initial)})
+X_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "X")
 v_p = leopart.forms.ParticleCoefficient(mesh, ptcls, "v")
 
 # The weight of an electron, their charge being that of the ions in total,
@@ -129,9 +128,12 @@ kinetic_form = leopart.forms.form(0.5 * w * ufl.inner(v_p, v_p) * dp)
 field_form = dolfinx.fem.form(
     0.5 * ufl.inner(ufl.grad(phi), ufl.grad(phi)) * ufl.dx)
 
-# The mean square distance of the electrons from where they started
-offset = ufl.SpatialCoordinate(mesh) - x_initial_p
-distance_form = leopart.forms.form(w * ufl.inner(offset, offset) * dp)
+# The mean square error of the positions after a period, when the
+# displacements are the initial ones
+x_exact = X_p + ufl.as_vector(
+    (amplitude * ufl.sin(2.0 * ufl.pi * X_p[0]), 0.0))
+error = ufl.SpatialCoordinate(mesh) - x_exact
+error_form = leopart.forms.form(w * ufl.inner(error, error) * dp)
 
 
 def energy():
@@ -141,65 +143,50 @@ def energy():
         + dolfinx.fem.assemble_scalar(field_form), op=MPI.SUM)
 
 
-def run(tableau, n_steps):
-    """Advance the electrons by one period from their initial state.
-    Returns where this process's electrons started and where they end."""
-    ptcls.x.array[:] = ptcls.property("x_initial").array
-    ptcls.relocate(mesh, tree, global_tree)
-    ptcls.property("v").array[:] = 0.0
-    solve_potential()
-    energy_initial = energy()
+solve_potential()
+energy_initial = energy()
 
-    # The stepper adds the storage that the method needs to the particles.
-    # At each stage it moves the electrons, calls the function given to
-    # `step` with the number of the stage and its time, and then evaluates
-    # the rates.
-    stepper = leopart.advect.RungeKutta(ptcls, tableau, rates)
-    dt = 2.0 * np.pi / n_steps
-    for j in range(n_steps):
-        stepper.step(mesh, tree, global_tree, j * dt, dt,
-                     lambda i, t: solve_potential())
-
-    # After a step the potential is that of the last stage, and not of the
-    # end of the step
-    solve_potential()
-    energy_change = energy() / energy_initial - 1.0
-    distance = mesh.comm.allreduce(
-        leopart.forms.assemble_scalar(distance_form), op=MPI.SUM) ** 0.5
-    pprint(f"  relative change of the energy:   {energy_change:+.2e}")
-    pprint(f"  distance from the start, over A: {distance / amplitude:.2e}")
-    return ptcls.property("x_initial").array.copy(), ptcls.x.array.copy()
-
-
-# The methods differ in their tableau alone. The energy shows the error of
-# the time stepping. The distance from the start has that of the mesh
-# as well, which is most of it for the fourth order method.
-methods = {
-    "Forward Euler": leopart.advect.tableaus.order1.forward_euler(),
-    "Classic fourth order": leopart.advect.tableaus.order4.classic()}
+# The stepper adds the storage that the method needs to the particles. At
+# each stage it moves the electrons, calls the function given to `step`
+# with the number of the stage and its time, and then evaluates the rates.
+stepper = leopart.advect.RungeKutta(
+    ptcls, leopart.advect.tableaus.order4.classic(), rates)
 n_steps = 40
-end_points = {}
-for name, tableau in methods.items():
-    pprint(f"{name}, {n_steps} steps")
-    end_points[name] = run(tableau, n_steps)
+dt = 2.0 * np.pi / n_steps
+for j in range(n_steps):
+    stepper.step(mesh, tree, global_tree, j * dt, dt,
+                 lambda i, t: solve_potential())
+
+# After a step the potential is that of the last stage, and not of the end
+# of the step
+solve_potential()
+energy_change = energy() / energy_initial - 1.0
+position_error = mesh.comm.allreduce(
+    leopart.forms.assemble_scalar(error_form), op=MPI.SUM) ** 0.5
+pprint(f"Relative change of the energy:    {energy_change:+.2e}")
+pprint(f"Error of the positions, over A:   {position_error / amplitude:.2e}")
 
 for obj in (ksp, b, A):
     obj.destroy()
 
-# Optionally, with Matplotlib and on one process, plot how far from its
-# start each electron is after the period, which is zero in the exact
-# solution
+# Optionally, with Matplotlib and on one process, plot the displacements of
+# a sample of the electrons from their balanced positions after the period,
+# with the exact solution
 if mesh.comm.size == 1:
     try:
         import matplotlib.pyplot as plt
     except ModuleNotFoundError:
         pprint("Matplotlib is needed to plot the electrons")
     else:
-        fig, ax = plt.subplots()
-        ax.axhline(0.0, color="black", label="Exact")
-        for name, (x_start, x_end) in end_points.items():
-            ax.plot(x_start[:, 0], (x_end - x_start)[:, 0], ".", label=name)
-        ax.set_xlabel("Initial position in x")
-        ax.set_ylabel("Displacement in x after one period")
+        fig, ax = plt.subplots(layout="constrained")
+        X_line = np.linspace(0.0, 1.0, 200)
+        ax.plot(X_line, amplitude * np.sin(2.0 * np.pi * X_line),
+                color="black", linewidth=1, label="Exact")
+        sample = slice(None, None, n_grid**2 // 100)
+        X_sample = ptcls.property("X").array[sample, 0]
+        ax.plot(X_sample, ptcls.x.array[sample, 0] - X_sample, ".",
+                label="Electrons")
+        ax.set_xlabel("Balanced position $X$")
+        ax.set_ylabel("Displacement in $x$ after one period")
         ax.legend()
         plt.show()
