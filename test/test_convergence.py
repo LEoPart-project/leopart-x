@@ -67,7 +67,6 @@ def test_l2_project_convergence(tableau, dtype, cell_type):
         xp, p2cell = leopart.generation.mesh_fill(mesh, 15, seed=1)
         xp = np.c_[xp, np.zeros_like(xp[:, 0])]
         ptcls = leopart.Particles(mesh.comm, xp, p2cell)
-        tableau.check_and_create_properties(ptcls)
 
         V = dolfinx.fem.functionspace(
             mesh, ("Lagrange", max(tableau.order - 1, 1), (mesh.geometry.dim,)))
@@ -75,6 +74,7 @@ def test_l2_project_convergence(tableau, dtype, cell_type):
 
         u.interpolate(u_f)
         u.x.scatter_forward()
+        stepper = leopart.advect.RungeKutta(ptcls, tableau, {"x": u})
 
         DG0 = dolfinx.fem.functionspace(mesh, ("DG", tableau.order - 1))
         phi0 = dolfinx.fem.Function(DG0)
@@ -92,8 +92,7 @@ def test_l2_project_convergence(tableau, dtype, cell_type):
                 u.x.array[:] *= -1
                 u.x.scatter_forward()
 
-            leopart.advect.rk(mesh, tree, global_tree, ptcls,
-                              tableau, lambda _t, u=u: u, t, dt)
+            stepper.step(mesh, tree, global_tree, t, dt)
 
         phi1 = dolfinx.fem.Function(DG0)
         leopart.transfer.transfer_to_function(phi1, ptcls,

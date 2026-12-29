@@ -311,10 +311,11 @@ TABLEAUS = [leopart.advect.tableaus.order1.forward_euler(),
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("tableau", TABLEAUS)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
-def test_rk_stops_particles_at_a_wall(cell_type, tableau, dtype):
+def test_runge_kutta_stops_particles_at_a_wall(cell_type, tableau, dtype):
     # A constant velocity carries every particle into the wall x = 1,
     # some at a stage before the end of a step. None is deleted, and
-    # after enough steps to cross the domain all are on the wall.
+    # after enough steps to cross the domain all are on the wall. The
+    # other properties of the stopped particles go on evolving.
     tdim = dolfinx.mesh.cell_dim(cell_type)
     n = 8 if tdim == 2 else 4
     mesh = create_box(cell_type, dtype, n)
@@ -327,21 +328,26 @@ def test_rk_stops_particles_at_a_wall(cell_type, tableau, dtype):
 
     ptcls = create_particles(mesh, 2)
     num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
-    tableau.check_and_create_properties(ptcls)
+    ptcls.add_property("age", ())
+    stepper = leopart.advect.RungeKutta(
+        ptcls, tableau, {"x": u, "age": leopart.forms.expression(
+            dolfinx.fem.Constant(mesh, dtype(1.0)), ptcls)})
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     walls = boundary_facets(mesh, lambda x: np.isclose(x[0], 1.0))
 
     dt, num_steps = 0.7 / n, 2 * n
     for step in range(num_steps):
-        leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
-                          lambda t: u, step * dt, dt,
-                          stop_facets=walls)
+        stepper.step(mesh, tree, global_tree, step * dt, dt,
+                     stop_facets=walls)
         assert (comm.allreduce(ptcls.num_particles, op=MPI.SUM)
                 == num_particles)
 
     assert all_ranks(comm, particles_in_their_cells(mesh, ptcls))
     assert all_ranks(comm, np.all(np.abs(ptcls.x.array[:, 0] - 1.0)
                                   <= 64 * np.finfo(dtype).eps))
+    assert all_ranks(comm, np.allclose(
+        ptcls.property("age").array, num_steps * dt,
+        rtol=64 * np.finfo(dtype).eps, atol=0))
     assert all_ranks(comm, np.array_equal(ptcls.property("id").array[:, 0],
                                           ptcls.global_ids))
 
@@ -349,7 +355,8 @@ def test_rk_stops_particles_at_a_wall(cell_type, tableau, dtype):
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("tableau", TABLEAUS)
 @pytest.mark.parametrize("cell_type", CELL_TYPES)
-def test_rk_stops_particles_with_periodic_facets(cell_type, tableau, dtype):
+def test_runge_kutta_stops_particles_with_periodic_facets(
+        cell_type, tableau, dtype):
     # Periodic in x, with the wall y = 1 stopping particles. A constant
     # velocity carries every particle round in x and into the wall. None
     # is deleted, and after enough steps to cross the domain all are on
@@ -366,16 +373,15 @@ def test_rk_stops_particles_with_periodic_facets(cell_type, tableau, dtype):
 
     ptcls = create_particles(mesh, 2)
     num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
-    tableau.check_and_create_properties(ptcls)
+    stepper = leopart.advect.RungeKutta(ptcls, tableau, {"x": u})
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     periodic = periodic_in_x(mesh, tree, global_tree)
     walls = boundary_facets(mesh, lambda x: np.isclose(x[1], 1.0))
 
     dt, num_steps = 0.7 / n, 2 * n
     for step in range(num_steps):
-        leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
-                          lambda t: u, step * dt, dt,
-                          periodic=periodic, stop_facets=walls)
+        stepper.step(mesh, tree, global_tree, step * dt, dt,
+                     periodic=periodic, stop_facets=walls)
         assert (comm.allreduce(ptcls.num_particles, op=MPI.SUM)
                 == num_particles)
 
