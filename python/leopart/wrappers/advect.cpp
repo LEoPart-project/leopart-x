@@ -79,7 +79,7 @@ void leopart_wrappers::advect(nb::module_& m)
           [](const Tableau& self)
           {
             return nb::ndarray<const double, nb::numpy>(
-              self.a.data(), {self.order, self.order});
+              self.a.data(), {self.num_stages(), self.num_stages()});
           },
           nb::rv_policy::reference_internal)
       .def_prop_ro("b", vector_view(&Tableau::b),
@@ -87,6 +87,7 @@ void leopart_wrappers::advect(nb::module_& m)
       .def_prop_ro("c", vector_view(&Tableau::c),
                    nb::rv_policy::reference_internal)
       .def_ro("order", &Tableau::order)
+      .def_prop_ro("num_stages", &Tableau::num_stages)
       .def("property_name_start", &Tableau::property_name_start,
            nb::arg("name"))
       .def("property_name_substep", &Tableau::property_name_substep,

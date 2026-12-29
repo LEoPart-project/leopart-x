@@ -125,7 +125,7 @@ def test_tableau_check_and_create_properties(gdim, tableau, dtype):
     # The properties take the dtype of the positions
     property_type = type(ptcls.property(tableau.property_name_start("x")))
     assert property_type is type(ptcls.x)
-    for s in range(tableau.order):
+    for s in range(tableau.num_stages):
         assert ptcls.property_exists(tableau.property_name_substep(s, "x"))
         k = ptcls.property(tableau.property_name_substep(s, "x"))
         assert k.value_shape == xdim
@@ -180,6 +180,7 @@ def test_butcher_tableau_from_arrays():
     # Heun's method
     a, b, c = np.array([[0.0, 0.0], [1.0, 0.0]]), [0.5, 0.5], [0.0, 1.0]
     tableau = leopart.advect.ButcherTableau(a, b, c)
+    assert tableau.num_stages == 2
     assert np.array_equal(tableau.a, a)
     assert np.array_equal(tableau.b, b)
     assert np.array_equal(tableau.c, c)

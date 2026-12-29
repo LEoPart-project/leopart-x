@@ -53,7 +53,7 @@ def storage_names(ptcls, names, tableau):
     suffixes = (
         ("increment", "rate")
         if isinstance(tableau, leopart.advect.LowStorageTableau)
-        else ("start", *(f"rate_{i}" for i in range(tableau.order))))
+        else ("start", *(f"rate_{i}" for i in range(tableau.num_stages))))
     storage = [f"{name}_{suffix}" for name in names for suffix in suffixes]
     assert all(ptcls.property_exists(name) for name in storage)
     return storage

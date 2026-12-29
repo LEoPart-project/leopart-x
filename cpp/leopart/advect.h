@@ -107,7 +107,8 @@ public:
   /// of coefficients of length s.
   ///
   /// @tparam T The unknown scalar type.
-  /// @param order Method order
+  /// @param order The number of stages s, which is the order of accuracy
+  /// of each predefined method, but not of every method
   /// @param a Coefficient matrix, unrolled row major
   /// @param b Coefficient vector
   /// @param c Coefficient vector
@@ -140,6 +141,9 @@ public:
 
   /// Destructor
   ~Tableau() = default;
+
+  /// The number of stages
+  std::size_t num_stages() const { return b.size(); }
 
   /// @brief Name of the property holding the rate of change of a
   /// property at an RK substep
@@ -182,7 +186,7 @@ public:
     impl::create_storage(particles, names, [this](const std::string& name)
     {
       std::vector<std::string> storage{property_name_start(name)};
-      for (std::size_t i = 0; i < order; ++i)
+      for (std::size_t i = 0; i < num_stages(); ++i)
         storage.push_back(property_name_substep(i, name));
       return storage;
     });
@@ -570,7 +574,7 @@ void rk(Particles<T>& ptcls, const Tableau<S>& tableau,
 {
   dolfinx::common::Timer timer("leopart::advect::rk");
 
-  const std::size_t num_stages = tableau.order;
+  const std::size_t num_stages = tableau.num_stages();
   std::span<const S> a(tableau.a);
   std::span<const S> b(tableau.b);
   std::span<const S> c(tableau.c);
