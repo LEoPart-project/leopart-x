@@ -40,15 +40,14 @@ ptcls.add_property("u", [2])
 properties_to_write = ["rank", "scalar", "vector"]
 dt = 0.25
 t = 0.0
-tableau = leopart.advect.tableaus.order2.explicit_midpoint()
-tableau.check_and_create_properties(ptcls)
+stepper = leopart.advect.RungeKutta(
+    ptcls, leopart.advect.tableaus.order2.explicit_midpoint(), {"x": u})
 # Bounding-box trees for particles relocation cannot find by walking. The
 # mesh does not change, so they are created once.
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 for step in range(25):
     t += dt
-    leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
-                      lambda t: u, t, dt)
+    stepper.step(mesh, tree, global_tree, t, dt)
     fi.write_particles(ptcls, t, properties_to_write)
 
 fi.close()

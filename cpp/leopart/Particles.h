@@ -589,8 +589,8 @@ public:
   /// only.
   ///
   /// @param translated_properties Handles of properties translated with the
-  /// positions, e.g. a stored earlier position, as advect::rk's. Each has
-  /// value type T and the value size of x().
+  /// positions, e.g. a stored earlier position. Each has value type T and
+  /// the value size of x().
   /// @param stop_facets As for relocate without periodic boundaries
   /// @throws std::invalid_argument if the walk does not support \p mesh,
   /// a translated property has another value type or size, or with

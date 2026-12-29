@@ -5,15 +5,20 @@
 
 #pragma once
 
-#include <iostream>
-#include <numeric>
+#include <algorithm>
+#include <functional>
+#include <memory>
 #include <ranges>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
 #include <dolfinx.h>
 
 #include <leopart/Particles.h>
 #include <leopart/transfer/interpolate.h>
-#include <leopart/common/utils.h>
-#include <leopart/relocate/periodic.h>
 
 
 namespace leopart
@@ -21,7 +26,69 @@ namespace leopart
 namespace advect
 {
 
-using leopart::utils::mdspan_t;
+namespace impl
+{
+/// Add to the particles the properties that a Runge-Kutta step stores
+/// its data in, of the value shape and type of the property that
+/// evolves. Those that exist already are used. If this throws, no
+/// property has been added.
+///
+/// @param particles The particles
+/// @param names Names of the properties that evolve, "x" being the
+/// positions
+/// @param storage_names The names of the properties that store the data
+/// of the property of a given name
+/// @throws std::out_of_range if there is no property of a name
+/// @throws std::invalid_argument if a property to store data in is one
+/// that evolves, or exists with another value shape or type
+template <std::floating_point U, typename StorageNames>
+void create_storage(Particles<U>& particles,
+                    const std::vector<std::string>& names,
+                    StorageNames&& storage_names)
+{
+  // Call f with the property that evolves, of its value type
+  const auto visit = [&particles](const std::string& name, auto&& f)
+  {
+    if (name == "x")
+      f(std::as_const(particles).x());
+    else
+      std::visit(f, std::as_const(particles).any_property(
+                      particles.property_handle(name)));
+  };
+
+  for (const std::string& name : names)
+  {
+    visit(name, [&]<class V>(const Property<V>& evolving)
+    {
+      for (const std::string& storage : storage_names(name))
+      {
+        if (std::ranges::find(names, storage) != names.end())
+          throw std::invalid_argument(
+            "Particle property \"" + storage
+            + "\" evolves, so a step cannot store its data in it.");
+        // property() throws if the value type is another
+        if (particles.property_exists(storage)
+            and std::as_const(particles).template property<V>(storage)
+                    .value_shape() != evolving.value_shape())
+          throw std::invalid_argument(
+            "Particle property \"" + storage
+            + "\" has another value shape than \"" + name
+            + "\", whose data a step stores in it.");
+      }
+    });
+  }
+
+  for (const std::string& name : names)
+  {
+    visit(name, [&]<class V>(const Property<V>& evolving)
+    {
+      for (const std::string& storage : storage_names(name))
+        if (!particles.property_exists(storage))
+          particles.template add_property<V>(storage, evolving.value_shape());
+    });
+  }
+}
+} // namespace impl
 
 template <std::floating_point T>
 class Tableau
@@ -40,7 +107,8 @@ public:
   /// of coefficients of length s.
   ///
   /// @tparam T The unknown scalar type.
-  /// @param order Method order
+  /// @param order The number of stages s, which is the order of accuracy
+  /// of each predefined method, but not of every method
   /// @param a Coefficient matrix, unrolled row major
   /// @param b Coefficient vector
   /// @param c Coefficient vector
@@ -74,43 +142,54 @@ public:
   /// Destructor
   ~Tableau() = default;
 
-  /// @brief Property name generator for each RK substep index
+  /// The number of stages
+  std::size_t num_stages() const { return b.size(); }
+
+  /// @brief Name of the property holding the rate of change of a
+  /// property at an RK substep
   ///
   /// @param substep_n Substep index (first substep is 0)
-  std::string property_name_substep(const std::size_t substep_n) const
+  /// @param name Name of the property that evolves, "x" being the
+  /// positions
+  std::string property_name_substep(const std::size_t substep_n,
+                                    const std::string& name) const
   {
-    return std::string("k") + std::to_string(substep_n);
-  };
-
-  /// @brief Property name of the particles' original positions used
-  /// in RK integration.
-  ///
-  /// @return Property name
-  constexpr std::string property_name_xn() const { return "xn"; }
-
-  /// @brief Ensure the particles object has Properties necessary
-  /// to store RK integration data. The properties have the value type of
-  /// the particles' positions, U.
-  ///
-  /// @param particles Particles data to be used in RK integration
-  template <std::floating_point U>
-  void check_and_create_properties(Particles<U>& particles) const
-  {
-    const std::size_t gdim = particles.x().value_size();
-
-    if (!particles.property_exists(property_name_xn()))
-      particles.add_property(property_name_xn(), {gdim});
-    
-    for (std::size_t i = 0; i < order; ++i)
-      if (!particles.property_exists(property_name_substep(i)))
-        particles.add_property(property_name_substep(i), {gdim});
+    return name + "_rate_" + std::to_string(substep_n);
   }
 
-  /// @brief Map unrolled a matrix to mdspan with shape.
-  /// @return a matrix as mdspan
-  constexpr mdspan_t<const T, 2> a_md() const
+  /// @brief Name of the property holding the value of a property at the
+  /// start of an RK step
+  ///
+  /// @param name Name of the property that evolves, "x" being the
+  /// positions
+  std::string property_name_start(const std::string& name) const
   {
-    return mdspan_t<const T, 2>(a.data(), order, order);
+    return name + "_start";
+  }
+
+  /// @brief Ensure the particles object has Properties necessary
+  /// to store RK integration data: for each property that evolves, its
+  /// value at the start of a step and its rate of change at each
+  /// substep, of its value shape and type. Those that exist already are
+  /// used. If this throws, no property has been added.
+  ///
+  /// @param particles Particles data to be used in RK integration
+  /// @param names Names of the properties that evolve, "x" being the
+  /// positions
+  /// @throws std::out_of_range if there is no property of a name
+  /// @throws std::invalid_argument if a property to store data in is one
+  /// that evolves, or exists with another value shape or type
+  template <std::floating_point U>
+  void check_and_create_properties(
+    Particles<U>& particles, const std::vector<std::string>& names = {"x"}) const
+  {
+    impl::create_storage(particles, names, [this](const std::string& name)
+    {
+      std::vector<std::string> storage{property_name_start(name)};
+      for (std::size_t i = 0; i < num_stages(); ++i)
+        storage.push_back(property_name_substep(i, name));
+      return storage;
+    });
   }
 
   const std::size_t order;
@@ -120,18 +199,18 @@ public:
 };
 
 /// Coefficients of an explicit Runge-Kutta method in the low-storage
-/// (2N) form of Williamson (1980). The particles carry one property, the
-/// register dx, whatever the number of stages, where a Tableau's method
-/// carries the start position and the velocity of every stage. Each
-/// stage s is
+/// (2N) form of Williamson (1980). For each property y that evolves, the
+/// particles carry one increment dy, whatever the number of stages,
+/// where a Tableau's method carries the value at the start of the step
+/// and the rate of change at every stage. Each stage s is
 ///
-///   dx = A_s dx + h u(t_n + c_s h, x)
-///   x = x + B_s dx
+///   dy = A_s dy + h f(t_n + c_s h, y)
+///   y = y + B_s dy
 ///
-/// followed by a relocation.
+/// followed by a relocation if the positions evolve.
 ///
 /// A step cannot stop particles at facets (the stop_facets of
-/// Particles::relocate()): the register does not see a stop, so the
+/// Particles::relocate()): the increment does not see a stop, so the
 /// stages after it would move the particle from where it stopped by
 /// increments computed for the path it did not take. To stop particles,
 /// use a Tableau.
@@ -142,10 +221,10 @@ class LowStorageTableau
 {
 public:
   /// @param order The method's order of accuracy
-  /// @param A Scale of the register at each stage. The first, zero in
+  /// @param A Scale of the increment at each stage. The first, zero in
   /// every such method, is stored as zero whatever is given: a step
-  /// does not read the register left by the step before.
-  /// @param B Weight of the register in the position at each stage
+  /// does not read the increment left by the step before.
+  /// @param B Weight of the increment in the property at each stage
   /// @param c Time of each stage, as a fraction of the step
   /// @throws std::runtime_error if the three differ in size, or are
   /// empty
@@ -172,35 +251,50 @@ public:
   /// The number of stages
   std::size_t num_stages() const { return A.size(); }
 
-  /// Name of the property holding the register
-  constexpr std::string property_name_dx() const { return "rk_dx"; }
-
-  /// Add the register to the particles' properties, with the value type
-  /// and size of their positions. A property that already has the
-  /// register's name is taken as the register, and a step overwrites
-  /// it.
-  /// @throws std::runtime_error if a property with the register's name
-  /// does not have the value size of the positions
-  /// @throws std::invalid_argument if it does not have their value type
-  template <std::floating_point U>
-  void check_and_create_properties(Particles<U>& particles) const
+  /// Name of the property holding the increment of a property
+  ///
+  /// @param name Name of the property that evolves, "x" being the
+  /// positions
+  std::string property_name_increment(const std::string& name) const
   {
-    const std::size_t value_size = particles.x().value_size();
-    if (!particles.property_exists(property_name_dx()))
-    {
-      particles.add_property(property_name_dx(), {value_size});
-      return;
-    }
+    return name + "_increment";
+  }
 
-    const std::size_t dx_size
-      = particles.template property<U>(property_name_dx()).value_size();
-    if (dx_size != value_size)
+  /// Name of the property holding the rate of change of a property at
+  /// the current stage, for a rate that cannot be accumulated into the
+  /// increment as it is evaluated
+  ///
+  /// @param name Name of the property that evolves, "x" being the
+  /// positions
+  std::string property_name_rate(const std::string& name) const
+  {
+    return name + "_rate";
+  }
+
+  /// Ensure the particles have the properties that a step stores its
+  /// data in, of the value shape and type of the property that evolves.
+  /// Those that exist already are used, and a step overwrites them. If
+  /// this throws, no property has been added.
+  ///
+  /// @param particles The particles
+  /// @param names Names of the properties that evolve, "x" being the
+  /// positions, each of which gets an increment
+  /// @param rate_names Those of \p names that get a rate too
+  /// @throws std::out_of_range if there is no property of a name
+  /// @throws std::invalid_argument if a property to store data in is one
+  /// that evolves, or exists with another value shape or type
+  template <std::floating_point U>
+  void check_and_create_properties(
+    Particles<U>& particles, const std::vector<std::string>& names = {"x"},
+    const std::vector<std::string>& rate_names = {}) const
+  {
+    impl::create_storage(particles, names, [&](const std::string& name)
     {
-      throw std::runtime_error(
-        "Particle property \"" + property_name_dx() + "\" has value size "
-        + std::to_string(dx_size) + ", not that of the positions, "
-        + std::to_string(value_size) + ".");
-    }
+      std::vector<std::string> storage{property_name_increment(name)};
+      if (std::ranges::find(rate_names, name) != rate_names.end())
+        storage.push_back(property_name_rate(name));
+      return storage;
+    });
   }
 
   const std::size_t order;
@@ -415,264 +509,200 @@ LowStorageTableau<T> carpenter_kennedy()
 
 } // end namespace tableaus
 
-
-/// Explicit Runge-Kutta step of the particles' positions
+/// The rate of change of a property of the particles: a function on the
+/// mesh, evaluated as by transfer::transfer_to_particles(), or a callback
+/// that sets the property it is given to the rate at each particle
 ///
-/// @tparam T Value type of the positions, of the velocity and of the
+/// @tparam T Value type of the property, of the positions and of the
 /// mesh geometry
-/// @tparam S Value type of the tableau's coefficients and of time. The
-/// position increments are formed in S, then rounded to T.
-/// @param ptcls The particles, whose properties include those of
-/// Tableau::check_and_create_properties()
-/// @param tableau The Runge-Kutta method
-/// @param velocity_callback The velocity at a given time
-/// @param relocation_callback Relocates the particles after their
-/// positions change
-/// @param t Time at the start of the step
-/// @param dt Time step
-template <std::floating_point T, std::floating_point S>
-void rk(
-  leopart::Particles<T>& ptcls,
-  const Tableau<S>& tableau,
-  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
-  std::function<void(leopart::Particles<T>&)> relocation_callback,
-  const S t, const S dt)
+template <std::floating_point T>
+using Rate = std::variant<std::shared_ptr<const dolfinx::fem::Function<T>>,
+                          std::function<void(Property<T>&)>>;
+
+namespace impl
 {
-  dolfinx::common::Timer timer("leopart::advect::rk");
-
-  const std::size_t num_steps = tableau.order;
-  mdspan_t<const S, 2> a = tableau.a_md();
-  const std::vector<S>& b = tableau.b;
-  const std::vector<S>& c = tableau.c;
-
-  // Properties created by Tableau::check_and_create_properties. Their handles
-  // stay valid through relocation.
-  const std::int32_t xn_property
-    = ptcls.property_handle(tableau.property_name_xn());
-  std::vector<std::int32_t> k_properties(num_steps);
-  for (std::size_t s = 0; s < num_steps; ++s)
-    k_properties[s] = ptcls.property_handle(tableau.property_name_substep(s));
-
-  // Store initial position
-  std::copy(ptcls.x().data().begin(), ptcls.x().data().end(),
-            ptcls.property(xn_property).data().begin());
-
-  // Set x = x_n + sum_i w_i k_i over the stages whose weight is not
-  // zero, a particle at a time, so that no array of the particles' size
-  // is allocated
-  const auto set_positions = [&](std::span<const S> w)
-  {
-    std::vector<std::span<const T>> k_data;
-    std::vector<T> weights;
-    for (std::size_t i = 0; i < w.size(); ++i)
-    {
-      if (w[i] != 0)
-      {
-        k_data.push_back(ptcls.property(k_properties[i]).data());
-        weights.push_back(static_cast<T>(w[i]));
-      }
-    }
-    std::span<const T> xn = ptcls.property(xn_property).data();
-    std::span<T> xp = ptcls.x().data();
-    for (std::size_t j = 0; j < xp.size(); ++j)
-    {
-      T sum = 0;
-      for (std::size_t i = 0; i < k_data.size(); ++i)
-        sum += weights[i] * k_data[i][j];
-      xp[j] = xn[j] + sum;
-    }
-  };
-
-  std::vector<S> w(num_steps);
-  for (std::size_t s = 0; s < num_steps; ++s)
-  {
-    // Compute k_s = u(t_n + c_s h, x_n + sum_{i=1}^{s-1} a_{si} k_i h)
-    if (s != 0)
-    {
-      for (std::size_t i = 0; i < s; ++i)
-        w[i] = a(s, i) * dt;
-      set_positions(std::span(w).first(s));
-      relocation_callback(ptcls);
-    }
-
-    std::shared_ptr<dolfinx::fem::Function<T>> uh_t = velocity_callback(t + c[s] * dt);
-    leopart::Property<T>& substep_property = ptcls.property(k_properties[s]);
-    leopart::transfer::transfer_to_particles<T, T>(ptcls, substep_property,
-                                                   uh_t);
-  }
-
-  // Compute \vec{x} = \vec{x}_0 + \Delta t \sum^s_{i=1} b_i k_i
-  for (std::size_t i = 0; i < num_steps; ++i)
-    w[i] = b[i] * dt;
-  set_positions(w);
-  relocation_callback(ptcls);
-};
-
-
-/// As rk(), relocating the particles in \p mesh with
-/// Particles::relocate(), which searches \p tree and \p global_tree
-/// for particles whose walk fails
-///
-/// With \p stop_facets, a particle leaving the mesh through one of
-/// them, at a stage or at the end of the step, stops in the facet's
-/// cell (see Particles::relocate()). The stages after it take the
-/// velocity where it stopped, and the step still ends at the start
-/// position plus the step's increment, stopped again if that is outside.
-///
-/// @pre relocate::CellWalker<T>::supported(mesh), as for
-/// Particles::relocate(). On a mesh with gdim above tdim, use the rk()
-/// taking a relocation callback, with Particles::relocate_bbox().
-/// @param stop_facets As for Particles::relocate()
-template <std::floating_point T, std::floating_point S>
-void rk(
-  const dolfinx::mesh::Mesh<T>& mesh,
-  const dolfinx::geometry::BoundingBoxTree<T>& tree,
-  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-  leopart::Particles<T>& ptcls,
-  const Tableau<S>& tableau,
-  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
-  const S t, const S dt,
-  std::span<const std::int32_t> stop_facets = {})
+/// The property of a name, "x" being the positions
+template <std::floating_point T>
+Property<T>& evolving_property(Particles<T>& ptcls, const std::string& name)
 {
-  std::function<void(leopart::Particles<T>&)> relocation_callback
-    = [&mesh, &tree, &global_tree, stop_facets](leopart::Particles<T>& p)
-  {
-    std::vector<std::int32_t> pidxs(p.num_particles());
-    std::iota(pidxs.begin(), pidxs.end(), 0);
-    p.relocate(mesh, tree, global_tree, pidxs, stop_facets);
-  };
-  rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
-};
+  return name == "x" ? ptcls.x() : ptcls.property(name);
+}
 
-/// As rk(), relocating the particles in \p mesh with
-/// Particles::relocate() with the periodic facets of \p periodic, which
-/// translates the stored start position of the step along with the
-/// positions, so that the step ends on the side of the domain the
-/// particles crossed to
-///
-/// @pre relocate::CellWalker<T>::supported(mesh), as for
-/// Particles::relocate()
-/// @param stop_facets As for the rk() without periodic facets
-template <std::floating_point T, std::floating_point S>
-void rk(
-  const dolfinx::mesh::Mesh<T>& mesh,
-  const dolfinx::geometry::BoundingBoxTree<T>& tree,
-  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-  leopart::Particles<T>& ptcls,
-  const Tableau<S>& tableau,
-  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
-  const S t, const S dt,
-  const leopart::relocate::PeriodicFacetPairing<T>& periodic,
-  std::span<const std::int32_t> stop_facets = {})
+/// Set a property to a rate of change at each particle
+template <std::floating_point T>
+void evaluate_rate(const Particles<T>& ptcls, const Rate<T>& f,
+                   Property<T>& k)
 {
-  const std::array<std::int32_t, 1> xn{
-    ptcls.property_handle(tableau.property_name_xn())};
-  std::function<void(leopart::Particles<T>&)> relocation_callback
-    = [&mesh, &tree, &global_tree, &periodic, xn,
-       stop_facets](leopart::Particles<T>& p)
-  {
-    std::vector<std::int32_t> pidxs(p.num_particles());
-    std::iota(pidxs.begin(), pidxs.end(), 0);
-    p.relocate(mesh, tree, global_tree, periodic, xn, pidxs, stop_facets);
-  };
-  rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
-};
+  if (const auto* u = std::get_if<0>(&f))
+    transfer::transfer_to_particles<T, T>(ptcls, k, *u);
+  else
+    std::get<1>(f)(k);
+}
+} // namespace impl
 
-/// Explicit Runge-Kutta step of the particles' positions by a method
-/// in low-storage form. Each stage interpolates the velocity into the
-/// register, moves the particles and relocates them. The relocation
-/// must not stop particles at facets (see LowStorageTableau).
+/// Advance properties y of the particles together one step of an
+/// explicit Runge-Kutta method,
 ///
-/// @tparam T Value type of the positions, of the velocity and of the
+///   dy/dt = f(y, t),
+///
+/// where the positions may be one of the properties. All the rates of a
+/// stage are evaluated before any property changes.
+///
+/// @tparam T Value type of the properties, of the positions and of the
 /// mesh geometry
 /// @tparam S Value type of the tableau's coefficients and of time
-/// @param ptcls The particles, whose properties include that of
-/// LowStorageTableau::check_and_create_properties()
+/// @param ptcls The particles, whose properties include those of
+/// Tableau::check_and_create_properties() for the names of \p rates
 /// @param tableau The Runge-Kutta method
-/// @param velocity_callback The velocity at a given time
-/// @param relocation_callback Relocates the particles after their
-/// positions change
+/// @param rates The name of each property that evolves, "x" being the
+/// positions, and its rate of change
+/// @param stage_callback Called with each stage and its time before its
+/// rates are evaluated, to update what they read. It may be empty.
+/// @param relocate Relocates the particles, each time their positions
+/// change. It translates the property_name_start("x") of the tableau with
+/// particles that cross a periodic boundary.
 /// @param t Time at the start of the step
 /// @param dt Time step
+/// @throws std::out_of_range if a property does not exist
+/// @throws std::invalid_argument if a property's value type is not T
 template <std::floating_point T, std::floating_point S>
-void rk(
-  leopart::Particles<T>& ptcls,
-  const LowStorageTableau<S>& tableau,
-  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
-  std::function<void(leopart::Particles<T>&)> relocation_callback,
-  const S t, const S dt)
+void rk(Particles<T>& ptcls, const Tableau<S>& tableau,
+        const std::vector<std::pair<std::string, Rate<T>>>& rates,
+        const std::function<void(std::size_t, S)>& stage_callback,
+        const std::function<void()>& relocate,
+        const S t, const S dt)
 {
   dolfinx::common::Timer timer("leopart::advect::rk");
 
-  // The register's handle stays valid through relocation
-  const std::int32_t dx_property
-    = ptcls.property_handle(tableau.property_name_dx());
+  const std::size_t num_stages = tableau.num_stages();
+  std::span<const S> a(tableau.a);
+  std::span<const S> b(tableau.b);
+  std::span<const S> c(tableau.c);
+  const bool moves = std::ranges::any_of(
+    rates, [](const auto& rate) { return rate.first == "x"; });
+
+  const auto y = [&](const std::string& name) -> Property<T>&
+  { return impl::evolving_property(ptcls, name); };
+  const auto y_n = [&](const std::string& name) -> Property<T>&
+  { return ptcls.property(tableau.property_name_start(name)); };
+  const auto k = [&](const std::string& name, std::size_t s) -> Property<T>&
+  { return ptcls.property(tableau.property_name_substep(s, name)); };
+
+  // Set y = y_n + dt sum_i w_i k_i for every property, a value at a
+  // time, so that no array of the particles' size is allocated
+  const auto set_state = [&](std::span<const S> w)
+  {
+    for (const auto& [name, f] : rates)
+    {
+      // The stages whose weight is not zero
+      std::vector<T> weights;
+      std::vector<std::span<const T>> k_data;
+      for (std::size_t i = 0; i < w.size(); ++i)
+      {
+        if (w[i] != 0)
+        {
+          weights.push_back(static_cast<T>(dt * w[i]));
+          k_data.push_back(k(name, i).data());
+        }
+      }
+
+      std::span<const T> start = y_n(name).data();
+      std::span<T> values = y(name).data();
+      for (std::size_t j = 0; j < values.size(); ++j)
+      {
+        T sum = 0;
+        for (std::size_t i = 0; i < k_data.size(); ++i)
+          sum += weights[i] * k_data[i][j];
+        values[j] = start[j] + sum;
+      }
+    }
+    if (moves)
+      relocate();
+  };
+
+  // y_n = y
+  for (const auto& [name, f] : rates)
+    std::ranges::copy(y(name).data(), y_n(name).data().begin());
+
+  for (std::size_t s = 0; s < num_stages; ++s)
+  {
+    // y = y_n + dt sum_{i<s} a_si k_i
+    if (s > 0)
+      set_state(a.subspan(s * num_stages, s));
+
+    // k_s = f(y, t + c_s dt)
+    if (stage_callback)
+      stage_callback(s, t + c[s] * dt);
+    for (const auto& [name, f] : rates)
+      impl::evaluate_rate(ptcls, f, k(name, s));
+  }
+
+  // y_{n+1} = y_n + dt sum_i b_i k_i
+  set_state(b);
+}
+
+/// As the rk() of a Tableau, by a method in low-storage form
+///
+/// @param ptcls The particles, whose properties include those of
+/// LowStorageTableau::check_and_create_properties() for the names of
+/// \p rates, those whose rate is a callback being its `rate_names`
+/// @param relocate As for a Tableau, except that no property is
+/// translated, the increment being a displacement, and that it must not
+/// stop particles at facets (see LowStorageTableau)
+template <std::floating_point T, std::floating_point S>
+void rk(Particles<T>& ptcls, const LowStorageTableau<S>& tableau,
+        const std::vector<std::pair<std::string, Rate<T>>>& rates,
+        const std::function<void(std::size_t, S)>& stage_callback,
+        const std::function<void()>& relocate,
+        const S t, const S dt)
+{
+  dolfinx::common::Timer timer("leopart::advect::rk");
+
+  const bool moves = std::ranges::any_of(
+    rates, [](const auto& rate) { return rate.first == "x"; });
+
+  const auto y = [&](const std::string& name) -> Property<T>&
+  { return impl::evolving_property(ptcls, name); };
+  const auto dy = [&](const std::string& name) -> Property<T>&
+  { return ptcls.property(tableau.property_name_increment(name)); };
+
+  const T h = static_cast<T>(dt);
   for (std::size_t s = 0; s < tableau.num_stages(); ++s)
   {
-    // dx = A_s dx + h u(t_n + c_s h, x)
-    std::shared_ptr<dolfinx::fem::Function<T>> uh_t
-      = velocity_callback(t + tableau.c[s] * dt);
-    leopart::transfer::accumulate_to_particles<T, T>(
-      ptcls, ptcls.property(dx_property), static_cast<T>(tableau.A[s]),
-      static_cast<T>(dt), uh_t);
+    if (stage_callback)
+      stage_callback(s, t + tableau.c[s] * dt);
 
-    // x = x + B_s dx
-    std::span<const T> dx = ptcls.property(dx_property).data();
-    std::span<T> xp = ptcls.x().data();
+    // dy = A_s dy + dt f(y, t + c_s dt)
+    const T A_s = static_cast<T>(tableau.A[s]);
+    for (const auto& [name, f] : rates)
+    {
+      if (const auto* u = std::get_if<0>(&f))
+        transfer::accumulate_to_particles<T, T>(ptcls, dy(name), A_s, h, *u);
+      else
+      {
+        Property<T>& k = ptcls.property(tableau.property_name_rate(name));
+        std::get<1>(f)(k);
+        std::span<const T> rate = k.data();
+        std::span<T> increment = dy(name).data();
+        // What an earlier step left is not read, as it may be NaN
+        for (std::size_t j = 0; j < increment.size(); ++j)
+          increment[j] = (A_s == 0 ? T(0) : A_s * increment[j]) + h * rate[j];
+      }
+    }
+
+    // y = y + B_s dy
     const T B_s = static_cast<T>(tableau.B[s]);
-    for (std::size_t j = 0; j < xp.size(); ++j)
-      xp[j] += B_s * dx[j];
-    relocation_callback(ptcls);
+    for (const auto& [name, f] : rates)
+    {
+      std::span<const T> increment = dy(name).data();
+      std::span<T> values = y(name).data();
+      for (std::size_t j = 0; j < values.size(); ++j)
+        values[j] += B_s * increment[j];
+    }
+    if (moves)
+      relocate();
   }
-};
-
-/// As the rk() of a LowStorageTableau, relocating the particles in
-/// \p mesh with Particles::relocate(), which searches \p tree and
-/// \p global_tree for particles whose walk fails. Particles are not
-/// stopped at facets (see LowStorageTableau).
-///
-/// @pre relocate::CellWalker<T>::supported(mesh), as for
-/// Particles::relocate(). On a mesh with gdim above tdim, use the rk()
-/// taking a relocation callback, with Particles::relocate_bbox().
-template <std::floating_point T, std::floating_point S>
-void rk(
-  const dolfinx::mesh::Mesh<T>& mesh,
-  const dolfinx::geometry::BoundingBoxTree<T>& tree,
-  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-  leopart::Particles<T>& ptcls,
-  const LowStorageTableau<S>& tableau,
-  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
-  const S t, const S dt)
-{
-  std::function<void(leopart::Particles<T>&)> relocation_callback
-    = [&mesh, &tree, &global_tree](leopart::Particles<T>& p)
-  { p.relocate(mesh, tree, global_tree); };
-  rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
-};
-
-/// As the rk() of a LowStorageTableau, relocating the particles in
-/// \p mesh with Particles::relocate() with the periodic facets of
-/// \p periodic. The register is a displacement, so no property is
-/// translated with the positions.
-///
-/// @pre relocate::CellWalker<T>::supported(mesh), as for
-/// Particles::relocate()
-template <std::floating_point T, std::floating_point S>
-void rk(
-  const dolfinx::mesh::Mesh<T>& mesh,
-  const dolfinx::geometry::BoundingBoxTree<T>& tree,
-  const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-  leopart::Particles<T>& ptcls,
-  const LowStorageTableau<S>& tableau,
-  std::function<std::shared_ptr<dolfinx::fem::Function<T>>(S)> velocity_callback,
-  const S t, const S dt,
-  const leopart::relocate::PeriodicFacetPairing<T>& periodic)
-{
-  std::function<void(leopart::Particles<T>&)> relocation_callback
-    = [&mesh, &tree, &global_tree, &periodic](leopart::Particles<T>& p)
-  { p.relocate(mesh, tree, global_tree, periodic, {}); };
-  rk<T, S>(ptcls, tableau, velocity_callback, relocation_callback, t, dt);
-};
+}
 
 } // namespace advect
 } // namespace leopart
