@@ -391,9 +391,9 @@ class RungeKutta:
                 take the rates where the particle stopped, and its other
                 properties go on evolving. With a `ButcherTableau` only.
             relocate: Called as `relocate(particles, mesh, tree,
-                global_tree)` in place of `particles.relocate`, without
-                `periodic` and `stop_facets`. On a mesh with a
-                geometric dimension above the topological, which
+                global_tree)` in place of `particles.relocate`.
+                `periodic` and `stop_facets` are then ignored. On a mesh
+                with a geometric dimension above the topological, which
                 `particles.relocate` does not support, give
                 `leopart.Particles.relocate_bbox`. With a
                 `LowStorageTableau` it must not stop particles at
