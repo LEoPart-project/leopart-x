@@ -44,8 +44,7 @@ void declare_rk(nb::module_& m)
             }
           }
           leopart::advect::rk<T, double>(
-            ptcls, tableau, cpp_rates, stage_callback,
-            [&relocate](Particles<T>&) { relocate(); }, t, dt);
+            ptcls, tableau, cpp_rates, stage_callback, relocate, t, dt);
         },
         nb::arg("particles"), nb::arg("tableau"), nb::arg("rates"),
         nb::arg("stage_callback").none(), nb::arg("relocate"),

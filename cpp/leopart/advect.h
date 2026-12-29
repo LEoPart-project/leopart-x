@@ -594,7 +594,7 @@ template <std::floating_point T, std::floating_point S>
 void rk(Particles<T>& ptcls, const Tableau<S>& tableau,
         const std::vector<std::pair<std::string, Rate<T>>>& rates,
         const std::function<void(std::size_t, S)>& stage_callback,
-        const std::function<void(Particles<T>&)>& relocate,
+        const std::function<void()>& relocate,
         const S t, const S dt)
 {
   dolfinx::common::Timer timer("leopart::advect::rk");
@@ -624,7 +624,7 @@ void rk(Particles<T>& ptcls, const Tableau<S>& tableau,
       impl::set_state<T, S>(y(name), y_n(name), k_i, w, dt);
     }
     if (moves)
-      relocate(ptcls);
+      relocate();
   };
 
   // y_n = y
@@ -660,7 +660,7 @@ template <std::floating_point T, std::floating_point S>
 void rk(Particles<T>& ptcls, const LowStorageTableau<S>& tableau,
         const std::vector<std::pair<std::string, Rate<T>>>& rates,
         const std::function<void(std::size_t, S)>& stage_callback,
-        const std::function<void(Particles<T>&)>& relocate,
+        const std::function<void()>& relocate,
         const S t, const S dt)
 {
   dolfinx::common::Timer timer("leopart::advect::rk");
@@ -707,7 +707,7 @@ void rk(Particles<T>& ptcls, const LowStorageTableau<S>& tableau,
         values[j] += B_s * increment[j];
     }
     if (moves)
-      relocate(ptcls);
+      relocate();
   }
 }
 
