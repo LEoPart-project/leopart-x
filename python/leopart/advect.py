@@ -92,8 +92,14 @@ class ButcherTableau:
 
     @property
     def order(self) -> int:
-        """The number of stages"""
+        """The number of stages, as `num_stages`. It is the order of
+        accuracy of each predefined method, but not of every method."""
         return self._cpp_object.order
+
+    @property
+    def num_stages(self) -> int:
+        """The number of stages"""
+        return self._cpp_object.num_stages
 
     def property_name_start(self, name: str) -> str:
         """The name of the property that holds the value of a property at

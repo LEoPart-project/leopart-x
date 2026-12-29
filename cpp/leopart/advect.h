@@ -18,7 +18,6 @@
 #include <dolfinx.h>
 
 #include <leopart/Particles.h>
-#include <leopart/common/utils.h>
 #include <leopart/transfer/interpolate.h>
 
 
@@ -26,8 +25,6 @@ namespace leopart
 {
 namespace advect
 {
-
-using leopart::utils::mdspan_t;
 
 namespace impl
 {
@@ -110,7 +107,8 @@ public:
   /// of coefficients of length s.
   ///
   /// @tparam T The unknown scalar type.
-  /// @param order Method order
+  /// @param order The number of stages s, which is the order of accuracy
+  /// of each predefined method, but not of every method
   /// @param a Coefficient matrix, unrolled row major
   /// @param b Coefficient vector
   /// @param c Coefficient vector
@@ -143,6 +141,9 @@ public:
 
   /// Destructor
   ~Tableau() = default;
+
+  /// The number of stages
+  std::size_t num_stages() const { return b.size(); }
 
   /// @brief Name of the property holding the rate of change of a
   /// property at an RK substep
@@ -185,17 +186,10 @@ public:
     impl::create_storage(particles, names, [this](const std::string& name)
     {
       std::vector<std::string> storage{property_name_start(name)};
-      for (std::size_t i = 0; i < order; ++i)
+      for (std::size_t i = 0; i < num_stages(); ++i)
         storage.push_back(property_name_substep(i, name));
       return storage;
     });
-  }
-
-  /// @brief Map unrolled a matrix to mdspan with shape.
-  /// @return a matrix as mdspan
-  constexpr mdspan_t<const T, 2> a_md() const
-  {
-    return mdspan_t<const T, 2>(a.data(), order, order);
   }
 
   const std::size_t order;
@@ -544,35 +538,6 @@ void evaluate_rate(const Particles<T>& ptcls, const Rate<T>& f,
   else
     std::get<1>(f)(k);
 }
-
-/// Set y = y_n + dt sum_i w_i k_i over the stages whose weight is not
-/// zero, a value at a time, so that no array of the particles' size is
-/// allocated
-template <std::floating_point T, std::floating_point S>
-void set_state(Property<T>& y, const Property<T>& y_n,
-               const std::vector<const Property<T>*>& k,
-               std::span<const S> w, const S dt)
-{
-  std::vector<std::span<const T>> k_data;
-  std::vector<T> weights;
-  for (std::size_t i = 0; i < w.size(); ++i)
-  {
-    if (w[i] != 0)
-    {
-      k_data.push_back(k[i]->data());
-      weights.push_back(static_cast<T>(dt * w[i]));
-    }
-  }
-  std::span<const T> start = y_n.data();
-  std::span<T> values = y.data();
-  for (std::size_t j = 0; j < values.size(); ++j)
-  {
-    T sum = 0;
-    for (std::size_t i = 0; i < k_data.size(); ++i)
-      sum += weights[i] * k_data[i][j];
-    values[j] = start[j] + sum;
-  }
-}
 } // namespace impl
 
 /// Advance properties y of the particles together one step of an
@@ -604,12 +569,12 @@ template <std::floating_point T, std::floating_point S>
 void rk(Particles<T>& ptcls, const Tableau<S>& tableau,
         const std::vector<std::pair<std::string, Rate<T>>>& rates,
         const std::function<void(std::size_t, S)>& stage_callback,
-        const std::function<void(Particles<T>&)>& relocate,
+        const std::function<void()>& relocate,
         const S t, const S dt)
 {
   dolfinx::common::Timer timer("leopart::advect::rk");
 
-  const std::size_t num_stages = tableau.order;
+  const std::size_t num_stages = tableau.num_stages();
   std::span<const S> a(tableau.a);
   std::span<const S> b(tableau.b);
   std::span<const S> c(tableau.c);
@@ -623,18 +588,36 @@ void rk(Particles<T>& ptcls, const Tableau<S>& tableau,
   const auto k = [&](const std::string& name, std::size_t s) -> Property<T>&
   { return ptcls.property(tableau.property_name_substep(s, name)); };
 
-  // Set y = y_n + dt sum_i w_i k_i for every property
+  // Set y = y_n + dt sum_i w_i k_i for every property, a value at a
+  // time, so that no array of the particles' size is allocated
   const auto set_state = [&](std::span<const S> w)
   {
     for (const auto& [name, f] : rates)
     {
-      std::vector<const Property<T>*> k_i;
+      // The stages whose weight is not zero
+      std::vector<T> weights;
+      std::vector<std::span<const T>> k_data;
       for (std::size_t i = 0; i < w.size(); ++i)
-        k_i.push_back(&k(name, i));
-      impl::set_state<T, S>(y(name), y_n(name), k_i, w, dt);
+      {
+        if (w[i] != 0)
+        {
+          weights.push_back(static_cast<T>(dt * w[i]));
+          k_data.push_back(k(name, i).data());
+        }
+      }
+
+      std::span<const T> start = y_n(name).data();
+      std::span<T> values = y(name).data();
+      for (std::size_t j = 0; j < values.size(); ++j)
+      {
+        T sum = 0;
+        for (std::size_t i = 0; i < k_data.size(); ++i)
+          sum += weights[i] * k_data[i][j];
+        values[j] = start[j] + sum;
+      }
     }
     if (moves)
-      relocate(ptcls);
+      relocate();
   };
 
   // y_n = y
@@ -670,7 +653,7 @@ template <std::floating_point T, std::floating_point S>
 void rk(Particles<T>& ptcls, const LowStorageTableau<S>& tableau,
         const std::vector<std::pair<std::string, Rate<T>>>& rates,
         const std::function<void(std::size_t, S)>& stage_callback,
-        const std::function<void(Particles<T>&)>& relocate,
+        const std::function<void()>& relocate,
         const S t, const S dt)
 {
   dolfinx::common::Timer timer("leopart::advect::rk");
@@ -683,6 +666,7 @@ void rk(Particles<T>& ptcls, const LowStorageTableau<S>& tableau,
   const auto dy = [&](const std::string& name) -> Property<T>&
   { return ptcls.property(tableau.property_name_increment(name)); };
 
+  const T h = static_cast<T>(dt);
   for (std::size_t s = 0; s < tableau.num_stages(); ++s)
   {
     if (stage_callback)
@@ -690,21 +674,20 @@ void rk(Particles<T>& ptcls, const LowStorageTableau<S>& tableau,
 
     // dy = A_s dy + dt f(y, t + c_s dt)
     const T A_s = static_cast<T>(tableau.A[s]);
-    const T h = static_cast<T>(dt);
     for (const auto& [name, f] : rates)
     {
       if (const auto* u = std::get_if<0>(&f))
-      {
         transfer::accumulate_to_particles<T, T>(ptcls, dy(name), A_s, h, *u);
-        continue;
+      else
+      {
+        Property<T>& k = ptcls.property(tableau.property_name_rate(name));
+        std::get<1>(f)(k);
+        std::span<const T> rate = k.data();
+        std::span<T> increment = dy(name).data();
+        // What an earlier step left is not read, as it may be NaN
+        for (std::size_t j = 0; j < increment.size(); ++j)
+          increment[j] = (A_s == 0 ? T(0) : A_s * increment[j]) + h * rate[j];
       }
-      Property<T>& k = ptcls.property(tableau.property_name_rate(name));
-      impl::evaluate_rate(ptcls, f, k);
-      std::span<const T> rate = k.data();
-      std::span<T> increment = dy(name).data();
-      // What an earlier step left is not read, as it may be NaN
-      for (std::size_t j = 0; j < increment.size(); ++j)
-        increment[j] = (A_s == 0 ? T(0) : A_s * increment[j]) + h * rate[j];
     }
 
     // y = y + B_s dy
@@ -717,7 +700,7 @@ void rk(Particles<T>& ptcls, const LowStorageTableau<S>& tableau,
         values[j] += B_s * increment[j];
     }
     if (moves)
-      relocate(ptcls);
+      relocate();
   }
 }
 

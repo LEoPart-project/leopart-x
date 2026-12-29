@@ -125,7 +125,7 @@ def test_tableau_check_and_create_properties(gdim, tableau, dtype):
     # The properties take the dtype of the positions
     property_type = type(ptcls.property(tableau.property_name_start("x")))
     assert property_type is type(ptcls.x)
-    for s in range(tableau.order):
+    for s in range(tableau.num_stages):
         assert ptcls.property_exists(tableau.property_name_substep(s, "x"))
         k = ptcls.property(tableau.property_name_substep(s, "x"))
         assert k.value_shape == xdim
@@ -174,6 +174,27 @@ def test_low_storage_tableau_rejects_sizes_that_differ():
     with pytest.raises(RuntimeError, match="differ in size"):
         leopart.advect.LowStorageTableau(
             2, np.array([0.0, -1.0]), np.array([1.0, 0.5]), np.array([0.0]))
+
+
+def test_butcher_tableau_from_arrays():
+    # Heun's method
+    a, b, c = np.array([[0.0, 0.0], [1.0, 0.0]]), [0.5, 0.5], [0.0, 1.0]
+    tableau = leopart.advect.ButcherTableau(a, b, c)
+    assert tableau.num_stages == 2
+    assert np.array_equal(tableau.a, a)
+    assert np.array_equal(tableau.b, b)
+    assert np.array_equal(tableau.c, c)
+
+
+@pytest.mark.parametrize(("shape", "num_b", "num_c", "match"), [
+    ((1, 4), 2, 2, "not square"),
+    ((2, 2), 3, 2, "b size 3"),
+    ((2, 2), 2, 1, "c size 1")])
+def test_butcher_tableau_rejects_shapes_that_differ(
+        shape, num_b, num_c, match):
+    with pytest.raises(RuntimeError, match=match):
+        leopart.advect.ButcherTableau(
+            np.zeros(shape), [0.0] * num_b, [0.0] * num_c)
 
 
 def test_low_storage_tableau_rejects_no_stages():
