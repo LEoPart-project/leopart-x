@@ -181,35 +181,19 @@ def assemble(f, *assemblies):
 #   \frac{\mathrm{d} v_p}{\mathrm{d} t} = a_h(x_p), \qquad
 #   \frac{\mathrm{d} F_p}{\mathrm{d} t} = \nabla v_h(x_p) \, F_p.
 # $$
-rates = {"x": expression(v_h, ptcls),
-         "v": expression(a_h, ptcls),
+rates = {"x": v_h, "v": a_h,
          "F": expression(ufl.grad(v_h) * F_p, ptcls)}
-shapes = {"x": [2], "v": [2], "F": [2, 2]}
-
-
-def values(name):
-    # The position, the velocity or the deformation gradient of the
-    # particles now
-    return ptcls.x.array if name == "x" else ptcls.property(name).array
-
 
 # ## In time
 #
-# The fourth order Runge-Kutta method, by its Butcher tableau,
-# integrates the particles' positions, velocities and deformation
-# gradients. A method of first order does not serve: with particles
-# crossing from cell to cell, its error feeds energy to the discs.
-tableau = leopart.advect.tableaus.order4.classic()
-num_stages = len(tableau.b)
-
-# For each of the position, the velocity and the deformation gradient,
-# the particles hold its value at the start of a time step and its rate
-# of change at each stage
-start = {name: ptcls.add_property(f"{name}_start", shape)
-         for name, shape in shapes.items()}
-stage_rates = {name: [ptcls.add_property(f"{name}_rate_{i}", shape)
-                      for i in range(num_stages)]
-               for name, shape in shapes.items()}
+# The fourth order Runge-Kutta method advances the particles' positions,
+# velocities and deformation gradients together. A method of first order
+# does not serve: with particles crossing from cell to cell, its error
+# feeds energy to the discs. The particles are relocated at each stage,
+# and carry their properties from cell to cell and from process to
+# process.
+stepper = leopart.advect.RungeKutta(
+    ptcls, leopart.advect.tableaus.order4.classic(), rates)
 
 # The time step is a fifth of the time that a wave of speed $(E /
 # \rho)^{1/2}$ takes to cross a cell
@@ -218,7 +202,11 @@ n_steps = round(t_max / (0.2 * h / (E / rho) ** 0.5))
 dt = t_max / n_steps
 
 
-def compute_rates(stage):
+def update_mesh(stage, t):
+    # The velocity and the acceleration of the mesh, from the particles
+    # where they are at this stage. The stepper calls this before it
+    # evaluates the rates of change.
+
     # The mass and the velocity of the mesh, where there are particles
     assemble(m_h, (leopart.forms.assemble_vector, mass))
     m_h.x.array[m_h.x.array <= 0.0] = 1.0
@@ -239,23 +227,6 @@ def compute_rates(stage):
     assemble(a_h, (dolfinx.fem.assemble_vector, force_full),
              (leopart.forms.assemble_vector, force_surface))
     a_h.x.array[:] /= m_h.x.array
-
-    # The rates of change of the particles, from the mesh
-    for name, rate in rates.items():
-        stage_rates[name][stage].interpolate(rate)
-
-
-def set_state(weights):
-    # Each of the position, the velocity and the deformation gradient
-    # is its value at the start of the time step and the time step
-    # times a weighted sum of its rates of change at the stages. The
-    # particles then carry their properties from cell to cell and from
-    # process to process.
-    for name in rates:
-        values(name)[:] = start[name].array + dt * sum(
-            weight * rate.array
-            for weight, rate in zip(weights, stage_rates[name]))
-    ptcls.relocate(mesh, tree, global_tree)
 
 
 # The norm of the deviatoric part of the Cauchy stress in the plane, to
@@ -285,15 +256,7 @@ snapshots = []
 snapshot(0.0)
 history = [[total(M) for M in (kinetic, elastic, momentum_x, angular)]]
 for j in range(1, n_steps + 1):
-    for name in rates:
-        start[name].array[:] = values(name)
-
-    # Each stage starts from the rates of change of the stages before
-    # it, and the time step ends with those of all of them
-    for i in range(num_stages):
-        set_state(tableau.a[i, :i])
-        compute_rates(i)
-    set_state(tableau.b)
+    stepper.step(mesh, tree, global_tree, (j - 1) * dt, dt, update_mesh)
 
     if j % (n_steps // 40) == 0:
         history.append(
