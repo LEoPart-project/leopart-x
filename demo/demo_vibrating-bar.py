@@ -169,34 +169,19 @@ def solve(f_h, assemble_vector, rhs):
 #   \frac{\mathrm{d} F_p}{\mathrm{d} t} =
 #     F_p \frac{\partial v_h}{\partial x}(x_p).
 # $$
-rates = {"x": expression(v_h, ptcls),
-         "v": expression(a_h, ptcls),
-         "F": expression(F_p * v_h.dx(0), ptcls)}
-
-
-def values(name):
-    # The position, the velocity or the stretch of the particles now
-    if name == "x":
-        return ptcls.x.array[:, 0]
-    return ptcls.property(name).array
-
+#
+# The first two rates are functions of the mesh as they are, and the
+# third is an expression that also reads the particles
+rates = {"x": v_h, "v": a_h, "F": expression(F_p * v_h.dx(0), ptcls)}
 
 # ## In time
 #
-# The fourth order Runge-Kutta method, by its Butcher tableau,
-# integrates the particles' positions, velocities and stretches. A
-# method of first order does not serve: with particles crossing from
-# cell to cell, its error feeds energy to the bar, which in the end
-# tears it apart.
-tableau = leopart.advect.tableaus.order4.classic()
-num_stages = len(tableau.b)
-
-# For each of the position, the velocity and the stretch, the particles
-# hold its value at the start of a time step and its rate of change at
-# each stage
-start = {name: ptcls.add_property(f"{name}_start", ()) for name in rates}
-stage_rates = {name: [ptcls.add_property(f"{name}_rate_{i}", ())
-                      for i in range(num_stages)] for name in rates}
+# The fourth order Runge-Kutta method integrates the particles'
+# positions, velocities and stretches together. A method of first order
+# does not serve: with particles crossing from cell to cell, its error
+# feeds energy to the bar, which in the end tears it apart.
+stepper = leopart.advect.RungeKutta(
+    ptcls, leopart.advect.tableaus.order4.classic(), rates)
 
 # Two periods, in time steps of a fifth of the time that a wave takes
 # to cross a cell
@@ -207,7 +192,11 @@ dt = t_max / n_steps
 tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
 
 
-def compute_rates(stage):
+def update_mesh(stage, t_stage):
+    # At each stage the stepper moves the particles, which carry their
+    # properties from cell to cell and from process to process, and
+    # calls this function before it evaluates the rates
+
     # The mass is a sum over the particles where they are now
     A.zeroEntries()
     leopart.forms.assemble_matrix(A, mass, [bc])
@@ -221,23 +210,6 @@ def compute_rates(stage):
     leopart.transfer.transfer_to_function(sigma_h, ptcls, P_property)
     solve(a_h, dolfinx.fem.petsc.assemble_vector, force)
 
-    # The rates of change of the particles, from the mesh
-    for name, rate in rates.items():
-        stage_rates[name][stage].interpolate(rate)
-
-
-def set_state(weights):
-    # Each of the position, the velocity and the stretch is its value
-    # at the start of the time step and the time step times a weighted
-    # sum of its rates of change at the stages. The particles then
-    # carry their properties from cell to cell and from process to
-    # process
-    for name in rates:
-        values(name)[:] = start[name].array + dt * sum(
-            weight * rate.array
-            for weight, rate in zip(weights, stage_rates[name]))
-    ptcls.relocate(mesh, tree, global_tree)
-
 
 # The mean velocity of the bar
 mean_v = form(particle_length / length * v_p * dp)
@@ -247,16 +219,7 @@ mean_v_t = np.zeros_like(t)
 mean_v_t[0] = mesh.comm.allreduce(
     leopart.forms.assemble_scalar(mean_v), op=MPI.SUM)
 for j in range(1, n_steps + 1):
-    for name in rates:
-        start[name].array[:] = values(name)
-
-    # Each stage starts from the rates of change of the stages before
-    # it, and the time step ends with those of all of them
-    for i in range(num_stages):
-        set_state(tableau.a[i, :i])
-        compute_rates(i)
-    set_state(tableau.b)
-
+    stepper.step(mesh, tree, global_tree, t[j - 1], dt, update_mesh)
     mean_v_t[j] = mesh.comm.allreduce(
         leopart.forms.assemble_scalar(mean_v), op=MPI.SUM)
 
