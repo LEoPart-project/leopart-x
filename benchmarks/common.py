@@ -60,7 +60,7 @@ SIZES = {
     "large": {2: 1024, 3: 64},
 }
 
-# Timer sections recorded by LEoPart-x (dolfinx::common::Timer)
+# Timer sections recorded by the C++ code (dolfinx::common::Timer)
 _BBOX = "leopart::Particles::relocate_bbox"
 _INTERPOLATE = "leopart::transfer::transfer_to_particles"
 _GRADIENT = "leopart::transfer::transfer_gradient_to_particles"
@@ -69,7 +69,7 @@ _MASS_FORM = "leopart::forms::mass_form"
 _LOAD_FORM = "leopart::forms::load_form"
 _PARTICLE_FORM = "leopart::forms::particle_form"
 LEOPART_TIMERS = [
-    "leopart::advect::RungeKutta",
+    "leopart::advect::rk",
     "leopart::Particles::relocate",
     "leopart::Particles::relocate walk",
     "leopart::Particles::relocate hand-over",

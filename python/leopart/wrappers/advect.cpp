@@ -7,43 +7,79 @@
 
 #include <leopart/advect.h>
 
+#include <nanobind/stl/variant.h>
+
 namespace nb = nanobind;
 using namespace leopart_wrappers;
+
+namespace
+{
+/// Bind rk for particles in a mesh of geometry type T and a kind of
+/// tableau
+template <std::floating_point T, typename Tableau>
+void declare_rk(nb::module_& m)
+{
+  using Function = std::shared_ptr<const dolfinx::fem::Function<T>>;
+  m.def("rk",
+        [](Particles<T>& ptcls, const Tableau& tableau,
+           const std::vector<std::pair<
+             std::string, std::variant<Function, nb::callable>>>& rates,
+           const std::function<void(std::size_t, double)>& stage_callback,
+           const std::function<void()>& relocate,
+           const double t, const double dt)
+        {
+          std::vector<std::pair<std::string, leopart::advect::Rate<T>>>
+            cpp_rates;
+          for (const auto& [name, rate] : rates)
+          {
+            if (const auto* u = std::get_if<Function>(&rate))
+              cpp_rates.emplace_back(name, *u);
+            else
+            {
+              // Pass the property to Python by reference rather than by
+              // copy
+              cpp_rates.emplace_back(
+                name, [f = std::get<nb::callable>(rate)](Property<T>& k)
+                { f(nb::cast(&k, nb::rv_policy::reference)); });
+            }
+          }
+          leopart::advect::rk<T, double>(
+            ptcls, tableau, cpp_rates, stage_callback, relocate, t, dt);
+        },
+        nb::arg("particles"), nb::arg("tableau"), nb::arg("rates"),
+        nb::arg("stage_callback").none(), nb::arg("relocate"),
+        nb::arg("t"), nb::arg("dt"));
+}
+} // namespace
 
 void leopart_wrappers::advect(nb::module_& m)
 {
   // Butcher tableau
   using Tableau = leopart::advect::Tableau<double>;
   nb::class_<Tableau>(m, "ButcherTableau")
-      .def(nb::init<std::size_t, std::vector<double>, std::vector<double>,
-                    std::vector<double>>(),
-           nb::arg("order"), nb::arg("a"), nb::arg("b"), nb::arg("c"))
       .def("__init__",
            [](Tableau* self,
               array_view<double, 2> a, const std::vector<double>& b,
               const std::vector<double>& c)
            {
-             const auto arg_shape_check = [](
-               const std::size_t i, const std::string iname,
-               const std::size_t j, const std::string jname) {
-                 if (i != j)
-                   throw std::runtime_error(iname + " shape does not match "
-                                            + jname + " shape");
-               };
-             arg_shape_check(a.shape(0), "a rows", a.shape(1), "a columns");
-             arg_shape_check(a.shape(0), "a rows", b.size(), "b length");
-             arg_shape_check(a.shape(0), "a rows", c.size(), "c length");
-
-             std::vector<double> a_vec(a.data(), a.data() + a.size());
-             const std::size_t order = b.size();
-             new (self) Tableau(order, a_vec, b, c);
+             // The Tableau is given a flattened, so cannot check its shape
+             if (a.shape(0) != a.shape(1))
+             {
+               throw std::runtime_error(
+                 "a is not square: its shape is ("
+                 + std::to_string(a.shape(0)) + ", "
+                 + std::to_string(a.shape(1)) + ")");
+             }
+             new (self) Tableau(
+               a.shape(0), std::vector<double>(a.data(), a.data() + a.size()),
+               b, c);
            },
            nb::arg("a").noconvert(), nb::arg("b"), nb::arg("c"))
       .def_prop_ro("a",
           [](const Tableau& self)
           {
             return nb::ndarray<const double, nb::numpy>(
-              self.a.data(), {self.order, self.order});
+              self.a.data(), {self.num_stages(), self.num_stages()});
           },
           nb::rv_policy::reference_internal)
       .def_prop_ro("b", vector_view(&Tableau::b),
@@ -51,6 +87,7 @@ void leopart_wrappers::advect(nb::module_& m)
       .def_prop_ro("c", vector_view(&Tableau::c),
                    nb::rv_policy::reference_internal)
       .def_ro("order", &Tableau::order)
+      .def_prop_ro("num_stages", &Tableau::num_stages)
       .def("property_name_start", &Tableau::property_name_start,
            nb::arg("name"))
       .def("property_name_substep", &Tableau::property_name_substep,
@@ -130,4 +167,10 @@ void leopart_wrappers::advect(nb::module_& m)
   low_storage_module.def_submodule("order4")
       .def("carpenter_kennedy",
            &tableaus::low_storage::order4::carpenter_kennedy<double>);
+
+  // Runge-Kutta steps
+  declare_rk<float, Tableau>(m);
+  declare_rk<float, LowStorageTableau>(m);
+  declare_rk<double, Tableau>(m);
+  declare_rk<double, LowStorageTableau>(m);
 }
