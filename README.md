@@ -58,10 +58,10 @@ V = dolfinx.fem.functionspace(mesh, ("Lagrange", 2, (2,)))
 u = dolfinx.fem.Function(V)
 u.interpolate(lambda x: (np.sin(np.pi * x[0]) * np.cos(np.pi * x[1]),
                          -np.cos(np.pi * x[0]) * np.sin(np.pi * x[1])))
-tableau = leopart.advect.tableaus.order2.explicit_midpoint()
-tableau.check_and_create_properties(particles)
+stepper = leopart.advect.RungeKutta(
+    particles, leopart.advect.tableaus.order2.explicit_midpoint(), {"x": u})
 trees = leopart.relocate.create_relocation_trees(mesh)
-leopart.advect.rk(mesh, *trees, particles, tableau, lambda t: u, 0.0, 0.1)
+stepper.step(mesh, *trees, 0.0, 0.1)
 
 # Project the property onto a finite element function
 phi = dolfinx.fem.Function(dolfinx.fem.functionspace(mesh, ("DG", 1)))

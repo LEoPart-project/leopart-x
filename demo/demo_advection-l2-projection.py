@@ -106,9 +106,10 @@ functions_file = dolfinx.io.VTXWriter(
 particles_file.write_particles(ptcls, 0.0, ["phi"])
 functions_file.write(0.0)
 
-# The time stepping scheme
-tableau = leopart.advect.tableaus.order2.explicit_midpoint()
-tableau.check_and_create_properties(ptcls)
+# The time stepping scheme, in which the rate of change of the particles'
+# positions "x" is the velocity
+stepper = leopart.advect.RungeKutta(
+    ptcls, leopart.advect.tableaus.order2.explicit_midpoint(), {"x": u})
 
 # Bounding-box trees for particles the relocation algorithm cannot find
 # by traversing neighbouring cells.
@@ -127,9 +128,8 @@ for j in range(n_steps):
         u.x.array[:] *= -1
         u.x.scatter_forward()
 
-    # Move the particles. The velocity is given as a function of time.
-    leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
-                      lambda _t: u, t, dt)
+    # Move the particles
+    stepper.step(mesh, tree, global_tree, t, dt)
 
     if (j + 1) % write_interval == 0:
         pprint(f"Project and write at step {j + 1}, t = {t:.3f}")

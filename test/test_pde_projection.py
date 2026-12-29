@@ -425,12 +425,12 @@ class Advection:
         W, T, Wbar, entity_map = create_spaces(mesh, k, 0)
         self.a = swirl(mesh)
         self.dt = dt
-        self.tableau = leopart.advect.tableaus.order3.ssp()
         self.trees = leopart.relocate.create_relocation_trees(mesh)
 
         self.p = p = create_particles(
             W, np_per_dof * W.dofmap.dof_layout.num_dofs)
-        self.tableau.check_and_create_properties(p)
+        self.stepper = leopart.advect.RungeKutta(
+            p, leopart.advect.tableaus.order3.ssp(), {"x": self.a})
         p.property("psi").array[:, 0] = sample(p.x.array.T)
 
         self.psi0 = dolfinx.fem.Function(W)
@@ -459,8 +459,7 @@ class Advection:
     def step(self):
         """Move the particles over a time step, and project"""
         from petsc4py import PETSc
-        leopart.advect.rk(self.mesh, *self.trees, self.p, self.tableau,
-                          lambda t: self.a, 0.0, self.dt)
+        self.stepper.step(self.mesh, *self.trees, 0.0, self.dt)
         self.psi0.x.array[:] = self.psi.x.array
         self.A.zeroEntries()
         with self.b.localForm() as b_local:

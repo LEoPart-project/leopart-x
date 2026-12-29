@@ -3,16 +3,27 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-"""Advection of particles in a velocity field by explicit Runge-Kutta
-methods.
+"""Advection of particles in a velocity field, and evolution of their
+properties, by explicit Runge-Kutta methods.
+
+`RungeKutta` advances any properties of the particles together, the
+positions among them or not, each by its rate of change. To move
+particles with a velocity `u`, a function of the mesh:
+
+    stepper = leopart.advect.RungeKutta(
+        particles, leopart.advect.tableaus.order2.explicit_midpoint(),
+        {"x": u})
+    stepper.step(mesh, tree, global_tree, t, dt)
+
+A rate may also be an expression, here for a deformation gradient that
+the particles carry:
+
+    F_p = leopart.forms.ParticleCoefficient(mesh, particles, "F")
+    rates = {"x": u,
+             "F": leopart.forms.expression(ufl.grad(u) * F_p, particles)}
 
 A method is a `ButcherTableau` or a `LowStorageTableau`, and
-`tableaus` holds the predefined ones by their order of accuracy:
-
-    tableau = leopart.advect.tableaus.order2.explicit_midpoint()
-    tableau.check_and_create_properties(particles)
-    leopart.advect.rk(mesh, tree, global_tree, particles, tableau,
-                      lambda t: u, t, dt)
+`tableaus` holds the predefined ones by their order of accuracy.
 """
 
 from __future__ import annotations
@@ -21,15 +32,17 @@ import functools
 import types
 import typing
 
+import dolfinx
 import leopart.cpp as _cpp
+from leopart.particles import Property
 
 if typing.TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     import numpy as np
     import numpy.typing as npt
 
-    import dolfinx
+    from leopart.forms import Expression
     from leopart.particles import Particles
     from leopart.relocate import PeriodicFacetPairing
 
@@ -43,8 +56,10 @@ class ButcherTableau:
           | b
 
     with a an s by s matrix of coefficients, and b and c vectors of s
-    coefficients. The particles carry a property for the positions at the
-    start of a step and one for the velocity at each stage.
+    coefficients. For each property that evolves, the positions among
+    them, the particles carry a property for its value at the start of a
+    step, `<name>_start`, and one for its rate of change at each stage i,
+    `<name>_rate_<i>`.
     """
 
     def __init__(self, a: npt.NDArray[np.float64], b: Sequence[float],
@@ -77,37 +92,61 @@ class ButcherTableau:
 
     @property
     def order(self) -> int:
-        """The number of stages"""
+        """The number of stages, as `num_stages`. It is the order of
+        accuracy of each predefined method, but not of every method."""
         return self._cpp_object.order
 
-    def property_name_xn(self) -> str:
-        """The name of the property of the positions at the start of a
-        step"""
-        return self._cpp_object.property_name_xn()
+    @property
+    def num_stages(self) -> int:
+        """The number of stages"""
+        return self._cpp_object.num_stages
 
-    def property_name_substep(self, substep_n: int) -> str:
-        """The name of the property of the velocity at a stage.
+    def property_name_start(self, name: str) -> str:
+        """The name of the property that holds the value of a property at
+        the start of a step.
+
+        Args:
+            name: The property that evolves, `"x"` being the positions.
+        """
+        return self._cpp_object.property_name_start(name)
+
+    def property_name_substep(self, substep_n: int, name: str) -> str:
+        """The name of the property that holds the rate of change of a
+        property at a stage, which is the velocity for the positions.
 
         Args:
             substep_n: The stage, the first being 0.
+            name: The property that evolves, `"x"` being the positions.
         """
-        return self._cpp_object.property_name_substep(substep_n)
+        return self._cpp_object.property_name_substep(substep_n, name)
 
-    def check_and_create_properties(self, particles: Particles) -> None:
+    def check_and_create_properties(self, particles: Particles,
+                                    names: Iterable[str] = ("x",)) -> None:
         """Add to the particles the properties that a step stores its data
-        in, of the value type of the positions.
+        in, of the value shape and type of the property that evolves.
+        Those that exist already are used.
 
         Args:
-            particles: The particles to advect.
+            particles: The particles.
+            names: The properties that evolve, `"x"` being the positions.
+
+        Raises:
+            ValueError: If a property to store data in is one that
+                evolves, or exists with another value shape or type. No
+                property is added.
         """
-        self._cpp_object.check_and_create_properties(particles._cpp_object)
+        self._cpp_object.check_and_create_properties(
+            particles._cpp_object, list(names))
 
 
 class LowStorageTableau:
     """A Runge-Kutta method in low-storage (2N) form: each stage s sets
-    dx = A[s] dx + dt u and x = x + B[s] dx, with u the velocity at
-    time t + c[s] dt, so the particles carry the one property dx whatever
-    the number of stages.
+    dy = A[s] dy + dt f and y = y + B[s] dy, with f the rate of change of
+    the property y at time t + c[s] dt. So for each property that evolves,
+    the positions among them, the particles carry its increment dy,
+    `<name>_increment`, whatever the number of stages, and `<name>_rate`
+    if its rate is an expression, which cannot be accumulated as it is
+    evaluated.
 
     Particles advected by one cannot be stopped at facets (the
     `stop_facets` of `leopart.Particles.relocate`): to stop particles,
@@ -120,9 +159,9 @@ class LowStorageTableau:
         """
         Args:
             order: The order of accuracy.
-            A: The coefficient of dx at each stage, a float64 array.
+            A: The coefficient of dy at each stage, a float64 array.
                 `A[0]` is stored as zero.
-            B: The coefficient of the update of the positions at each
+            B: The coefficient of the update of the property at each
                 stage, a float64 array.
             c: The time of each stage, as a fraction of the step, a
                 float64 array.
@@ -135,12 +174,12 @@ class LowStorageTableau:
 
     @property
     def A(self) -> npt.NDArray[np.float64]:
-        """The coefficient of dx at each stage, a read-only view"""
+        """The coefficient of dy at each stage, a read-only view"""
         return self._cpp_object.A
 
     @property
     def B(self) -> npt.NDArray[np.float64]:
-        """The coefficient of the update of the positions at each
+        """The coefficient of the update of the property at each
         stage, a read-only view"""
         return self._cpp_object.B
 
@@ -159,24 +198,43 @@ class LowStorageTableau:
         """The number of stages"""
         return self._cpp_object.num_stages
 
-    def property_name_dx(self) -> str:
-        """The name of the property dx"""
-        return self._cpp_object.property_name_dx()
-
-    def check_and_create_properties(self, particles: Particles) -> None:
-        """Add the property dx to the particles, with the value type and
-        size of their positions. A property that already has its name is
-        taken as dx, and a step overwrites it.
+    def property_name_increment(self, name: str) -> str:
+        """The name of the property that holds the increment dy of a
+        property.
 
         Args:
-            particles: The particles to advect.
+            name: The property that evolves, `"x"` being the positions.
+        """
+        return self._cpp_object.property_name_increment(name)
+
+    def property_name_rate(self, name: str) -> str:
+        """The name of the property that holds the rate of change of a
+        property at a stage, if it is an expression.
+
+        Args:
+            name: The property that evolves, `"x"` being the positions.
+        """
+        return self._cpp_object.property_name_rate(name)
+
+    def check_and_create_properties(self, particles: Particles,
+                                    names: Iterable[str] = ("x",),
+                                    rate_names: Iterable[str] = ()) -> None:
+        """Add to the particles the properties that a step stores its data
+        in, of the value shape and type of the property that evolves.
+        Those that exist already are used.
+
+        Args:
+            particles: The particles.
+            names: The properties that evolve, `"x"` being the positions.
+            rate_names: Those of `names` whose rate is an expression.
 
         Raises:
-            RuntimeError: If a property with the name of dx does not have
-                the value size of the positions.
-            ValueError: If it does not have their value type.
+            ValueError: If a property to store data in is one that
+                evolves, or exists with another value shape or type. No
+                property is added.
         """
-        self._cpp_object.check_and_create_properties(particles._cpp_object)
+        self._cpp_object.check_and_create_properties(
+            particles._cpp_object, list(names), list(rate_names))
 
 
 def _wrap(tableau: _cpp.ButcherTableau | _cpp.LowStorageTableau,
@@ -224,91 +282,139 @@ and `LowStorageTableau`s likewise,
 """
 
 
-@typing.overload
-def rk(mesh: dolfinx.mesh.Mesh, tree: dolfinx.geometry.BoundingBoxTree,
-       global_tree: dolfinx.geometry.BoundingBoxTree, particles: Particles,
-       tableau: ButcherTableau | LowStorageTableau,
-       velocity_callback: Callable[[float], dolfinx.fem.Function],
-       t: float, dt: float, *, periodic: PeriodicFacetPairing | None = None,
-       stop_facets: npt.NDArray[np.int32] | None = None) -> None: ...
+class RungeKutta:
+    """Advances properties y of particles together by an explicit
+    Runge-Kutta method,
 
+        dy_p/dt = f(y_p, x_p, functions of the mesh, t),
 
-@typing.overload
-def rk(particles: Particles, tableau: ButcherTableau | LowStorageTableau,
-       velocity_callback: Callable[[float], dolfinx.fem.Function],
-       relocation_callback: Callable[[Particles], typing.Any],
-       t: float, dt: float) -> None: ...
+    where the positions x may be one of the properties.
 
-
-def rk(*args, **kwargs):
-    """Advance particles one step of a Runge-Kutta method.
-
-    Called in one of two ways. With the mesh and its relocation trees,
-
-        rk(mesh, tree, global_tree, particles, tableau,
-           velocity_callback, t, dt, periodic=None, stop_facets=None)
-
-    the particles are relocated in the mesh by
-    `particles.relocate(mesh, tree, global_tree)` each time their
-    positions change. With a relocation callback,
-
-        rk(particles, tableau, velocity_callback, relocation_callback,
-           t, dt)
-
-    `relocation_callback(particles)` is called instead, which is how to
-    relocate on a mesh with a geometric dimension above the
-    topological, which `relocate` does not support, by
-    `relocate_bbox`. The callback of a `LowStorageTableau` must not
-    stop particles at facets.
-
-    Args:
-        mesh: The mesh that the particles are in.
-        tree: The mesh's relocation tree of its owned cells
-            (`leopart.relocate.create_relocation_trees`).
-        global_tree: The mesh's global relocation tree.
-        particles: The particles, with the properties of the tableau's
-            `check_and_create_properties`.
-        tableau: The method.
-        velocity_callback: The velocity at a time: a function of the
-            mesh, of the dtype of the particles' positions, with its
-            ghost values up to date.
-        relocation_callback: Relocates the particles it is given.
-        t: The time at the start of the step.
-        dt: The time step.
-        periodic: Periodic boundaries of the mesh, which the particles
-            are relocated with, the stored position at the start of the
-            step being translated with them.
-        stop_facets: Exterior facets of the mesh at which particles
-            leaving the mesh stop, at a stage or at the end of the
-            step, instead of being deleted (see
-            `leopart.Particles.relocate`). With a `ButcherTableau`
-            only.
+    The particles carry more properties for each one that evolves, which
+    the tableau names: s + 1 of them for a `ButcherTableau` of s stages,
+    and one or two for a `LowStorageTableau`. Those that exist already
+    are used, and a step overwrites them, so steppers of the same
+    particles can share them.
     """
-    # The call with a relocation callback has six arguments, and that
-    # with the mesh and its trees eight, besides the two optional ones
-    num_args = len(args) + len(kwargs.keys() - {"periodic", "stop_facets"})
-    if "relocation_callback" in kwargs or num_args == 6:
-        _rk_callback(*args, **kwargs)
-    else:
-        _rk_mesh(*args, **kwargs)
 
+    def __init__(self, particles: Particles,
+                 tableau: ButcherTableau | LowStorageTableau,
+                 rates: Mapping[str, Expression | dolfinx.fem.Function],
+                 ) -> None:
+        """
+        Args:
+            particles: The particles, to which the properties that a step
+                stores its data in are added.
+            tableau: The method.
+            rates: The rate of change of each property that evolves, by
+                the property's name, `"x"` being the positions. It is one
+                of
 
-def _velocity(callback: Callable[[float], dolfinx.fem.Function]) -> Callable:
-    return lambda t: callback(t)._cpp_object
+                - a function of the mesh, of the property's value type,
+                  evaluated as by `leopart.transfer.transfer_to_particles`:
+                  components of the property past the function's, as
+                  the third of positions in a 2D mesh, do not change;
+                - an expression that `leopart.forms.expression` compiled
+                  for `particles`, with as many components as the property
+                  and of its value type.
 
+                For a function alone, giving the function is faster than
+                an expression of it, and stores less with a
+                `LowStorageTableau`. All rates are evaluated before any
+                property changes, so their order does not matter.
 
-def _rk_callback(particles, tableau, velocity_callback, relocation_callback,
-                 t, dt) -> None:
-    _cpp.rk(particles._cpp_object, tableau._cpp_object,
-            _velocity(velocity_callback),
-            lambda _: relocation_callback(particles), t, dt)
+        Raises:
+            ValueError: If a property that a step would store its data
+                in is one that evolves, or exists with another value
+                shape or type than the property it is for.
+        """
+        self._particles = particles
+        self._tableau = tableau
+        if isinstance(tableau, LowStorageTableau):
+            tableau.check_and_create_properties(
+                particles, rates,
+                [name for name, rate in rates.items()
+                 if not isinstance(rate, dolfinx.fem.Function)])
+        else:
+            tableau.check_and_create_properties(particles, rates)
 
+        def cpp_rate(rate: Expression | dolfinx.fem.Function) -> typing.Any:
+            if isinstance(rate, dolfinx.fem.Function):
+                return rate._cpp_object
+            return lambda prop: Property(prop, particles).interpolate(rate)
 
-def _rk_mesh(mesh, tree, global_tree, particles, tableau, velocity_callback,
-             t, dt, *, periodic=None, stop_facets=None) -> None:
-    kwargs = {"periodic": None if periodic is None else periodic._cpp_object}
-    if stop_facets is not None:
-        kwargs["stop_facets"] = stop_facets
-    _cpp.rk(mesh._cpp_object, tree._cpp_object, global_tree._cpp_object,
-            particles._cpp_object, tableau._cpp_object,
-            _velocity(velocity_callback), t, dt, **kwargs)
+        self._rates = [(name, cpp_rate(rate)) for name, rate in rates.items()]
+
+    def step(self, mesh: dolfinx.mesh.Mesh,
+             tree: dolfinx.geometry.BoundingBoxTree,
+             global_tree: dolfinx.geometry.BoundingBoxTree,
+             t: float, dt: float,
+             stage_callback: Callable[[int, float], typing.Any] | None = None,
+             *, periodic: PeriodicFacetPairing | None = None,
+             stop_facets: npt.NDArray[np.int32] | None = None,
+             relocate: Callable[..., typing.Any] | None = None) -> None:
+        """Advance the properties one time step.
+
+        If the positions evolve, the particles are relocated by
+        `particles.relocate(mesh, tree, global_tree)` each time they
+        change, and otherwise not at all.
+
+        After the step, what `stage_callback` updated is as it was at the
+        last stage, and not at the end of the step.
+
+        Args:
+            mesh: The mesh that the particles are in.
+            tree: The mesh's relocation tree of its owned cells
+                (`leopart.relocate.create_relocation_trees`).
+            global_tree: The mesh's global relocation tree.
+            t: The time at the start of the step.
+            dt: The time step.
+            stage_callback: Called as `stage_callback(i, t_i)` at each
+                stage i, the first being 0, of time t_i, with the
+                particles in the state of the stage and before the rates
+                are evaluated. It updates the functions and constants
+                that the rates read, ghost values included. It must not
+                add particles.
+            periodic: Periodic boundaries of the mesh, which the
+                particles are relocated with. Of the properties, only
+                the positions are translated.
+            stop_facets: Exterior facets of the mesh at which particles
+                leaving the mesh stop, at a stage or at the end of the
+                step, instead of being deleted (see
+                `leopart.Particles.relocate`). The stages after a stop
+                take the rates where the particle stopped, and its other
+                properties go on evolving. With a `ButcherTableau` only.
+            relocate: Called as `relocate(particles, mesh, tree,
+                global_tree)` in place of `particles.relocate`.
+                `periodic` and `stop_facets` are then ignored. On a mesh
+                with a geometric dimension above the topological, which
+                `particles.relocate` does not support, give
+                `leopart.Particles.relocate_bbox`. With a
+                `LowStorageTableau` it must not stop particles at
+                facets.
+
+        Raises:
+            ValueError: If `stop_facets` is given with a
+                `LowStorageTableau`.
+        """
+        low_storage = isinstance(self._tableau, LowStorageTableau)
+        if low_storage and stop_facets is not None:
+            msg = ("A step of a LowStorageTableau cannot stop particles at "
+                   "facets: use a ButcherTableau.")
+            raise ValueError(msg)
+
+        def relocate_particles() -> None:
+            if relocate is not None:
+                relocate(self._particles, mesh, tree, global_tree)
+                return
+            # The increment of a low-storage method is a displacement, so
+            # is not translated
+            self._particles.relocate(
+                mesh, tree, global_tree, periodic=periodic,
+                translated_properties=(
+                    [] if low_storage
+                    else [self._tableau.property_name_start("x")]),
+                stop_facets=stop_facets)
+
+        _cpp.rk(self._particles._cpp_object, self._tableau._cpp_object,
+                self._rates, stage_callback, relocate_particles, t, dt)
