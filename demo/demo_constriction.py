@@ -218,33 +218,12 @@ def solve_flow():
 # $$
 rates = {"x": expression(u_h, ptcls),
          "F": expression(ufl.grad(u_h) * F_p, ptcls)}
-state = {"x": ptcls.x, "F": F_property}
-shapes = {"x": [2], "F": [2, 2]}
 
-# The fourth order Runge-Kutta method, by its Butcher tableau, with the
-# flow solved at each stage. For each of the position and the
-# deformation gradient, the particles hold its value at the start of the
-# time step and its rate of change at each stage.
+# The fourth order Runge-Kutta method advances both together. The flow
+# depends on both, so it is solved at each stage, before the rates of
+# change are evaluated.
 tableau = leopart.advect.tableaus.order4.classic()
-num_stages = len(tableau.b)
-start = {name: ptcls.add_property(f"{name}_start", shape)
-         for name, shape in shapes.items()}
-stage_rates = {name: [ptcls.add_property(f"{name}_rate_{i}", shape)
-                      for i in range(num_stages)]
-               for name, shape in shapes.items()}
-
-
-def set_state(weights, dt):
-    # Each of the position and the deformation gradient is its value at
-    # the start of the time step and the time step times a weighted sum
-    # of its rates of change at the stages. The particles then carry
-    # their properties from cell to cell and from process to process.
-    for name in rates:
-        state[name].array[:] = start[name].array + dt * sum(
-            weight * rate.array
-            for weight, rate in zip(weights, stage_rates[name]))
-    ptcls.relocate(mesh, tree, global_tree)
-
+stepper = leopart.advect.RungeKutta(ptcls, tableau, rates)
 
 # ## The balance of energy
 #
@@ -303,21 +282,25 @@ max_speed = mesh.comm.allreduce(np.linalg.norm(
     w_h.x.array[V_to_W].reshape(-1, 2), axis=1).max(), op=MPI.MAX)
 dt = cfl * h / max_speed
 
+# The power of the pressure and that dissipated by viscosity at each stage
+powers = np.zeros((tableau.num_stages, 2))
+
+
+def update_stage(i, t):
+    solve_flow()
+    powers[i] = total(pressure_power), total(viscous_power)
+
+
 t, times, centres = 0.0, [0.0], [total(moment) / total(disc_volume)]
 work, dissipated = 0.0, 0.0
 largest_drift, smallest_gap = 0.0, np.inf
 snapshot(t)
 while centres[-1] < x_leave:
-    for name in rates:
-        start[name].array[:] = state[name].array
-    for i in range(num_stages):
-        set_state(tableau.a[i, :i], dt)
-        solve_flow()
-        for name, rate in rates.items():
-            stage_rates[name][i].interpolate(rate)
-        work += dt * tableau.b[i] * total(pressure_power)
-        dissipated += dt * tableau.b[i] * total(viscous_power)
-    set_state(tableau.b, dt)
+    stepper.step(mesh, tree, global_tree, t, dt, update_stage)
+    # The energies are integrated in time by the weights of the stages
+    work_step, dissipated_step = dt * tableau.b @ powers
+    work += work_step
+    dissipated += dissipated_step
     t += dt
 
     times.append(t)
