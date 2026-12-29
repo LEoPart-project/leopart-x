@@ -162,10 +162,8 @@ solver.getPC().getFactorMatrix().setMumpsIcntl(icntl=24, ival=1)
 solver.getPC().getFactorMatrix().setMumpsIcntl(icntl=25, ival=0)
 
 
-def velocity(t=None):
-    # The velocity of the flow that the particles drive from where they
-    # are now. The flow has no memory, so the time does not enter.
-
+def solve_flow():
+    """Solve for the flow that the particles drive from where they are"""
     # From the particles to the mesh: the composition of a cell is the
     # mean of those of its particles
     leopart.transfer.transfer_to_function(C, ptcls, C_p)
@@ -184,17 +182,24 @@ def velocity(t=None):
     solver.solve(b.x.petsc_vec, w_h.x.petsc_vec)
     w_h.x.scatter_forward()
     u_h.x.array[:] = w_h.x.array[V_to_W]
-    return u_h
 
 
 # ## From the mesh to the particles
 #
 # The particles move with the flow, $\mathrm{d} x_p / \mathrm{d} t =
-# u_h(x_p)$, by the midpoint rule. Each of its two stages asks for the
-# velocity with the particles where that stage has put them, so the
-# flow is solved at each stage.
-tableau = leopart.advect.tableaus.order2.explicit_midpoint()
-tableau.check_and_create_properties(ptcls)
+# u_h(x_p)$, by the midpoint rule. At each of its two stages the flow is
+# that of the particles where the stage has put them. The first stage
+# has them where the step starts, for which the flow is solved already,
+# to choose the time step.
+stepper = leopart.advect.RungeKutta(
+    ptcls, leopart.advect.tableaus.order2.explicit_midpoint(), {"x": u_h})
+
+
+def update_flow(i, t):
+    """Solve for the flow at stage `i` of a time step, if not the first"""
+    if i > 0:
+        solve_flow()
+
 
 # The root mean square velocity, by which the benchmark is measured,
 # and the volume of the buoyant fluid on the mesh
@@ -217,7 +222,7 @@ snapshots = []
 initial_volume = integral(buoyant_volume)
 t, times, v_rms = 0.0, [], []
 while True:
-    velocity()
+    solve_flow()
     times.append(t)
     v_rms.append(np.sqrt(integral(speed_squared) / width))
     if np.isclose(t, snapshot_times[len(snapshots)]):
@@ -232,7 +237,7 @@ while True:
     max_speed = mesh.comm.allreduce(
         np.linalg.norm(u_h.x.array.reshape(-1, 2), axis=1).max(), op=MPI.MAX)
     dt = min(h / max_speed, snapshot_times[len(snapshots)] - t)
-    leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau, velocity, t, dt)
+    stepper.step(mesh, tree, global_tree, t, dt, update_flow)
     t += dt
 
 # The peak of the root mean square velocity, as the plume rises, from
