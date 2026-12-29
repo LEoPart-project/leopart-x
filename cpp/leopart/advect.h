@@ -18,7 +18,6 @@
 #include <dolfinx.h>
 
 #include <leopart/Particles.h>
-#include <leopart/common/utils.h>
 #include <leopart/transfer/interpolate.h>
 
 
@@ -26,8 +25,6 @@ namespace leopart
 {
 namespace advect
 {
-
-using leopart::utils::mdspan_t;
 
 namespace impl
 {
@@ -189,13 +186,6 @@ public:
         storage.push_back(property_name_substep(i, name));
       return storage;
     });
-  }
-
-  /// @brief Map unrolled a matrix to mdspan with shape.
-  /// @return a matrix as mdspan
-  constexpr mdspan_t<const T, 2> a_md() const
-  {
-    return mdspan_t<const T, 2>(a.data(), order, order);
   }
 
   const std::size_t order;
