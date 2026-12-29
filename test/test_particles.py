@@ -610,3 +610,95 @@ def test_float32_positions_kept_through_add_and_relocate():
     assert x_all.dtype == np.float32
     assert np.count_nonzero(np.all(x_all == x_new[0], axis=1)) \
         == mesh.comm.size
+
+
+def _from_points_data(rng, num_points, gdim, dtype):
+    """Points in and outside the unit square or cube, and values of two
+    properties that are functions of the position"""
+    x = rng.random((num_points, gdim))
+    x[::7] += 1.5
+    x = x.astype(dtype)
+    return x, {"u": np.ascontiguousarray(2.0 * x[:, :2] + 1.0),
+               "tag": np.floor(100 * x[:, 0]).astype(np.int32)}
+
+
+def _check_from_points(mesh, tree, global_tree, p, num_inside):
+    """Every point inside the mesh is a particle of one process, in its
+    cell, with its values"""
+    assert mesh.comm.allreduce(p.num_particles, op=MPI.SUM) == num_inside
+    x = p.x.array
+    assert np.all((x >= 0.0) & (x <= 1.0))
+    assert p.property("u").array.dtype == x.dtype
+    assert p.property("tag").array.dtype == np.int32
+    assert np.array_equal(p.property("u").array, 2.0 * x[:, :2] + 1.0)
+    assert np.array_equal(p.property("tag").array,
+                          np.floor(100 * x[:, 0]).astype(np.int32))
+
+    # Relocating again moves none
+    cells, ids = p.particle_to_cell.copy(), p.global_ids.copy()
+    p.relocate_bbox(mesh, tree, global_tree)
+    assert np.array_equal(p.particle_to_cell, cells)
+    assert np.array_equal(p.global_ids, ids)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
+                                       dolfinx.mesh.CellType.quadrilateral,
+                                       dolfinx.mesh.CellType.hexahedron])
+@pytest.mark.parametrize("num_cells", [1, 4])
+def test_from_points_of_one_process(dtype, cell_type, num_cells):
+    """One process passes every point and the rest none. With one cell
+    a side, some processes own no cells."""
+    tdim = dolfinx.mesh.cell_dim(cell_type)
+    create = {2: dolfinx.mesh.create_unit_square,
+              3: dolfinx.mesh.create_unit_cube}[tdim]
+    mesh = create(MPI.COMM_WORLD, *[num_cells] * tdim, cell_type=cell_type,
+                  dtype=dtype)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
+
+    x, values = _from_points_data(np.random.default_rng(5), 300, tdim, dtype)
+    num_inside = np.count_nonzero(np.all(x <= 1.0, axis=1))
+    if mesh.comm.rank != mesh.comm.size - 1:
+        x = x[:0]
+        values = {name: v[:0] for name, v in values.items()}
+
+    p = leopart.Particles.from_points(mesh, tree, global_tree, x, values)
+    _check_from_points(mesh, tree, global_tree, p, num_inside)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_from_points_of_every_process(dtype):
+    """Each process passes points of its own, anywhere in the mesh"""
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 6, 6, dtype=dtype)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
+
+    rng = np.random.default_rng(11 + mesh.comm.rank)
+    x, values = _from_points_data(rng, 100 + 10 * mesh.comm.rank, 2, dtype)
+    num_inside = mesh.comm.allreduce(
+        np.count_nonzero(np.all(x <= 1.0, axis=1)), op=MPI.SUM)
+
+    p = leopart.Particles.from_points(mesh, tree, global_tree, x, values)
+    _check_from_points(mesh, tree, global_tree, p, num_inside)
+    assert len(np.unique(np.concatenate(
+        mesh.comm.allgather(p.global_ids)))) == num_inside
+
+
+def test_from_points_without_values():
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
+    x = np.random.default_rng(mesh.comm.rank).random((50, 2))
+    p = leopart.Particles.from_points(mesh, tree, global_tree, x)
+    assert mesh.comm.allreduce(p.num_particles, op=MPI.SUM) \
+        == 50 * mesh.comm.size
+
+
+def test_from_points_rejects_bad_values():
+    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
+    x = np.full((5, 2), 0.5)
+    with pytest.raises(ValueError, match="must have shape"):
+        leopart.Particles.from_points(
+            mesh, tree, global_tree, x, {"u": np.zeros(4)})
+    with pytest.raises(TypeError, match="C-contiguous array of dtype"):
+        leopart.Particles.from_points(
+            mesh, tree, global_tree, x, {"u": np.zeros(5, dtype=np.uint16)})

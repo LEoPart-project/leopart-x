@@ -6,139 +6,80 @@
 #include "common.h"
 
 #include <leopart/advect.h>
-#include <leopart/relocate/periodic.h>
+
+#include <nanobind/stl/variant.h>
 
 namespace nb = nanobind;
 using namespace leopart_wrappers;
-using leopart::relocate::PeriodicFacetPairing;
 
 namespace
 {
-/// Declare the rk taking a relocation callback, which is the same for
-/// each kind of tableau
+/// Bind rk for particles in a mesh of geometry type T and a kind of
+/// tableau
 template <std::floating_point T, typename Tableau>
-void declare_rk_callback(nb::module_& m)
+void declare_rk(nb::module_& m)
 {
+  using Function = std::shared_ptr<const dolfinx::fem::Function<T>>;
   m.def("rk",
         [](Particles<T>& ptcls, const Tableau& tableau,
-           std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
-             velocity_callback,
-           nb::callable relocate_callback,
+           const std::vector<std::pair<
+             std::string, std::variant<Function, nb::callable>>>& rates,
+           const std::function<void(std::size_t, double)>& stage_callback,
+           const std::function<void()>& relocate,
            const double t, const double dt)
         {
-          // Pass the particles to Python by reference rather than by copy
-          auto relocate = [&relocate_callback](Particles<T>& p)
+          std::vector<std::pair<std::string, leopart::advect::Rate<T>>>
+            cpp_rates;
+          for (const auto& [name, rate] : rates)
           {
-            relocate_callback(nb::cast(&p, nb::rv_policy::reference));
-          };
+            if (const auto* u = std::get_if<Function>(&rate))
+              cpp_rates.emplace_back(name, *u);
+            else
+            {
+              // Pass the property to Python by reference rather than by
+              // copy
+              cpp_rates.emplace_back(
+                name, [f = std::get<nb::callable>(rate)](Property<T>& k)
+                { f(nb::cast(&k, nb::rv_policy::reference)); });
+            }
+          }
           leopart::advect::rk<T, double>(
-            ptcls, tableau, velocity_callback, relocate, t, dt);
+            ptcls, tableau, cpp_rates, stage_callback, relocate, t, dt);
         },
-        nb::arg("particles"), nb::arg("tableau"),
-        nb::arg("velocity_callback"), nb::arg("relocation_callback"),
+        nb::arg("particles"), nb::arg("tableau"), nb::arg("rates"),
+        nb::arg("stage_callback").none(), nb::arg("relocate"),
         nb::arg("t"), nb::arg("dt"));
-}
-
-/// Bind rk for particles in a mesh of geometry type T
-template <std::floating_point T>
-void declare_advect(nb::module_& m)
-{
-  declare_rk_callback<T, leopart::advect::Tableau<double>>(m);
-  declare_rk_callback<T, leopart::advect::LowStorageTableau<double>>(m);
-  m.def("rk",
-        [](const dolfinx::mesh::Mesh<T>& mesh,
-           const dolfinx::geometry::BoundingBoxTree<T>& tree,
-           const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-           Particles<T>& ptcls,
-           const leopart::advect::Tableau<double>& tableau,
-           std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
-             velocity_callback,
-           const double t, const double dt,
-           const PeriodicFacetPairing<T>* periodic,
-           std::optional<array_view<std::int32_t>> stop_facets)
-        {
-          if (periodic)
-          {
-            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
-                                           tableau, velocity_callback, t, dt,
-                                           *periodic, as_span(stop_facets));
-          }
-          else
-          {
-            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
-                                           tableau, velocity_callback, t, dt,
-                                           as_span(stop_facets));
-          }
-        },
-        nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
-        nb::arg("particles"), nb::arg("tableau"),
-        nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
-        nb::kw_only(), nb::arg("periodic").none() = nb::none(),
-        nb::arg("stop_facets").noconvert().none() = nb::none());
-  m.def("rk",
-        [](const dolfinx::mesh::Mesh<T>& mesh,
-           const dolfinx::geometry::BoundingBoxTree<T>& tree,
-           const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-           Particles<T>& ptcls,
-           const leopart::advect::LowStorageTableau<double>& tableau,
-           std::function<std::shared_ptr<dolfinx::fem::Function<T>>(double)>
-             velocity_callback,
-           const double t, const double dt,
-           const PeriodicFacetPairing<T>* periodic)
-        {
-          if (periodic)
-          {
-            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
-                                           tableau, velocity_callback, t, dt,
-                                           *periodic);
-          }
-          else
-          {
-            leopart::advect::rk<T, double>(mesh, tree, global_tree, ptcls,
-                                           tableau, velocity_callback, t, dt);
-          }
-        },
-        nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
-        nb::arg("particles"), nb::arg("tableau"),
-        nb::arg("velocity_callback"), nb::arg("t"), nb::arg("dt"),
-        nb::kw_only(), nb::arg("periodic").none() = nb::none());
 }
 } // namespace
 
 void leopart_wrappers::advect(nb::module_& m)
 {
-  // Advection Butcher Tableau
+  // Butcher tableau
   using Tableau = leopart::advect::Tableau<double>;
   nb::class_<Tableau>(m, "ButcherTableau")
-      .def(nb::init<std::size_t, std::vector<double>, std::vector<double>,
-                    std::vector<double>>(),
-           nb::arg("order"), nb::arg("a"), nb::arg("b"), nb::arg("c"))
       .def("__init__",
            [](Tableau* self,
               array_view<double, 2> a, const std::vector<double>& b,
               const std::vector<double>& c)
            {
-             const auto arg_shape_check = [](
-               const std::size_t i, const std::string iname,
-               const std::size_t j, const std::string jname) {
-                 if (i != j)
-                   throw std::runtime_error(iname + " shape does not match "
-                                            + jname + " shape");
-               };
-             arg_shape_check(a.shape(0), "a rows", a.shape(1), "a columns");
-             arg_shape_check(a.shape(0), "a rows", b.size(), "b length");
-             arg_shape_check(a.shape(0), "a rows", c.size(), "c length");
-
-             std::vector<double> a_vec(a.data(), a.data() + a.size());
-             const std::size_t order = b.size();
-             new (self) Tableau(order, a_vec, b, c);
+             // The Tableau is given a flattened, so cannot check its shape
+             if (a.shape(0) != a.shape(1))
+             {
+               throw std::runtime_error(
+                 "a is not square: its shape is ("
+                 + std::to_string(a.shape(0)) + ", "
+                 + std::to_string(a.shape(1)) + ")");
+             }
+             new (self) Tableau(
+               a.shape(0), std::vector<double>(a.data(), a.data() + a.size()),
+               b, c);
            },
            nb::arg("a").noconvert(), nb::arg("b"), nb::arg("c"))
       .def_prop_ro("a",
           [](const Tableau& self)
           {
             return nb::ndarray<const double, nb::numpy>(
-              self.a.data(), {self.order, self.order});
+              self.a.data(), {self.num_stages(), self.num_stages()});
           },
           nb::rv_policy::reference_internal)
       .def_prop_ro("b", vector_view(&Tableau::b),
@@ -146,13 +87,17 @@ void leopart_wrappers::advect(nb::module_& m)
       .def_prop_ro("c", vector_view(&Tableau::c),
                    nb::rv_policy::reference_internal)
       .def_ro("order", &Tableau::order)
-      .def("property_name_xn", &Tableau::property_name_xn)
+      .def_prop_ro("num_stages", &Tableau::num_stages)
+      .def("property_name_start", &Tableau::property_name_start,
+           nb::arg("name"))
       .def("property_name_substep", &Tableau::property_name_substep,
-           nb::arg("substep_n"))
+           nb::arg("substep_n"), nb::arg("name"))
       .def("check_and_create_properties",
-           &Tableau::check_and_create_properties<float>, nb::arg("particles"))
+           &Tableau::check_and_create_properties<float>,
+           nb::arg("particles"), nb::arg("names"))
       .def("check_and_create_properties",
-           &Tableau::check_and_create_properties<double>, nb::arg("particles"));
+           &Tableau::check_and_create_properties<double>,
+           nb::arg("particles"), nb::arg("names"));
 
   // Low-storage Runge-Kutta tableau
   using LowStorageTableau = leopart::advect::LowStorageTableau<double>;
@@ -177,13 +122,16 @@ void leopart_wrappers::advect(nb::module_& m)
                    nb::rv_policy::reference_internal)
       .def_ro("order", &LowStorageTableau::order)
       .def_prop_ro("num_stages", &LowStorageTableau::num_stages)
-      .def("property_name_dx", &LowStorageTableau::property_name_dx)
+      .def("property_name_increment",
+           &LowStorageTableau::property_name_increment, nb::arg("name"))
+      .def("property_name_rate", &LowStorageTableau::property_name_rate,
+           nb::arg("name"))
       .def("check_and_create_properties",
            &LowStorageTableau::check_and_create_properties<float>,
-           nb::arg("particles"))
+           nb::arg("particles"), nb::arg("names"), nb::arg("rate_names"))
       .def("check_and_create_properties",
            &LowStorageTableau::check_and_create_properties<double>,
-           nb::arg("particles"));
+           nb::arg("particles"), nb::arg("names"), nb::arg("rate_names"));
 
   // Predefined tableaus
   namespace tableaus = leopart::advect::tableaus;
@@ -220,6 +168,9 @@ void leopart_wrappers::advect(nb::module_& m)
       .def("carpenter_kennedy",
            &tableaus::low_storage::order4::carpenter_kennedy<double>);
 
-  declare_advect<float>(m);
-  declare_advect<double>(m);
+  // Runge-Kutta steps
+  declare_rk<float, Tableau>(m);
+  declare_rk<float, LowStorageTableau>(m);
+  declare_rk<double, Tableau>(m);
+  declare_rk<double, LowStorageTableau>(m);
 }

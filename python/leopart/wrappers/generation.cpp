@@ -101,6 +101,16 @@ void leopart_wrappers::generation(nb::module_& m)
   declare_generation<double>(m);
 
   // Generation functions
+  m.def("disc",
+        [](std::array<double, 2> centre, double radius, double spacing)
+        {
+          auto [x, areas]
+            = leopart::generation::disc<double>(centre, radius, spacing);
+          const std::size_t n = areas.size();
+          return std::make_tuple(as_nbarray(std::move(x), {n, 2}),
+                                 as_nbarray(std::move(areas), {n}));
+        },
+        nb::arg("centre"), nb::arg("radius"), nb::arg("spacing"));
   m.def("random_reference_tetrahedron",
         [](const std::size_t n, const std::size_t seed)
         {

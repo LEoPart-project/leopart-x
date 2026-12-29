@@ -23,9 +23,9 @@
 namespace leopart::relocate
 {
 /// Create the bounding-box trees that Particles::relocate_bbox searches,
-/// and Particles::relocate (and advect::rk) for particles whose walk
-/// fails: a tree of this process's owned cells, and a tree of every
-/// process's cells as a whole.
+/// and Particles::relocate for particles whose walk fails: a tree of
+/// this process's owned cells, and a tree of every process's cells as a
+/// whole.
 ///
 /// Purpose. Relocation searches two trees. The global tree, of one box
 /// per process around all its owned cells, gives the processes that may

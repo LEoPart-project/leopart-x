@@ -60,6 +60,65 @@ void declare_particles(nb::module_& m)
            },
            nb::arg("comm"), nb::arg("x").noconvert(),
            nb::arg("cells").noconvert())
+      .def_static(
+        "from_points",
+        [](const dolfinx::mesh::Mesh<T>& mesh,
+           const dolfinx::geometry::BoundingBoxTree<T>& tree,
+           const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
+           array_view<T, 2> px, std::optional<nb::dict> properties)
+        {
+          const std::size_t n = px.shape(0);
+          const std::size_t xdim = px.shape(1);
+          if ((xdim != 2) and (xdim != 3))
+            throw std::invalid_argument(
+              "Particle position value size expected to be 2 or 3");
+
+          // View each property's values, a C-contiguous array of one
+          // of the properties' dtypes, which sets the property's.
+          // properties keeps the arrays alive until from_points
+          // returns.
+          using NewPointProperty = Particles<T>::NewPointProperty;
+          std::vector<NewPointProperty> new_properties;
+          if (properties)
+          {
+            for (auto [key, value] : *properties)
+            {
+              if (!nb::isinstance<nb::str>(key))
+                throw nb::type_error(
+                  "Keys of properties must be property names (str)");
+              const std::string name = nb::cast<std::string>(key);
+              bool viewed = false;
+              leopart::for_each_value_type(
+                [&]<class U>()
+                {
+                  nb::ndarray<const U, nb::c_contig> a;
+                  if (viewed or !nb::try_cast(value, a, false))
+                    return;
+                  if (a.ndim() == 0 or a.shape(0) != n)
+                    throw std::invalid_argument(
+                      "Values of property \"" + name
+                      + "\" must have shape (len(x), *value_shape)");
+                  std::vector<std::size_t> shape;
+                  for (std::size_t d = 1; d < a.ndim(); ++d)
+                    shape.push_back(a.shape(d));
+                  new_properties.push_back(
+                    {name, std::move(shape),
+                     std::span<const U>(a.data(), a.size())});
+                  viewed = true;
+                });
+              if (!viewed)
+                throw nb::type_error(
+                  ("Values of property \"" + name
+                   + "\" must be a C-contiguous array of dtype "
+                   + value_type_names())
+                    .c_str());
+            }
+          }
+          return Particles<T>::from_points(mesh, tree, global_tree,
+                                           as_span(px), xdim, new_properties);
+        },
+        nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
+        nb::arg("x").noconvert(), nb::arg("properties").none() = nb::none())
       .def_prop_ro("comm",
                    [](const Particles<T>& self)
                    { return dolfinx_wrappers::MPICommWrapper(self.comm()); },

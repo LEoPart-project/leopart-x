@@ -36,7 +36,7 @@ def containment_padding(mesh: dolfinx.mesh.Mesh) -> float:
 def create_relocation_trees(mesh: dolfinx.mesh.Mesh) -> tuple[
         dolfinx.geometry.BoundingBoxTree, dolfinx.geometry.BoundingBoxTree]:
     """Create the bounding-box trees that relocation and
-    `leopart.advect.rk` search.
+    `leopart.advect.RungeKutta` search.
 
     Relocation finds the processes that may contain a point in the
     global tree, of one box per process around all its owned cells, and
@@ -83,10 +83,10 @@ def create_bbox_pointcloud(
 
 class PeriodicFacetPairing:
     """Periodic boundaries of a mesh for relocation and
-    `leopart.advect.rk`: exterior facets, each with a translation. A
-    walk leaving an owned cell through one is translated and goes on
-    from the cell beyond the paired facet, on whichever process owns
-    it.
+    `leopart.advect.RungeKutta`: exterior facets, each with a
+    translation. A walk leaving an owned cell through one is translated
+    and goes on from the cell beyond the paired facet, on whichever
+    process owns it.
 
     The pairing is of the mesh as it is now: create it again, after the
     trees, when the mesh moves or is replaced.
