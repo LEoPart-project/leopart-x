@@ -176,6 +176,26 @@ def test_low_storage_tableau_rejects_sizes_that_differ():
             2, np.array([0.0, -1.0]), np.array([1.0, 0.5]), np.array([0.0]))
 
 
+def test_butcher_tableau_from_arrays():
+    # Heun's method
+    a, b, c = np.array([[0.0, 0.0], [1.0, 0.0]]), [0.5, 0.5], [0.0, 1.0]
+    tableau = leopart.advect.ButcherTableau(a, b, c)
+    assert np.array_equal(tableau.a, a)
+    assert np.array_equal(tableau.b, b)
+    assert np.array_equal(tableau.c, c)
+
+
+@pytest.mark.parametrize(("shape", "num_b", "num_c", "match"), [
+    ((1, 4), 2, 2, "not square"),
+    ((2, 2), 3, 2, "b size 3"),
+    ((2, 2), 2, 1, "c size 1")])
+def test_butcher_tableau_rejects_shapes_that_differ(
+        shape, num_b, num_c, match):
+    with pytest.raises(RuntimeError, match=match):
+        leopart.advect.ButcherTableau(
+            np.zeros(shape), [0.0] * num_b, [0.0] * num_c)
+
+
 def test_low_storage_tableau_rejects_no_stages():
     empty = np.array([], dtype=np.float64)
     with pytest.raises(RuntimeError, match="no stages"):
