@@ -32,6 +32,11 @@ METHODS = {
     "classic": (tableaus.order4.classic(), 4),
     "kutta1901": (tableaus.order4.kutta1901(), 4),
     "ralston4": (tableaus.order4.ralston(), 4),
+    "low_storage_euler": (tableaus.low_storage.order1.forward_euler(), 1),
+    "low_storage_heun": (tableaus.low_storage.order2.heun(), 2),
+    "williamson": (tableaus.low_storage.order3.williamson(), 3),
+    "carpenter_kennedy": (
+        tableaus.low_storage.order4.carpenter_kennedy(), 4),
 }
 
 
@@ -42,11 +47,14 @@ def gather(ptcls, values):
     return values[np.argsort(ids)]
 
 
-def storage_names(ptcls, names, num_stages):
-    """The properties that a step of evolving properties stores its data
-    in"""
-    storage = [f"{name}_{suffix}" for name in names for suffix in
-               ("start", *(f"rate_{i}" for i in range(num_stages)))]
+def storage_names(ptcls, names, tableau):
+    """The properties that a step of evolving properties, by rates that
+    are expressions, stores its data in"""
+    suffixes = (
+        ("increment", "rate")
+        if isinstance(tableau, leopart.advect.LowStorageTableau)
+        else ("start", *(f"rate_{i}" for i in range(tableau.order))))
+    storage = [f"{name}_{suffix}" for name in names for suffix in suffixes]
     assert all(ptcls.property_exists(name) for name in storage)
     return storage
 
@@ -78,7 +86,7 @@ class Rotation:
         self.cos_t = dolfinx.fem.Constant(mesh, dtype(0.0))
         F = ParticleCoefficient(mesh, ptcls, "F")
         y = ParticleCoefficient(mesh, ptcls, "y")
-        self.num_stages = len(tableau.b)
+        self.tableau = tableau
         self.stepper = leopart.advect.RungeKutta(
             ptcls, tableau,
             {"x": expression(self.speed * u, ptcls),
@@ -95,7 +103,7 @@ class Rotation:
         dt = t_end / num_steps
         for n in range(num_steps):
             # Nothing that an earlier step stored is read
-            for name in storage_names(ptcls, "xFy", self.num_stages):
+            for name in storage_names(ptcls, "xFy", self.tableau):
                 ptcls.property(name).array[:] = np.nan
             self.stepper.step(self.mesh, *self.trees, n * dt, dt, self.stage)
 
@@ -119,12 +127,14 @@ def test_order_of_accuracy(method):
     assert np.all(np.log2(coarse / fine) > order - 0.25)
 
 
-def test_float32():
-    problem = Rotation(tableaus.order4.classic(), np.float32)
+@pytest.mark.parametrize("method", ["classic", "carpenter_kennedy"])
+def test_float32(method):
+    tableau, _ = METHODS[method]
+    problem = Rotation(tableau, np.float32)
     errors = problem.run(1.5, 20)
     ptcls = problem.ptcls
     assert ptcls.x.array.dtype == np.float32
-    for name in ("F", "y", *storage_names(ptcls, "xFy", 4)):
+    for name in ("F", "y", *storage_names(ptcls, "xFy", tableau)):
         assert ptcls.property(name).array.dtype == np.float32
     assert np.all(errors < 2e-5)
 
@@ -132,9 +142,11 @@ def test_float32():
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 @pytest.mark.parametrize("gdim", [2, 3])
 @pytest.mark.parametrize("periodic", [False, True])
-def test_agrees_with_rk(periodic, gdim, dtype):
-    # The positions alone, in a flow that is not linear, across periodic
-    # boundaries in x or not
+@pytest.mark.parametrize("method", ["classic", "carpenter_kennedy"])
+def test_function_and_expression_agree(method, periodic, gdim, dtype):
+    # A function as the rate of the positions, which have a third
+    # component in 2D too, and an expression of it, in a flow that is not
+    # linear, across periodic boundaries in x or not
     n = 8 if gdim == 2 else 4
     create = (dolfinx.mesh.create_unit_square if gdim == 2
               else dolfinx.mesh.create_unit_cube)
@@ -157,21 +169,25 @@ def test_agrees_with_rk(periodic, gdim, dtype):
     u.x.scatter_forward()
 
     x, cells = leopart.generation.mesh_fill(mesh, 2, seed=1)
-    tableau = tableaus.order4.classic()
+    tableau, _ = METHODS[method]
     ptcls = leopart.Particles(mesh.comm, x, cells)
-    other = leopart.Particles(mesh.comm, x, cells)
-    tableau.check_and_create_properties(other)
+    other = leopart.Particles(
+        mesh.comm, np.c_[x, np.zeros((len(x), 3 - gdim), dtype=dtype)], cells)
     stepper = leopart.advect.RungeKutta(
         ptcls, tableau, {"x": expression(u, ptcls)})
+    other_stepper = leopart.advect.RungeKutta(other, tableau, {"x": u})
+    # The one that a low-storage method needs for an expression alone
+    assert not other.property_exists("x_rate")
     x0 = gather(ptcls, ptcls.x.array)
     for _ in range(5):
         stepper.step(mesh, *trees, 0.0, 0.1, periodic=pairing)
-        leopart.advect.rk(mesh, *trees, other, tableau, lambda t: u, 0.0, 0.1,
-                          periodic=pairing)
+        other_stepper.step(mesh, *trees, 0.0, 0.1, periodic=pairing)
     x1 = gather(ptcls, ptcls.x.array)
     assert x1.shape == x0.shape
     assert np.abs(x1 - x0).max() > 0.1
-    difference = np.abs(x1 - gather(other, other.x.array))
+    x1_other = gather(other, other.x.array)
+    assert not np.any(x1_other[:, gdim:])
+    difference = np.abs(x1 - x1_other[:, :gdim])
     if periodic:
         difference[:, 0] = np.minimum(difference[:, 0], 1 - difference[:, 0])
     assert difference.max() < 100 * np.finfo(dtype).eps
@@ -353,7 +369,7 @@ def test_storage_takes_type_of_its_property():
     tableau.check_and_create_properties(ptcls, ["x", "y"])
     for name, shape, dtype in (("x", [2], np.float32),
                                ("y", [2, 3], np.float64)):
-        for storage in storage_names(ptcls, [name], 2):
+        for storage in storage_names(ptcls, [name], tableau):
             prop = ptcls.property(storage)
             assert list(prop.value_shape) == shape
             assert prop.array.dtype == dtype
@@ -361,7 +377,7 @@ def test_storage_takes_type_of_its_property():
 
 @pytest.mark.parametrize(("shape", "dtype"), [([2], np.float32),
                                               ([3], np.float64)])
-def test_unsuitable_storage_of_rk(shape, dtype):
+def test_unsuitable_storage_of_positions(shape, dtype):
     mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
     x, cells = leopart.generation.mesh_fill(mesh, 2, seed=1)
     ptcls = leopart.Particles(mesh.comm, x, cells)

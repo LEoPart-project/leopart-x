@@ -155,7 +155,7 @@ void transfer(nb::module_& m);
 /// Forms of sums over particles
 void forms(nb::module_& m);
 
-/// Runge-Kutta tableaus and advection
+/// Runge-Kutta tableaus
 void advect(nb::module_& m);
 
 /// Periodic boundaries and the trees of relocation

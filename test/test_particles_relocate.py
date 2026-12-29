@@ -472,7 +472,7 @@ def test_relocate_tolerance_is_relative_to_cell_size(cell_type, dtype,
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
 def test_relocate_rejects_manifold_mesh(dtype):
     # Triangles in 3D: a point off the surface may have reference
-    # coordinates inside a cell, so relocate and the rk calling it
+    # coordinates inside a cell, so relocate and the step calling it
     # raise, and the caller uses relocate_bbox
     import basix.ufl
     x = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
@@ -501,19 +501,16 @@ def test_relocate_rejects_manifold_mesh(dtype):
     assert mesh.comm.allreduce(ptcls.num_particles, op=MPI.SUM) \
         == mesh.comm.size
 
-    # rk relocating with relocate raises too; with a callback it takes
-    # relocate_bbox
-    tableau = leopart.advect.tableaus.order1.forward_euler()
-    tableau.check_and_create_properties(ptcls)
+    # A Runge-Kutta step relocating with relocate raises too, and it can
+    # be given relocate_bbox
     V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (3,)))
     u = dolfinx.fem.Function(V, dtype=dtype)
+    stepper = leopart.advect.RungeKutta(
+        ptcls, leopart.advect.tableaus.order1.forward_euler(), {"x": u})
     with pytest.raises(ValueError, match="relocate_bbox"):
-        leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
-                          lambda t: u, 0.0, 0.0)
-    leopart.advect.rk(
-        ptcls, tableau, lambda t: u,
-        lambda p: p.relocate_bbox(mesh, tree, global_tree),
-        0.0, 0.0)
+        stepper.step(mesh, tree, global_tree, 0.0, 0.0)
+    stepper.step(mesh, tree, global_tree, 0.0, 0.0,
+                 relocate=leopart.Particles.relocate_bbox)
     assert mesh.comm.allreduce(ptcls.num_particles, op=MPI.SUM) \
         == mesh.comm.size
 

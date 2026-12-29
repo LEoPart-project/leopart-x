@@ -82,13 +82,12 @@ def test_advect_exact_space(tableau, dtype):
             ptcls.property("idx").array.T[:] = np.arange(xp.shape[0],
                                                        dtype=np.double)
         ptcls.relocate_bbox(mesh, tree, global_tree)
-        tableau.check_and_create_properties(ptcls)
+        stepper = leopart.advect.RungeKutta(ptcls, tableau, {"x": u})
 
         t = 0.0
         for j in range(n_steps):
             t += dt
-            leopart.advect.rk(mesh, tree, global_tree, ptcls,
-                              tableau, lambda t: u, t, dt)
+            stepper.step(mesh, tree, global_tree, t, dt)
 
         idxs = ptcls.property("idx").array[:, 0].astype(int)
         l2_err = np.linalg.norm(ptcls.x.array - xp[idxs], axis=1)
@@ -152,14 +151,21 @@ def test_low_storage_tableau_check_and_create_properties(gdim, tableau, dtype):
     # One property whatever the number of stages, with the value shape and
     # dtype of the positions, and neither the start position nor the
     # stages' velocities of a ButcherTableau
-    assert not ptcls.property_exists(tableau.property_name_dx())
+    assert not ptcls.property_exists(tableau.property_name_increment("x"))
     tableau.check_and_create_properties(ptcls)
     tableau.check_and_create_properties(ptcls)
     assert not ptcls.property_exists("x_start")
     assert not ptcls.property_exists("x_rate_0")
-    dx = ptcls.property(tableau.property_name_dx())
+    assert not ptcls.property_exists(tableau.property_name_rate("x"))
+    dx = ptcls.property(tableau.property_name_increment("x"))
     assert dx.value_shape == ptcls.x.value_shape
-    assert type(dx) is type(ptcls.x)
+    assert dx.array.dtype == dtype
+
+    # The rate of change is stored if it is asked for
+    tableau.check_and_create_properties(ptcls, ["x"], ["x"])
+    rate = ptcls.property(tableau.property_name_rate("x"))
+    assert rate.value_shape == ptcls.x.value_shape
+    assert rate.array.dtype == dtype
     assert tableau.num_stages == len(tableau.A) == len(tableau.B) \
         == len(tableau.c)
 
@@ -176,14 +182,14 @@ def test_low_storage_tableau_rejects_no_stages():
         leopart.advect.LowStorageTableau(1, empty, empty, empty)
 
 
-def test_low_storage_tableau_rejects_a_register_of_another_size():
+def test_low_storage_tableau_rejects_an_increment_of_another_shape():
     mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
     xp, p2c = leopart.generation.mesh_fill(mesh, 1, seed=1)
     xp = np.c_[xp, np.zeros_like(xp[:, 0])]
     ptcls = leopart.Particles(mesh.comm, xp, p2c)
     tableau = leopart.advect.tableaus.low_storage.order2.heun()
-    ptcls.add_property(tableau.property_name_dx(), [2])
-    with pytest.raises(RuntimeError, match="value size 2"):
+    ptcls.add_property(tableau.property_name_increment("x"), [2])
+    with pytest.raises(ValueError, match="another value shape"):
         tableau.check_and_create_properties(ptcls)
 
 
@@ -200,14 +206,14 @@ def test_low_storage_tableau_takes_float64_arrays_alone():
 
 
 def test_low_storage_tableau_stores_a_zero_first_scale():
-    # The first stage does not read the register, and the tableau shows
+    # The first stage does not read the increment, and the tableau shows
     # the method that is integrated
     tableau = leopart.advect.LowStorageTableau(
         2, np.array([0.5, -1.0]), np.array([1.0, 0.5]), np.array([0.0, 1.0]))
     assert np.array_equal(tableau.A, [0.0, -1.0])
 
 
-def test_low_storage_rk_does_not_take_stop_facets():
+def test_low_storage_step_does_not_take_stop_facets():
     # A stop at a stage would be carried into the end of the step, so
     # only a ButcherTableau's step stops particles
     mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
@@ -217,33 +223,15 @@ def test_low_storage_rk_does_not_take_stop_facets():
     xp, p2c = leopart.generation.mesh_fill(mesh, 1, seed=1)
     ptcls = leopart.Particles(mesh.comm, xp, p2c)
     tableau = leopart.advect.tableaus.low_storage.order2.heun()
-    tableau.check_and_create_properties(ptcls)
-    with pytest.raises(TypeError):
-        leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
-                          lambda t: u, 0.0, 0.01,
-                          stop_facets=np.array([0], dtype=np.int32))
-
-
-def test_rk_takes_its_arguments_by_keyword():
-    mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
-    V = dolfinx.fem.functionspace(mesh, ("Lagrange", 1, (2,)))
-    u = dolfinx.fem.Function(V)
-    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
-    xp, p2c = leopart.generation.mesh_fill(mesh, 1, seed=1)
-    ptcls = leopart.Particles(mesh.comm, xp, p2c)
-    tableau = leopart.advect.tableaus.order1.forward_euler()
-    tableau.check_and_create_properties(ptcls)
-    leopart.advect.rk(
-        mesh=mesh, tree=tree, global_tree=global_tree, particles=ptcls,
-        tableau=tableau, velocity_callback=lambda t: u, t=0.0, dt=0.5)
-    leopart.advect.rk(
-        ptcls, tableau, lambda t: u, t=0.0, dt=0.5,
-        relocation_callback=lambda p: p.relocate(mesh, tree, global_tree))
+    stepper = leopart.advect.RungeKutta(ptcls, tableau, {"x": u})
+    with pytest.raises(ValueError, match="use a ButcherTableau"):
+        stepper.step(mesh, tree, global_tree, 0.0, 0.01,
+                     stop_facets=np.array([0], dtype=np.int32))
 
 
 @pytest.mark.parametrize("dtype", [np.float32, np.float64])
-def test_low_storage_step_does_not_read_the_register(dtype):
-    # The first stage scales the register by zero, so what an earlier
+def test_low_storage_step_does_not_read_the_increment(dtype):
+    # The first stage scales the increment by zero, so what an earlier
     # step, or anything else, left in it does not reach the positions:
     # not even NaN, which a product with zero would keep
     mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 8, 8, dtype=dtype)
@@ -258,10 +246,10 @@ def test_low_storage_step_does_not_read_the_register(dtype):
         xp, p2c = leopart.generation.mesh_fill(mesh, 3, seed=1)
         xp = np.c_[xp, np.zeros_like(xp[:, 0])]
         ptcls = leopart.Particles(mesh.comm, xp, p2c)
-        tableau.check_and_create_properties(ptcls)
-        ptcls.property(tableau.property_name_dx()).array[:] = fill
-        leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
-                          lambda t: u, 0.0, 0.01)
+        stepper = leopart.advect.RungeKutta(ptcls, tableau, {"x": u})
+        ptcls.property(
+            tableau.property_name_increment("x")).array[:] = fill
+        stepper.step(mesh, tree, global_tree, 0.0, 0.01)
         ids = np.argsort(ptcls.global_ids)
         positions.append(ptcls.x.array[ids].copy())
     assert np.all(np.isfinite(positions[1]))

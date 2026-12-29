@@ -3,9 +3,9 @@
 # License: GNU Lesser GPL version 3 or any later version
 # SPDX-License-Identifier:    LGPL-3.0-or-later
 
-"""One explicit Runge-Kutta step (leopart.advect.rk) in a steady cellular
-flow, with a time step of half a cell. Each stage interpolates the
-velocity and relocates every particle."""
+"""One explicit Runge-Kutta step (leopart.advect.RungeKutta) in a steady
+cellular flow, with a time step of half a cell. Each stage interpolates
+the velocity and relocates every particle."""
 
 import common
 
@@ -52,14 +52,13 @@ class RungeKutta(common.Benchmark):
     def create_particles(self, mesh, args, state):
         ptcls = common.fill_mesh(
             mesh, common.default_np_per_cell(args, DEFAULT_PPC))
-        state["tableau"].check_and_create_properties(ptcls)
+        state["stepper"] = leopart.advect.RungeKutta(
+            ptcls, state["tableau"], {"x": state["u"]})
         return ptcls
 
     def run(self, mesh, args, state):
-        u = state["u"]
-        leopart.advect.rk(
-            mesh, *state["trees"], state["ptcls"], state["tableau"],
-            lambda t: u, state["t"], state["dt"])
+        state["stepper"].step(
+            mesh, *state["trees"], state["t"], state["dt"])
         state["t"] += state["dt"]
 
     def config(self, args, state):
