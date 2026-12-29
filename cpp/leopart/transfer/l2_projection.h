@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <dolfinx.h>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -159,8 +160,11 @@ void assemble_l2_cell(mdspan_t<const U, 2> phi, mdspan_t<const T, 2> values,
 /// @param timer_name The name the timings are registered under: the
 /// whole call under the name itself, and its sections under the name
 /// followed by " pull back", " tabulate" and " assemble and solve"
-/// @throws std::runtime_error if a cell has fewer particles than basis
-/// functions, \p solve fails in a cell, or the
+/// @param cells The cells to project in, owned by this process: the
+/// DoFs of the other cells are left as they are, whatever particles
+/// those cells hold. Without it, every owned cell.
+/// @throws std::runtime_error if a cell to project in has fewer
+/// particles than basis functions, \p solve fails in a cell, or the
 /// pull-back of a particle does not converge. The DoFs of the cells
 /// before the failed cell's batch, and some of that batch's, are then
 /// already overwritten.
@@ -169,7 +173,8 @@ void transfer_to_function_l2_callback(
   std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
   const Particles<U>& pax, const Property<T>& property, Solve&& solve,
   const std::string& timer_name
-  = "leopart::transfer::transfer_to_function_l2_callback")
+  = "leopart::transfer::transfer_to_function_l2_callback",
+  std::optional<std::span<const std::int32_t>> cells = std::nullopt)
 {
   check_l2_projection<T, U>(*f->function_space(), property);
 
@@ -204,6 +209,18 @@ void transfer_to_function_l2_callback(
   const mdspan_t<double, 2> A(A_b.data(), space_dimension, space_dimension);
   const mdspan_t<double, 2> b(b_b.data(), space_dimension, block_size);
 
+  // The cells to project in, if not all of them
+  std::vector<std::uint8_t> marked;
+  if (cells)
+  {
+    marked.assign(ncells, 0);
+    for (const std::int32_t c : *cells)
+    {
+      assert(c >= 0 and c < ncells);
+      marked[c] = 1;
+    }
+  }
+
   for (std::int32_t c0 = 0; c0 < ncells;)
   {
     const std::int32_t c1 = batch.load(c0, ncells);
@@ -212,6 +229,9 @@ void transfer_to_function_l2_callback(
     timer_solve.resume();
     for (std::int32_t c = c0; c < c1; ++c)
     {
+      if (cells and !marked[c])
+        continue;
+
       // A scalar basis without derivatives has shape (number of
       // particles, space_dimension)
       const std::int32_t q0 = batch.begin(c);
@@ -266,18 +286,23 @@ void transfer_to_function_l2_callback(
 /// @param f The finite element function
 /// @param pax The particles collection
 /// @param property The property data to be transferred
-/// @throws std::runtime_error if a cell's particles do not determine
-/// its DoFs: too few of them, or a degenerate layout. Some cells' DoFs
-/// are then already overwritten (see transfer_to_function_l2_callback).
+/// @param cells The cells to project in, owned by this process: the
+/// DoFs of the other cells are left as they are. Without it, every
+/// owned cell.
+/// @throws std::runtime_error if the particles of a cell to project in
+/// do not determine its DoFs: too few of them, or a degenerate layout.
+/// Some cells' DoFs are then already overwritten (see
+/// transfer_to_function_l2_callback).
 template <std::floating_point T, std::floating_point U = T>
 void transfer_to_function(
   std::shared_ptr<dolfinx::fem::Function<T, std::type_identity_t<U>>> f,
-  const Particles<U>& pax, const Property<T>& property)
+  const Particles<U>& pax, const Property<T>& property,
+  std::optional<std::span<const std::int32_t>> cells = std::nullopt)
 {
   transfer_to_function_l2_callback<T, U>(
     f, pax, property, [](mdspan_t<double, 2> A, mdspan_t<double, 2> b)
     { return leopart::math::cholesky_solve(A, b); },
-    "leopart::transfer::transfer_to_function");
+    "leopart::transfer::transfer_to_function", cells);
 }
 
 /// Transfer the provided particle property data to the finite element
