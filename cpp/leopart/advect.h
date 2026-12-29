@@ -6,7 +6,10 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
+#include <memory>
 #include <ranges>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -16,6 +19,7 @@
 
 #include <leopart/Particles.h>
 #include <leopart/common/utils.h>
+#include <leopart/transfer/interpolate.h>
 
 
 namespace leopart
@@ -510,6 +514,212 @@ LowStorageTableau<T> carpenter_kennedy()
 } // end namespace low_storage
 
 } // end namespace tableaus
+
+/// The rate of change of a property of the particles: a function on the
+/// mesh, evaluated as by transfer::transfer_to_particles(), or a callback
+/// that sets the property it is given to the rate at each particle
+///
+/// @tparam T Value type of the property, of the positions and of the
+/// mesh geometry
+template <std::floating_point T>
+using Rate = std::variant<std::shared_ptr<const dolfinx::fem::Function<T>>,
+                          std::function<void(Property<T>&)>>;
+
+namespace impl
+{
+/// The property of a name, "x" being the positions
+template <std::floating_point T>
+Property<T>& evolving_property(Particles<T>& ptcls, const std::string& name)
+{
+  return name == "x" ? ptcls.x() : ptcls.property(name);
+}
+
+/// Set a property to a rate of change at each particle
+template <std::floating_point T>
+void evaluate_rate(const Particles<T>& ptcls, const Rate<T>& f,
+                   Property<T>& k)
+{
+  if (const auto* u = std::get_if<0>(&f))
+    transfer::transfer_to_particles<T, T>(ptcls, k, *u);
+  else
+    std::get<1>(f)(k);
+}
+
+/// Set y = y_n + dt sum_i w_i k_i over the stages whose weight is not
+/// zero, a value at a time, so that no array of the particles' size is
+/// allocated
+template <std::floating_point T, std::floating_point S>
+void set_state(Property<T>& y, const Property<T>& y_n,
+               const std::vector<const Property<T>*>& k,
+               std::span<const S> w, const S dt)
+{
+  std::vector<std::span<const T>> k_data;
+  std::vector<T> weights;
+  for (std::size_t i = 0; i < w.size(); ++i)
+  {
+    if (w[i] != 0)
+    {
+      k_data.push_back(k[i]->data());
+      weights.push_back(static_cast<T>(dt * w[i]));
+    }
+  }
+  std::span<const T> start = y_n.data();
+  std::span<T> values = y.data();
+  for (std::size_t j = 0; j < values.size(); ++j)
+  {
+    T sum = 0;
+    for (std::size_t i = 0; i < k_data.size(); ++i)
+      sum += weights[i] * k_data[i][j];
+    values[j] = start[j] + sum;
+  }
+}
+} // namespace impl
+
+/// Advance properties y of the particles together one step of an
+/// explicit Runge-Kutta method,
+///
+///   dy/dt = f(y, t),
+///
+/// where the positions may be one of the properties. All the rates of a
+/// stage are evaluated before any property changes.
+///
+/// @tparam T Value type of the properties, of the positions and of the
+/// mesh geometry
+/// @tparam S Value type of the tableau's coefficients and of time
+/// @param ptcls The particles, whose properties include those of
+/// Tableau::check_and_create_properties() for the names of \p rates
+/// @param tableau The Runge-Kutta method
+/// @param rates The name of each property that evolves, "x" being the
+/// positions, and its rate of change
+/// @param stage_callback Called with each stage and its time before its
+/// rates are evaluated, to update what they read. It may be empty.
+/// @param relocate Relocates the particles, each time their positions
+/// change. It translates the property_name_start("x") of the tableau with
+/// particles that cross a periodic boundary.
+/// @param t Time at the start of the step
+/// @param dt Time step
+/// @throws std::out_of_range if a property does not exist
+/// @throws std::invalid_argument if a property's value type is not T
+template <std::floating_point T, std::floating_point S>
+void rk(Particles<T>& ptcls, const Tableau<S>& tableau,
+        const std::vector<std::pair<std::string, Rate<T>>>& rates,
+        const std::function<void(std::size_t, S)>& stage_callback,
+        const std::function<void(Particles<T>&)>& relocate,
+        const S t, const S dt)
+{
+  dolfinx::common::Timer timer("leopart::advect::rk");
+
+  const std::size_t num_stages = tableau.order;
+  std::span<const S> a(tableau.a);
+  std::span<const S> b(tableau.b);
+  std::span<const S> c(tableau.c);
+  const bool moves = std::ranges::any_of(
+    rates, [](const auto& rate) { return rate.first == "x"; });
+
+  const auto y = [&](const std::string& name) -> Property<T>&
+  { return impl::evolving_property(ptcls, name); };
+  const auto y_n = [&](const std::string& name) -> Property<T>&
+  { return ptcls.property(tableau.property_name_start(name)); };
+  const auto k = [&](const std::string& name, std::size_t s) -> Property<T>&
+  { return ptcls.property(tableau.property_name_substep(s, name)); };
+
+  // Set y = y_n + dt sum_i w_i k_i for every property
+  const auto set_state = [&](std::span<const S> w)
+  {
+    for (const auto& [name, f] : rates)
+    {
+      std::vector<const Property<T>*> k_i;
+      for (std::size_t i = 0; i < w.size(); ++i)
+        k_i.push_back(&k(name, i));
+      impl::set_state<T, S>(y(name), y_n(name), k_i, w, dt);
+    }
+    if (moves)
+      relocate(ptcls);
+  };
+
+  // y_n = y
+  for (const auto& [name, f] : rates)
+    std::ranges::copy(y(name).data(), y_n(name).data().begin());
+
+  for (std::size_t s = 0; s < num_stages; ++s)
+  {
+    // y = y_n + dt sum_{i<s} a_si k_i
+    if (s > 0)
+      set_state(a.subspan(s * num_stages, s));
+
+    // k_s = f(y, t + c_s dt)
+    if (stage_callback)
+      stage_callback(s, t + c[s] * dt);
+    for (const auto& [name, f] : rates)
+      impl::evaluate_rate(ptcls, f, k(name, s));
+  }
+
+  // y_{n+1} = y_n + dt sum_i b_i k_i
+  set_state(b);
+}
+
+/// As the rk() of a Tableau, by a method in low-storage form
+///
+/// @param ptcls The particles, whose properties include those of
+/// LowStorageTableau::check_and_create_properties() for the names of
+/// \p rates, those whose rate is a callback being its `rate_names`
+/// @param relocate As for a Tableau, except that no property is
+/// translated, the increment being a displacement, and that it must not
+/// stop particles at facets (see LowStorageTableau)
+template <std::floating_point T, std::floating_point S>
+void rk(Particles<T>& ptcls, const LowStorageTableau<S>& tableau,
+        const std::vector<std::pair<std::string, Rate<T>>>& rates,
+        const std::function<void(std::size_t, S)>& stage_callback,
+        const std::function<void(Particles<T>&)>& relocate,
+        const S t, const S dt)
+{
+  dolfinx::common::Timer timer("leopart::advect::rk");
+
+  const bool moves = std::ranges::any_of(
+    rates, [](const auto& rate) { return rate.first == "x"; });
+
+  const auto y = [&](const std::string& name) -> Property<T>&
+  { return impl::evolving_property(ptcls, name); };
+  const auto dy = [&](const std::string& name) -> Property<T>&
+  { return ptcls.property(tableau.property_name_increment(name)); };
+
+  for (std::size_t s = 0; s < tableau.num_stages(); ++s)
+  {
+    if (stage_callback)
+      stage_callback(s, t + tableau.c[s] * dt);
+
+    // dy = A_s dy + dt f(y, t + c_s dt)
+    const T A_s = static_cast<T>(tableau.A[s]);
+    const T h = static_cast<T>(dt);
+    for (const auto& [name, f] : rates)
+    {
+      if (const auto* u = std::get_if<0>(&f))
+      {
+        transfer::accumulate_to_particles<T, T>(ptcls, dy(name), A_s, h, *u);
+        continue;
+      }
+      Property<T>& k = ptcls.property(tableau.property_name_rate(name));
+      impl::evaluate_rate(ptcls, f, k);
+      std::span<const T> rate = k.data();
+      std::span<T> increment = dy(name).data();
+      // What an earlier step left is not read, as it may be NaN
+      for (std::size_t j = 0; j < increment.size(); ++j)
+        increment[j] = (A_s == 0 ? T(0) : A_s * increment[j]) + h * rate[j];
+    }
+
+    // y = y + B_s dy
+    const T B_s = static_cast<T>(tableau.B[s]);
+    for (const auto& [name, f] : rates)
+    {
+      std::span<const T> increment = dy(name).data();
+      std::span<T> values = y(name).data();
+      for (std::size_t j = 0; j < values.size(); ++j)
+        values[j] += B_s * increment[j];
+    }
+    if (moves)
+      relocate(ptcls);
+  }
+}
 
 } // namespace advect
 } // namespace leopart

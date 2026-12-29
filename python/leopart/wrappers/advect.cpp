@@ -7,8 +7,51 @@
 
 #include <leopart/advect.h>
 
+#include <nanobind/stl/variant.h>
+
 namespace nb = nanobind;
 using namespace leopart_wrappers;
+
+namespace
+{
+/// Bind rk for particles in a mesh of geometry type T and a kind of
+/// tableau
+template <std::floating_point T, typename Tableau>
+void declare_rk(nb::module_& m)
+{
+  using Function = std::shared_ptr<const dolfinx::fem::Function<T>>;
+  m.def("rk",
+        [](Particles<T>& ptcls, const Tableau& tableau,
+           const std::vector<std::pair<
+             std::string, std::variant<Function, nb::callable>>>& rates,
+           const std::function<void(std::size_t, double)>& stage_callback,
+           const std::function<void()>& relocate,
+           const double t, const double dt)
+        {
+          std::vector<std::pair<std::string, leopart::advect::Rate<T>>>
+            cpp_rates;
+          for (const auto& [name, rate] : rates)
+          {
+            if (const auto* u = std::get_if<Function>(&rate))
+              cpp_rates.emplace_back(name, *u);
+            else
+            {
+              // Pass the property to Python by reference rather than by
+              // copy
+              cpp_rates.emplace_back(
+                name, [f = std::get<nb::callable>(rate)](Property<T>& k)
+                { f(nb::cast(&k, nb::rv_policy::reference)); });
+            }
+          }
+          leopart::advect::rk<T, double>(
+            ptcls, tableau, cpp_rates, stage_callback,
+            [&relocate](Particles<T>&) { relocate(); }, t, dt);
+        },
+        nb::arg("particles"), nb::arg("tableau"), nb::arg("rates"),
+        nb::arg("stage_callback").none(), nb::arg("relocate"),
+        nb::arg("t"), nb::arg("dt"));
+}
+} // namespace
 
 void leopart_wrappers::advect(nb::module_& m)
 {
@@ -130,4 +173,10 @@ void leopart_wrappers::advect(nb::module_& m)
   low_storage_module.def_submodule("order4")
       .def("carpenter_kennedy",
            &tableaus::low_storage::order4::carpenter_kennedy<double>);
+
+  // Runge-Kutta steps
+  declare_rk<float, Tableau>(m);
+  declare_rk<float, LowStorageTableau>(m);
+  declare_rk<double, Tableau>(m);
+  declare_rk<double, LowStorageTableau>(m);
 }

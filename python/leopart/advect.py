@@ -34,7 +34,7 @@ import typing
 
 import dolfinx
 import leopart.cpp as _cpp
-from leopart.transfer import accumulate_to_particles, transfer_to_particles
+from leopart.particles import Property
 
 if typing.TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -43,7 +43,7 @@ if typing.TYPE_CHECKING:
     import numpy.typing as npt
 
     from leopart.forms import Expression
-    from leopart.particles import Particles, Property
+    from leopart.particles import Particles
     from leopart.relocate import PeriodicFacetPairing
 
 
@@ -324,32 +324,20 @@ class RungeKutta:
         """
         self._particles = particles
         self._tableau = tableau
-        self._rates = dict(rates)
-        self._properties = {
-            name: particles.x if name == "x" else particles.property(name)
-            for name in self._rates}
-
         if isinstance(tableau, LowStorageTableau):
-            rate_names = [name for name, rate in self._rates.items()
-                          if not isinstance(rate, dolfinx.fem.Function)]
             tableau.check_and_create_properties(
-                particles, self._rates, rate_names)
-            self._increments = {
-                name: particles.property(tableau.property_name_increment(name))
-                for name in self._rates}
-            self._stage_rate = {
-                name: particles.property(tableau.property_name_rate(name))
-                for name in rate_names}
+                particles, rates,
+                [name for name, rate in rates.items()
+                 if not isinstance(rate, dolfinx.fem.Function)])
         else:
-            tableau.check_and_create_properties(particles, self._rates)
-            self._start = {
-                name: particles.property(tableau.property_name_start(name))
-                for name in self._rates}
-            self._stage_rates = {
-                name: [
-                    particles.property(tableau.property_name_substep(i, name))
-                    for i in range(tableau.order)]
-                for name in self._rates}
+            tableau.check_and_create_properties(particles, rates)
+
+        def cpp_rate(rate: Expression | dolfinx.fem.Function) -> typing.Any:
+            if isinstance(rate, dolfinx.fem.Function):
+                return rate._cpp_object
+            return lambda prop: Property(prop, particles).interpolate(rate)
+
+        self._rates = [(name, cpp_rate(rate)) for name, rate in rates.items()]
 
     def step(self, mesh: dolfinx.mesh.Mesh,
              tree: dolfinx.geometry.BoundingBoxTree,
@@ -410,8 +398,6 @@ class RungeKutta:
             raise ValueError(msg)
 
         def relocate_particles() -> None:
-            if "x" not in self._properties:
-                return
             if relocate is not None:
                 relocate(self._particles, mesh, tree, global_tree)
                 return
@@ -424,75 +410,5 @@ class RungeKutta:
                     else [self._tableau.property_name_start("x")]),
                 stop_facets=stop_facets)
 
-        with dolfinx.common.Timer("leopart::advect::RungeKutta"):
-            advance = (self._step_low_storage if low_storage
-                       else self._step_butcher)
-            advance(t, dt, stage_callback, relocate_particles)
-
-    def _evaluate(self, name: str, prop: Property) -> None:
-        """Set a property to the rate of change of the property of a
-        name"""
-        rate = self._rates[name]
-        if isinstance(rate, dolfinx.fem.Function):
-            transfer_to_particles(self._particles, prop, rate)
-        else:
-            prop.interpolate(rate)
-
-    # In the steps below views of the properties do not survive
-    # relocation, so none is kept, and the weights are Python floats, as
-    # the product of a NumPy scalar and a float32 array would be float64
-
-    def _step_butcher(
-            self, t: float, dt: float,
-            stage_callback: Callable[[int, float], typing.Any] | None,
-            relocate: Callable[[], None]) -> None:
-        def set_state(weights: npt.NDArray[np.float64]) -> None:
-            """Set each property to its value at the start of the step
-            plus dt times a weighted sum of its rates"""
-            for name, prop in self._properties.items():
-                values = prop.array
-                values[:] = self._start[name].array
-                for weight, rate in zip(weights, self._stage_rates[name]):
-                    if weight != 0:
-                        values += float(dt * weight) * rate.array
-            relocate()
-
-        for name, prop in self._properties.items():
-            self._start[name].array[:] = prop.array
-        tableau = self._tableau
-        for i in range(tableau.order):
-            if i > 0:
-                set_state(tableau.a[i, :i])
-            if stage_callback is not None:
-                stage_callback(i, t + float(tableau.c[i]) * dt)
-            for name in self._rates:
-                self._evaluate(name, self._stage_rates[name][i])
-        set_state(tableau.b)
-
-    def _step_low_storage(
-            self, t: float, dt: float,
-            stage_callback: Callable[[int, float], typing.Any] | None,
-            relocate: Callable[[], None]) -> None:
-        tableau = self._tableau
-        for i in range(tableau.num_stages):
-            if stage_callback is not None:
-                stage_callback(i, t + float(tableau.c[i]) * dt)
-            A, B = float(tableau.A[i]), float(tableau.B[i])
-            for name, rate in self._rates.items():
-                increment = self._increments[name]
-                if name not in self._stage_rate:
-                    accumulate_to_particles(
-                        self._particles, increment, A, dt, rate)
-                    continue
-                stage_rate = self._stage_rate[name]
-                self._evaluate(name, stage_rate)
-                values = increment.array
-                # What an earlier step left is not read, as it may be NaN
-                if A == 0:
-                    values[:] = 0
-                else:
-                    values *= A
-                values += float(dt) * stage_rate.array
-            for name, prop in self._properties.items():
-                prop.array += B * self._increments[name].array
-            relocate()
+        _cpp.rk(self._particles._cpp_object, self._tableau._cpp_object,
+                self._rates, stage_callback, relocate_particles, t, dt)
