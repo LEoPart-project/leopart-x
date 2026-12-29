@@ -360,7 +360,7 @@ TABLEAUS = [leopart.advect.tableaus.order1.forward_euler(),
 @pytest.mark.parametrize("tableau", TABLEAUS)
 @pytest.mark.parametrize("cell_type", [dolfinx.mesh.CellType.triangle,
                                        dolfinx.mesh.CellType.tetrahedron])
-def test_rk_crosses_periodic_facets(cell_type, tableau, dtype):
+def test_runge_kutta_crosses_periodic_facets(cell_type, tableau, dtype):
     # In a constant velocity on a domain periodic in every direction,
     # particles cross the boundaries, some at its corners, at stages and
     # at the ends of steps, and none is lost: each is where the exact
@@ -383,7 +383,7 @@ def test_rk_crosses_periodic_facets(cell_type, tableau, dtype):
     ptcls = leopart.Particles(comm, x, cells)
     start = by_id(comm, ptcls, ptcls.x.array.copy())
     num_particles = comm.allreduce(ptcls.num_particles, op=MPI.SUM)
-    tableau.check_and_create_properties(ptcls)
+    stepper = leopart.advect.RungeKutta(ptcls, tableau, {"x": u})
 
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
     facets, translations = periodic_facets(mesh, axes, length)
@@ -392,9 +392,8 @@ def test_rk_crosses_periodic_facets(cell_type, tableau, dtype):
 
     dt, num_steps = 0.5 / n, 2 * n + 1
     for step in range(num_steps):
-        leopart.advect.rk(mesh, tree, global_tree, ptcls, tableau,
-                          lambda t: u, step * dt, dt,
-                          periodic=periodic)
+        stepper.step(mesh, tree, global_tree, step * dt, dt,
+                     periodic=periodic)
 
     assert comm.allreduce(ptcls.num_particles, op=MPI.SUM) == num_particles
     assert all_ranks(comm, check_particles_in_their_cells(mesh, ptcls))
