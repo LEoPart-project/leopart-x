@@ -29,7 +29,8 @@
 #
 # The mesh is fixed and fits the walls of the channel. The particles are
 # the disc: each is a piece of it, of volume $V_p$, that carries its
-# position $x_p$ and its deformation gradient $F_p$ from cell to cell.
+# position $x_p$ and its deformation gradient $F_p$ from cell to cell,
+# and acts on the fluid over the whole of its deformed shape.
 # The velocity is continuous across the surface of the disc, so the
 # fluid does not slip over it, and vanishes at the walls, so a film of
 # fluid stays between them and the disc.
@@ -76,12 +77,13 @@ x_start, x_enter, x_leave = -2.5, -2.0, 2.0
 # relative to the side of a square, and the time step relative to the
 # time that the fastest fluid takes to cross one.
 #
-# The particles are many, since the disc is stretched and the triangles
-# are thin in the throat, and the sum over the particles that gives the
-# force of the disc needs several in each triangle there. Refining the
-# mesh does not make up for too few.
+# The force of the disc is a sum over points of it, and needs several in
+# each triangle. The triangles are thin in the throat, and the disc is
+# stretched there, which moves its particles apart. So each particle is
+# spread over its shape, by this number of points along each edge.
 n = 12
-particle_spacing = 1 / 24
+particle_spacing = 1 / 12
+points_per_edge = 2
 cfl = 0.25
 
 
@@ -119,7 +121,9 @@ ptcls = leopart.Particles.from_points(
 pprint("Number of particles:",
        mesh.comm.allreduce(ptcls.num_particles, op=MPI.SUM), rank=0)
 
-# The deformation gradient of each particle. The disc starts undeformed.
+# The volume of each particle, and its deformation gradient. The disc
+# starts undeformed.
+volume_property = ptcls.property("volume")
 F_property = ptcls.add_property("F", [2, 2])
 F_property.array[:] = np.eye(2)
 
@@ -129,6 +133,21 @@ dp = leopart.forms.particle_measure(mesh, ptcls)
 volume = ParticleCoefficient(mesh, ptcls, "volume")
 F_p = ParticleCoefficient(mesh, ptcls, "F")
 x = ufl.SpatialCoordinate(mesh)
+
+# ## The shapes of the particles
+#
+# Each particle starts as a square of its volume, with the edges
+# $V_p^{1/2} I$, and deforms to a parallelogram with the edges
+# $V_p^{1/2} F_p$. Its $m$ points $x_{pq}$ are spread evenly over that.
+# They are particles too, and carry the deformation gradient of theirs
+# and an equal share $V_p / m$ of its volume.
+subparticles = leopart.subparticles.SubParticles(ptcls, points_per_edge)
+points = subparticles.points
+volume_q_property = points.add_property("volume", ())
+F_q_property = points.add_property("F", [2, 2])
+dq = leopart.forms.particle_measure(mesh, points)
+volume_q = ParticleCoefficient(mesh, points, "volume")
+F_q = ParticleCoefficient(mesh, points, "F")
 
 # ## The flow
 #
@@ -183,21 +202,38 @@ solver.getPC().setFactorSolverType("mumps")
 
 # ## From the particles to the mesh
 #
-# The force of the disc on the flow is a sum over the particles,
+# The force of the disc on the flow is a sum over the points of the
+# particles,
 #
 # $$
 #   f(v) = -\int_\Omega \sigma_e : \nabla v \, \mathrm{d}x
-#   \approx -\sum_p V_p \, G (F_p F_p^T - I) : \nabla v(x_p),
+#   \approx -\sum_p \sum_q \frac{V_p}{m} \,
+#   G (F_p F_p^T - I) : \nabla v(x_{pq}),
 # $$
 #
 # over the disc $\Omega$ as it is now.
-sigma_e = G * (F_p * F_p.T - ufl.Identity(2))
-force = form(-volume * ufl.inner(sigma_e, ufl.grad(v)) * dp)
+sigma_e = G * (F_q * F_q.T - ufl.Identity(2))
+force = form(-volume_q * ufl.inner(sigma_e, ufl.grad(v)) * dq)
+
+
+def place_points():
+    # Spread the points over the shapes of the particles as they are now.
+    # They take their properties before they are relocated, since that
+    # may move them to other processes than their particles. A point past
+    # a wall stops at it.
+    edges = np.sqrt(volume_property.array)[:, None, None] * F_property.array
+    subparticles.place(edges)
+    parent = points.property("parent_index").array
+    volume_q_property.array[:] = (
+        volume_property.array[parent] / points_per_edge**2)
+    F_q_property.array[:] = F_property.array[parent]
+    points.relocate(mesh, tree, global_tree, stop_facets=wall_facets)
 
 
 def solve_flow():
     # The flow that the pressure drop and the disc drive, with the
     # particles where they are now
+    place_points()
     b.x.array[:] = 0.0
     dolfinx.fem.assemble_vector(b.x.array, L)
     leopart.forms.assemble_vector(b.x.array, force)
@@ -210,18 +246,23 @@ def solve_flow():
 
 # ## From the mesh to the particles
 #
-# The particles move with the flow and deform by its gradient,
+# The particles move with the flow and deform by the mean of its gradient
+# over their points,
 #
 # $$
 #   \frac{\mathrm{d} x_p}{\mathrm{d} t} = u_h(x_p), \qquad
-#   \frac{\mathrm{d} F_p}{\mathrm{d} t} = \nabla u_h(x_p) \, F_p.
+#   \frac{\mathrm{d} F_p}{\mathrm{d} t} =
+#   \left( \frac{1}{m} \sum_q \nabla u_h(x_{pq}) \right) F_p.
 # $$
-rates = {"x": expression(u_h, ptcls),
-         "F": expression(ufl.grad(u_h) * F_p, ptcls)}
+grad_u_property = ptcls.add_property("grad u", [2, 2])
+grad_u_q_property = points.add_property("grad u", [2, 2])
+new_grad_u = expression(ufl.grad(u_h), points)
+grad_u_p = ParticleCoefficient(mesh, ptcls, "grad u")
+rates = {"x": expression(u_h, ptcls), "F": expression(grad_u_p * F_p, ptcls)}
 
 # The fourth order Runge-Kutta method advances both together. The flow
-# depends on both, so it is solved at each stage, before the rates of
-# change are evaluated.
+# depends on both, so it is solved at each stage, and its gradient
+# averaged, before the rates of change are evaluated.
 tableau = leopart.advect.tableaus.order4.classic()
 stepper = leopart.advect.RungeKutta(ptcls, tableau, rates)
 
@@ -238,8 +279,9 @@ stepper = leopart.advect.RungeKutta(ptcls, tableau, rates)
 # $$
 #
 # The discretisation in space keeps this balance exactly, by the choice
-# $v = u_h$ and since $\nabla \cdot u_h = 0$ at the particles, so what is
-# left over is the error of the time stepping.
+# $v = u_h$, since the force and the rate of $F_p$ are sums over the same
+# points, and since $\nabla \cdot u_h = 0$ at each. What is left over is
+# the error of the time stepping.
 eps_h = ufl.sym(ufl.grad(u_h))
 pressure_power = dolfinx.fem.form(
     -end_pressure * ufl.inner(normal, u_h) * ufl.ds)
@@ -288,6 +330,8 @@ powers = np.zeros((tableau.num_stages, 2))
 
 def update_stage(i, t):
     solve_flow()
+    grad_u_q_property.interpolate(new_grad_u)
+    subparticles.average(grad_u_q_property, grad_u_property)
     powers[i] = total(pressure_power), total(viscous_power)
 
 
@@ -316,10 +360,11 @@ while centres[-1] < x_leave:
         snapshot(t)
 
 # The time between the two points converges as the mesh and the
-# particles are refined together. With particles h / 24 apart, 8, 12, 16
-# and 24 squares across the channel give 18.24, 18.36, 18.37 and 18.36.
-# On 24 squares, particles h / 8, h / 12, h / 16, h / 24 and h / 32 apart
-# give 17.82, 18.14, 18.28, 18.36 and 18.38.
+# particles are refined together. With particles h / 12 apart, 8, 12, 16
+# and 24 squares across the channel give 18.20, 18.35, 18.37 and 18.36.
+# On 24 squares, particles h / 6, h / 8, h / 12, h / 16 and h / 24 apart
+# give 18.15, 18.28, 18.36, 18.38 and 18.38. On 12 squares, one point for
+# each particle in place of 2 x 2 gives 18.13, and 3 x 3 give 18.36.
 transit_time = np.interp(x_leave, centres, times) - np.interp(
     x_enter, centres, times)
 imbalance = abs(work - dissipated - total(elastic)) / work
@@ -341,11 +386,11 @@ if mesh.comm.rank == 0:
         for side in (-1, 1):
             ax.fill_between(x_wall, side * wall(x_wall),
                             side * 1.1 * half_width, color="0.6")
-        points = ax.scatter(*data[:, :2].T, c=data[:, 2], s=1,
-                            vmin=0.0, vmax=vmax)
+        dots = ax.scatter(*data[:, :2].T, c=data[:, 2], s=4,
+                          vmin=0.0, vmax=vmax)
         ax.set(xlim=(-3.2, 3.2), ylim=(-1.1, 1.1), aspect="equal",
                title=f"t = {t:.1f}")
-    fig.colorbar(points, ax=axes[:, 0], location="left",
+    fig.colorbar(dots, ax=axes[:, 0], location="left",
                  label="Elastic energy density")
     axes[-1, -1].plot(centres, np.gradient(centres, times))
     axes[-1, -1].set(xlabel="Centre of the disc", ylabel="Speed of the disc",
