@@ -28,51 +28,50 @@
 
 namespace leopart::subparticles
 {
-/// The domains of particles: the piece of material that each particle
-/// stands for, a parallelogram or parallelepiped centred on it, with
-/// points spread over it.
+/// Points spread over the shapes of particles: the piece of material that
+/// each particle stands for, a parallelogram or parallelepiped centred on it.
 ///
 /// The points are themselves particles, points(), so that sums over them
 /// are assembled, and functions evaluated at them, as for any particles.
-/// place() puts them over the domains, and average() takes a property of
+/// place() puts them over the shapes, and average() takes a property of
 /// the points back to the particles. What is done in between, such as
 /// giving the points their properties and relocating them, is done with
 /// points() itself.
 ///
 /// @tparam T Value type of the positions
 template <std::floating_point T>
-class ParticleDomains
+class SubParticles
 {
 public:
-  /// Create the domains' points, of which there are none until place().
+  /// There are no points until place().
   /// Collective over particles->comm().
   /// @param particles The particles
   /// @param points_per_edge The number n of points along each edge of a
-  /// domain, which has n^d points for d edges
+  /// shape, which has n^d points for d edges
   /// @throws std::invalid_argument if \p points_per_edge is not positive
-  ParticleDomains(std::shared_ptr<const Particles<T>> particles,
-                  int points_per_edge)
+  SubParticles(std::shared_ptr<const Particles<T>> particles,
+               int points_per_edge)
     : _particles(particles), _points_per_edge(points_per_edge),
       _points(std::make_shared<Particles<T>>(
         particles->comm(), std::span<const T>(),
         std::span<const std::int32_t>(), particles->x().value_size()))
   {
     if (points_per_edge < 1)
-      throw std::invalid_argument("A domain needs a point along each edge");
+      throw std::invalid_argument("A shape needs a point along each edge");
     _parent_rank
       = _points->template add_property<std::int32_t>("parent_rank", {});
     _parent_index
       = _points->template add_property<std::int32_t>("parent_index", {});
   }
 
-  /// The points, the same object for the lifetime of the domains. The
+  /// The points, the same object for the lifetime of this one. The
   /// properties "parent_rank" and "parent_index" are the process and the
   /// local index that the particle of each point had at the last
   /// place().
   std::shared_ptr<Particles<T>> points() const { return _points; }
 
   /// Replace the points by new ones, at the centres of n equal parts of
-  /// each edge of the domains of this process' particles,
+  /// each edge of the shapes of this process' particles,
   ///
   ///     x_pq = x_p + E_p xi_q,
   ///
@@ -94,7 +93,7 @@ public:
   /// \p dim exceeds the number of components of the positions
   void place(std::span<const T> edges, std::size_t dim)
   {
-    dolfinx::common::Timer timer("leopart::ParticleDomains::place");
+    dolfinx::common::Timer timer("leopart::SubParticles::place");
 
     const std::size_t num_particles = _particles->num_particles();
     const std::size_t xdim = _particles->x().value_size();
@@ -169,7 +168,7 @@ public:
   /// size, or are not of the points and of the particles
   void average(const Property<T>& source, Property<T>& target)
   {
-    dolfinx::common::Timer timer("leopart::ParticleDomains::average");
+    dolfinx::common::Timer timer("leopart::SubParticles::average");
 
     const std::size_t value_size = source.value_size();
     if (target.value_size() != value_size)

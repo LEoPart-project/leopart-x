@@ -21,7 +21,7 @@ dtypes = [np.float32, np.float64]
 
 
 def offsets(n, gdim):
-    """The points of a unit domain, relative to its centre"""
+    """The points of a unit shape, relative to its centre"""
     s = (np.arange(n) + 0.5) / n - 0.5
     return np.stack(np.meshgrid(*[s] * gdim, indexing="ij"),
                     axis=-1).reshape(-1, gdim)
@@ -69,16 +69,16 @@ def test_place(cell_type, n, dtype):
     gdim = mesh.geometry.dim
     ptcls = create_particles(mesh, 0.1)
     edges = ptcls.property("edges").array
-    domains = leopart.subparticles.ParticleDomains(ptcls, n)
-    points = domains.points
+    subparticles = leopart.subparticles.SubParticles(ptcls, n)
+    points = subparticles.points
     assert points.num_particles == 0
 
     # Each call replaces the points of the last, and zeroes their
     # properties
     tag = points.add_property("tag", ())
     for _ in range(2):
-        domains.place(edges)
-        assert domains.points is points
+        subparticles.place(edges)
+        assert subparticles.points is points
         assert points.x.array.dtype == dtype
         assert points.num_particles == n**gdim * ptcls.num_particles
         assert np.all(tag.array == 0)
@@ -98,24 +98,24 @@ def test_place(cell_type, n, dtype):
 def test_place_keeps_further_position_components():
     mesh = create_mesh(CellType.triangle, np.float64, 3)
     ptcls = create_particles(mesh, 0.1, xdim=3)
-    domains = leopart.subparticles.ParticleDomains(ptcls)
-    domains.place(ptcls.property("edges").array)
-    assert domains.points.x.array.shape == (4 * ptcls.num_particles, 3)
-    assert np.array_equal(domains.points.x.array[:, 2],
+    subparticles = leopart.subparticles.SubParticles(ptcls)
+    subparticles.place(ptcls.property("edges").array)
+    assert subparticles.points.x.array.shape == (4 * ptcls.num_particles, 3)
+    assert np.array_equal(subparticles.points.x.array[:, 2],
                           np.repeat(ptcls.x.array[:, 2], 4))
 
 
 @pytest.mark.parametrize("dtype", dtypes)
 @pytest.mark.parametrize("cell_type", cell_types)
 def test_average_across_processes(cell_type, dtype):
-    """The mean of a cubic over each domain, with points in other cells
+    """The mean of a cubic over each shape, with points in other cells
     and on other processes than their particles"""
     mesh = create_mesh(cell_type, dtype, 4)
     gdim = mesh.geometry.dim
     ptcls = create_particles(mesh, 0.3, margin=0.2)
     edges = ptcls.property("edges")
-    domains = leopart.subparticles.ParticleDomains(ptcls)
-    points = domains.points
+    subparticles = leopart.subparticles.SubParticles(ptcls)
+    points = subparticles.points
     source = points.add_property("f", [2])
     target = ptcls.add_property("f", [2])
 
@@ -125,7 +125,7 @@ def test_average_across_processes(cell_type, dtype):
     num_points = total(mesh.comm, 2**gdim * ptcls.num_particles)
     for scale in (1.0, 0.5):
         E = (scale * edges.array).astype(dtype)
-        domains.place(E)
+        subparticles.place(E)
         relocate(points, mesh)
         assert total(mesh.comm, points.num_particles) == num_points
         num_away = total(mesh.comm, int(np.sum(
@@ -134,7 +134,7 @@ def test_average_across_processes(cell_type, dtype):
 
         source.interpolate(f)
         target.array[:] = np.nan
-        domains.average(source, target)
+        subparticles.average(source, target)
         x = ptcls.x.array[:, None] + np.einsum(
             "pij,qj->pqi", E, offsets(2, gdim))
         exact = f(np.moveaxis(x, -1, 0)).mean(axis=-1).T
@@ -146,8 +146,8 @@ def test_average_after_particles_change():
     mesh = create_mesh(CellType.triangle, np.float64, 4)
     ptcls = create_particles(mesh, 0.2, margin=0.2)
     edges = ptcls.property("edges")
-    domains = leopart.subparticles.ParticleDomains(ptcls)
-    source = domains.points.add_property("x", [2])
+    subparticles = leopart.subparticles.SubParticles(ptcls)
+    source = subparticles.points.add_property("x", [2])
     target = ptcls.add_property("mean x", [2])
     for change in range(3):
         if change == 1:
@@ -156,10 +156,10 @@ def test_average_after_particles_change():
         elif change == 2:
             ptcls.x.array[:] = 1 - ptcls.x.array
             relocate(ptcls, mesh)
-        domains.place(edges.array)
-        relocate(domains.points, mesh)
-        source.array[:] = domains.points.x.array
-        domains.average(source, target)
+        subparticles.place(edges.array)
+        relocate(subparticles.points, mesh)
+        source.array[:] = subparticles.points.x.array
+        subparticles.average(source, target)
         assert_close(mesh.comm, target.array, ptcls.x.array)
 
 
@@ -170,9 +170,9 @@ def test_points_outside_mesh(stop):
     mesh = create_mesh(CellType.triangle, np.float64, 4)
     ptcls = create_particles(mesh, 0.3)
     E = ptcls.property("edges").array
-    domains = leopart.subparticles.ParticleDomains(ptcls)
-    points = domains.points
-    domains.place(E)
+    subparticles = leopart.subparticles.SubParticles(ptcls)
+    points = subparticles.points
+    subparticles.place(E)
     num_placed = total(mesh.comm, points.num_particles)
     if stop:
         mesh.topology.create_connectivity(1, 2)
@@ -186,7 +186,7 @@ def test_points_outside_mesh(stop):
     source = points.add_property("one", ())
     target = ptcls.add_property("one", ())
     source.array[:] = 1
-    domains.average(source, target)
+    subparticles.average(source, target)
     if stop:
         assert np.all(target.array == 1)
     else:
@@ -200,7 +200,7 @@ def test_points_outside_mesh(stop):
 @pytest.mark.parametrize("dtype", dtypes)
 @pytest.mark.parametrize("cell_type", cell_types)
 def test_power_of_force(cell_type, dtype, margin):
-    """The power of the force of the domains on a flow is minus the rate
+    """The power of the force of the shapes on a flow is minus the rate
     of change of the energy of the particles by the mean gradient, also
     where points were deleted"""
     mesh = create_mesh(cell_type, dtype, 4)
@@ -213,8 +213,8 @@ def test_power_of_force(cell_type, dtype, margin):
     volume.array[:] = rng.random(volume.array.shape)
     mean_gradient = ptcls.add_property("grad u", [gdim, gdim])
 
-    domains = leopart.subparticles.ParticleDomains(ptcls)
-    points = domains.points
+    subparticles = leopart.subparticles.SubParticles(ptcls)
+    points = subparticles.points
     stress_q = points.add_property("stress", [gdim, gdim])
     volume_q = points.add_property("volume", ())
     gradient_q = points.add_property("grad u", [gdim, gdim])
@@ -227,14 +227,14 @@ def test_power_of_force(cell_type, dtype, margin):
         * leopart.forms.particle_measure(mesh, points))
     gradient = expression(ufl.grad(u), points)
 
-    domains.place(ptcls.property("edges").array)
+    subparticles.place(ptcls.property("edges").array)
     parent = points.property("parent_index").array
     stress_q.array[:] = stress.array[parent]
     volume_q.array[:] = volume.array[parent] / 2**gdim
     relocate(points, mesh)
 
     gradient_q.interpolate(gradient)
-    domains.average(gradient_q, mean_gradient)
+    subparticles.average(gradient_q, mean_gradient)
     rates = volume.array * np.einsum(
         "pij,pij->p", stress.array, mean_gradient.array)
     rate = total(mesh.comm, rates.sum(dtype=np.float64))
@@ -247,17 +247,17 @@ def test_invalid_arguments():
     mesh = create_mesh(CellType.triangle, np.float64, 3)
     ptcls = create_particles(mesh, 0.1)
     with pytest.raises(ValueError, match="point along each edge"):
-        leopart.subparticles.ParticleDomains(ptcls, 0)
-    domains = leopart.subparticles.ParticleDomains(ptcls)
+        leopart.subparticles.SubParticles(ptcls, 0)
+    subparticles = leopart.subparticles.SubParticles(ptcls)
     n = ptcls.num_particles
     with pytest.raises(ValueError, match="square matrix"):
-        domains.place(np.zeros((n + 1, 2, 2)))
+        subparticles.place(np.zeros((n + 1, 2, 2)))
     with pytest.raises(ValueError, match="square"):
-        domains.place(np.zeros((n, 2, 1)))
+        subparticles.place(np.zeros((n, 2, 1)))
     with pytest.raises(TypeError):
-        domains.place(np.zeros((n, 2, 2), dtype=np.float32))
-    domains.place(ptcls.property("edges").array)
+        subparticles.place(np.zeros((n, 2, 2), dtype=np.float32))
+    subparticles.place(ptcls.property("edges").array)
     with pytest.raises(ValueError, match="value size"):
-        domains.average(domains.points.x, ptcls.property("edges"))
+        subparticles.average(subparticles.points.x, ptcls.property("edges"))
     with pytest.raises(ValueError, match="of the points"):
-        domains.average(ptcls.x, ptcls.x)
+        subparticles.average(ptcls.x, ptcls.x)

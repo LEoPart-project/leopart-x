@@ -19,40 +19,39 @@ if typing.TYPE_CHECKING:
     from leopart.particles import Property
 
 
-class ParticleDomains:
-    """The domains of particles: the piece of material that each particle
-    stands for, a parallelogram or parallelepiped centred on it, with
-    points spread over it.
+class SubParticles:
+    """Points spread over the shapes of particles: the piece of material
+    that each particle stands for, a parallelogram or parallelepiped
+    centred on it.
 
     Where a material stretches, its particles move apart, until a sum
     over them no longer approximates an integral over the material. The
-    points of their domains spread out with the material instead.
+    points of their shapes spread out with the material instead.
 
     The points are themselves particles, `points`, and are used as any
     others are. For particles with a deformation gradient `F` and the
-    edges of their undeformed domains `initial_edges`, a force that acts
-    over the domains is assembled by
+    edges of their undeformed shapes `initial_edges`, a force that acts
+    over the shapes is assembled by
 
-        domains.place(F.array @ initial_edges.array)
-        parent = domains.points.property("parent_index").array
+        subparticles.place(F.array @ initial_edges.array)
+        parent = subparticles.points.property("parent_index").array
         F_q.array[:] = F.array[parent]
         volume_q.array[:] = volume.array[parent] / 4
-        domains.points.relocate(mesh, tree, global_tree)
+        subparticles.points.relocate(mesh, tree, global_tree)
         leopart.forms.assemble_vector(b, force)
 
     in two dimensions, where `F_q` and `volume_q` are properties of the
     points and `force` is a form over them. The mean of the velocity
-    gradient over each domain, by which `F` evolves, is then
+    gradient over each shape, by which `F` evolves, is then
 
         grad_u_q.interpolate(grad_u)
-        domains.average(grad_u_q, grad_u_p)
+        subparticles.average(grad_u_q, grad_u_p)
 
     where `grad_u` is an expression compiled for the points.
 
-    The name is that of the material point method's literature, as in
-    convected particle domain interpolation (CPDI). That method
-    interpolates from the corners of the domains, and this one evaluates
-    at points inside them.
+    The method is related to convected particle domain interpolation
+    (CPDI), of the material point method. That interpolates from the
+    corners of the shapes, and this evaluates at points inside them.
     """
 
     def __init__(self, particles: Particles,
@@ -62,17 +61,17 @@ class ParticleDomains:
         Args:
             particles: The particles.
             points_per_edge: The number n of points along each edge of a
-                domain, which has n^2 points in two dimensions and n^3
+                shape, which has n^2 points in two dimensions and n^3
                 in three.
         """
-        self._cpp_object = _cpp.ParticleDomains(
+        self._cpp_object = _cpp.SubParticles(
             particles._cpp_object, points_per_edge)
         self._points = Particles.__new__(Particles)
         self._points._cpp_object = self._cpp_object.points()
 
     @property
     def points(self) -> Particles:
-        """The points, the same object for the life of the domains. There
+        """The points, the same object for the life of this one. There
         are none until `place`.
 
         Their int32 properties `"parent_rank"` and `"parent_index"` are
@@ -84,7 +83,7 @@ class ParticleDomains:
         return self._points
 
     def place(self, current_edges: npt.NDArray[np.floating]) -> None:
-        """Replace the points by new ones over the particles' domains.
+        """Replace the points by new ones over the particles' shapes.
 
         With n points along an edge, they are at the centres of n equal
         parts of each: for n = 2, at x + E (+-1/4, +-1/4) for a particle
@@ -96,7 +95,7 @@ class ParticleDomains:
         Collective.
 
         Args:
-            current_edges: The edges of each particle's domain as it is
+            current_edges: The edges of each particle's shape as it is
                 now, the columns of a matrix: a C-contiguous array of
                 shape (number of particles, gdim, gdim) and of the
                 positions' dtype.
