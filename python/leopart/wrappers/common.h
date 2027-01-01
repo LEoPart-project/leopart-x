@@ -160,4 +160,7 @@ void advect(nb::module_& m);
 
 /// Periodic boundaries and the trees of relocation
 void relocate(nb::module_& m);
+
+/// Points spread over the shapes of particles
+void subparticles(nb::module_& m);
 } // namespace leopart_wrappers
