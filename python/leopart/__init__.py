@@ -15,6 +15,7 @@ from leopart import (
     mesh,
     projection,
     relocate,
+    subparticles,
     transfer,
 )
 from leopart.particles import Particles, Property
@@ -30,5 +31,6 @@ __all__ = [
     "mesh",
     "projection",
     "relocate",
+    "subparticles",
     "transfer",
 ]
