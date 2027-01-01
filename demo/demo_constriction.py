@@ -86,6 +86,11 @@ particle_spacing = 1 / 12
 points_per_edge = 2
 cfl = 0.25
 
+# The time by which the disc must have passed, since one too stiff for
+# the throat may never do so. The time it takes is proportional to the
+# viscosity over the pressure drop, and is some 200 times that here.
+t_max = 1000 * mu / pressure_drop
+
 
 def wall(x):
     # The distance of the walls from the centreline
@@ -340,6 +345,10 @@ work, dissipated = 0.0, 0.0
 largest_drift, smallest_gap = 0.0, np.inf
 snapshot(t)
 while centres[-1] < x_leave:
+    if t > t_max:
+        msg = (f"The disc is at x = {centres[-1]:.2f} at t = {t:.1f}, and "
+               "has not passed the constriction")
+        raise RuntimeError(msg)
     stepper.step(mesh, tree, global_tree, t, dt, update_stage)
     # The energies are integrated in time by the weights of the stages
     work_step, dissipated_step = dt * tableau.b @ powers
