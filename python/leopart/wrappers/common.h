@@ -160,4 +160,7 @@ void advect(nb::module_& m);
 
 /// Periodic boundaries and the trees of relocation
 void relocate(nb::module_& m);
+
+/// Domains of particles
+void domains(nb::module_& m);
 } // namespace leopart_wrappers

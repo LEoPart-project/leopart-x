@@ -16,4 +16,5 @@ NB_MODULE(cpp, m)
   leopart_wrappers::forms(m);
   leopart_wrappers::advect(m);
   leopart_wrappers::relocate(m);
+  leopart_wrappers::domains(m);
 }

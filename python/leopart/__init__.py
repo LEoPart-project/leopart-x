@@ -9,6 +9,7 @@ import dolfinx  # ruff: ignore[unused-import]
 from leopart import (
     advect,
     balance,
+    domains,
     forms,
     generation,
     io,
@@ -24,6 +25,7 @@ __all__ = [
     "Property",
     "advect",
     "balance",
+    "domains",
     "forms",
     "generation",
     "io",
