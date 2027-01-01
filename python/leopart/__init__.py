@@ -9,13 +9,13 @@ import dolfinx  # ruff: ignore[unused-import]
 from leopart import (
     advect,
     balance,
-    domains,
     forms,
     generation,
     io,
     mesh,
     projection,
     relocate,
+    subparticles,
     transfer,
 )
 from leopart.particles import Particles, Property
@@ -25,12 +25,12 @@ __all__ = [
     "Property",
     "advect",
     "balance",
-    "domains",
     "forms",
     "generation",
     "io",
     "mesh",
     "projection",
     "relocate",
+    "subparticles",
     "transfer",
 ]

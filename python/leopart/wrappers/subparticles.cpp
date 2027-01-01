@@ -5,7 +5,7 @@
 
 #include "common.h"
 
-#include <leopart/domains.h>
+#include <leopart/subparticles.h>
 
 namespace nb = nanobind;
 using namespace leopart_wrappers;
@@ -14,9 +14,9 @@ namespace
 {
 /// Bind the domains of particles with positions of type T
 template <std::floating_point T>
-void declare_domains(nb::module_& m)
+void declare_subparticles(nb::module_& m)
 {
-  using ParticleDomains = leopart::domains::ParticleDomains<T>;
+  using ParticleDomains = leopart::subparticles::ParticleDomains<T>;
   const std::string name
     = "ParticleDomains_" + std::string(leopart::value_type_name<T>());
   nb::class_<ParticleDomains>(m, name.c_str())
@@ -40,8 +40,8 @@ void declare_domains(nb::module_& m)
 }
 } // namespace
 
-void leopart_wrappers::domains(nb::module_& m)
+void leopart_wrappers::subparticles(nb::module_& m)
 {
-  declare_domains<float>(m);
-  declare_domains<double>(m);
+  declare_subparticles<float>(m);
+  declare_subparticles<double>(m);
 }

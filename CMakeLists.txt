@@ -69,7 +69,7 @@ nanobind_add_module(
   python/leopart/wrappers/forms.cpp
   python/leopart/wrappers/advect.cpp
   python/leopart/wrappers/relocate.cpp
-  python/leopart/wrappers/domains.cpp
+  python/leopart/wrappers/subparticles.cpp
   cpp/leopart/Particles.cpp
   cpp/leopart/relocate/periodic.cpp
   cpp/leopart/external/quadprog_mdspan/QuadProg++.cc)
