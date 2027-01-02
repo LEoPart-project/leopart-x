@@ -115,8 +115,8 @@ inline void close_file(hid_t file) { dolfinx::io::hdf5::close_file(file); }
 ///   a NumPy name, and `value_shape` are those of the property.
 ///
 /// Except in `next_global_id`, there is a row per particle, and the same
-/// particle is in the same row of each. The rows are the particles of process 0 in their order, then
-/// those of process 1, and so on.
+/// particle is in the same row of each. The rows are the particles of
+/// process 0 in their order, then those of process 1, and so on.
 ///
 /// Collective over the particles' communicator, whose processes are
 /// those of the communicator the file was opened with.

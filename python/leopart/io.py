@@ -89,6 +89,10 @@ class XDMFParticlesFile:
         self._h5 = leopart.cpp.open_hdf5_file(
             comm, str(self.h5_filename), mode)
 
+        # Any steps of files replaced are gone from the HDF5 file
+        if mode == "w" and comm.rank == 0:
+            self._write_xml()
+
     def close(self) -> None:
         """
         Close the file. Collective.
@@ -109,11 +113,15 @@ class XDMFParticlesFile:
         error = None
         if self.comm.rank == 0:
             try:
+                # Raises if there is no HDF5 file, which the mode "a"
+                # would create
+                self.h5_filename.stat()
                 self._xdmf = ET.parse(self.filename).getroot()
                 self._temporal_grid = self._xdmf.find("Domain/Grid")
                 self.times = [float(time.attrib["Value"]) for time
                               in self._temporal_grid.findall("Grid/Time")]
-            except (OSError, ET.ParseError) as e:
+            except (OSError, ET.ParseError, AttributeError, KeyError,
+                    ValueError) as e:
                 error = e
         # An error is raised on every process
         error, self.times = self.comm.bcast((error, self.times))
@@ -146,8 +154,11 @@ class XDMFParticlesFile:
         Args:
             particles: Particles to write
             t: Time of the step
-            property_names: Names of the properties to write
+            property_names: Names of the properties to write, each once
         """
+        if len(set(property_names)) != len(property_names):
+            msg = f"Repeated property name in {list(property_names)}"
+            raise ValueError(msg)
         group = f"/Step{self.step_count}"
         num_global = leopart.cpp.write_particles_hdf5(
             self._h5, group, particles._cpp_object, list(property_names))

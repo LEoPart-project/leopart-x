@@ -330,3 +330,60 @@ def test_xdmf_modes(tempdir):
     for mode in ("r", "a"):
         with pytest.raises(FileNotFoundError):
             leopart.io.XDMFParticlesFile(comm, filename, mode)
+
+
+def test_replace_files(tempdir):
+    """Files opened to be replaced have no steps, also before a write"""
+    comm = MPI.COMM_WORLD
+    mesh, trees, ptcls = create_particles(comm)
+    filename = pathlib.Path(tempdir) / "p.xdmf"
+    with leopart.io.XDMFParticlesFile(comm, filename) as fi:
+        fi.write_particles(ptcls, 0.0)
+        fi.write_particles(ptcls, 1.0)
+    leopart.io.XDMFParticlesFile(comm, filename, "w").close()
+    with leopart.io.XDMFParticlesFile(comm, filename, "r") as fi:
+        assert fi.times == []
+
+    with leopart.io.XDMFParticlesFile(comm, filename, "a") as fi:
+        fi.write_particles(ptcls, 2.0, ["F"])
+    with leopart.io.XDMFParticlesFile(comm, filename, "r") as fi:
+        assert fi.times == [2.0]
+        assert_same_particles(comm, fi.read_particles(mesh, *trees),
+                              by_id(comm, ptcls, ["x", "F"]))
+
+
+@pytest.mark.parametrize("mode", ["r", "a"])
+def test_open_invalid_files(tempdir, mode):
+    """An error is raised on every process"""
+    comm = MPI.COMM_WORLD
+    filename = pathlib.Path(tempdir) / "p.xdmf"
+    leopart.io.XDMFParticlesFile(comm, filename).close()
+
+    time = '<Grid><Grid><Time Value="{}"/></Grid></Grid>'
+    for domain, error in [("", AttributeError),
+                          (time.format("a"), ValueError)]:
+        if comm.rank == 0:
+            filename.write_text(f"<Xdmf><Domain>{domain}</Domain></Xdmf>")
+        comm.Barrier()
+        with pytest.raises(error):
+            leopart.io.XDMFParticlesFile(comm, filename, mode)
+
+    h5_filename = filename.with_suffix(".h5")
+    if comm.rank == 0:
+        filename.write_text("<Xdmf><Domain><Grid/></Domain></Xdmf>")
+        h5_filename.unlink()
+    comm.Barrier()
+    with pytest.raises(FileNotFoundError):
+        leopart.io.XDMFParticlesFile(comm, filename, mode)
+    comm.Barrier()
+    assert not h5_filename.exists()
+
+
+def test_write_repeated_property(tempdir):
+    comm = MPI.COMM_WORLD
+    _, _, ptcls = create_particles(comm)
+    filename = pathlib.Path(tempdir) / "p.xdmf"
+    with leopart.io.XDMFParticlesFile(comm, filename) as fi:
+        with pytest.raises(ValueError, match="Repeated property name"):
+            fi.write_particles(ptcls, 0.0, ["F", "s", "F"])
+        assert fi.step_count == 0
