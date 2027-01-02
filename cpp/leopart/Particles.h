@@ -161,14 +161,24 @@ public:
   /// @param xdim Number of components stored per position (2 or 3)
   /// @param properties The properties to create, and their values at
   /// the points
-  /// @throws std::invalid_argument if a property's name repeats, or its
-  /// values have the wrong size
+  /// @param global_ids The global ID of each point of this process, in
+  /// place of new ones, given by every process or by none. They are
+  /// unique over all processes, which is not checked.
+  /// @param next_global_id With \p global_ids, the least ID that
+  /// particles added later may take, the same on every process. They
+  /// are numbered from it, or from after the largest of \p global_ids
+  /// if that is greater.
+  /// @throws std::invalid_argument if a property's name repeats, its
+  /// values have the wrong size, or the sizes of \p global_ids and \p x
+  /// differ
   static Particles from_points(
     const dolfinx::mesh::Mesh<T>& mesh,
     const dolfinx::geometry::BoundingBoxTree<T>& tree,
     const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
     std::span<const T> x, std::size_t xdim,
-    std::span<const NewPointProperty> properties = {});
+    std::span<const NewPointProperty> properties = {},
+    std::optional<std::span<const std::int64_t>> global_ids = std::nullopt,
+    std::int64_t next_global_id = 0);
 
   // Copy constructor
   Particles(const Particles& ptcls) = delete;
@@ -228,6 +238,10 @@ public:
   {
     return _global_ids.data();
   }
+
+  /// The global ID the next particle created takes. The same on every
+  /// process.
+  std::int64_t next_global_id() const { return _next_global_id; }
 
   /// The communicator over which global IDs are unique
   MPI_Comm comm() const { return _comm.comm(); }

@@ -82,8 +82,13 @@ Particles<T> Particles<T>::from_points(
   const dolfinx::geometry::BoundingBoxTree<T>& tree,
   const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
   std::span<const T> x, std::size_t xdim,
-  std::span<const NewPointProperty> properties)
+  std::span<const NewPointProperty> properties,
+  std::optional<std::span<const std::int64_t>> global_ids,
+  std::int64_t next_global_id)
 {
+  if (global_ids and global_ids->size() != x.size() / xdim)
+    throw std::invalid_argument("Number of global IDs and points differ");
+
   Particles<T> ptcls(mesh.comm(), {}, {}, xdim);
   std::vector<InitialValues> initial;
   for (const NewPointProperty& property : properties)
@@ -100,7 +105,21 @@ Particles<T> Particles<T>::from_points(
   // The points are added in a cell of no meaning, with their values,
   // and relocation then finds the cell and the process of each
   const std::vector<std::int32_t> cells(x.size() / xdim, 0);
-  ptcls.add_particles(x, cells, initial);
+  const std::vector<std::int32_t> added
+    = ptcls.add_particles(x, cells, initial);
+
+  if (global_ids)
+  {
+    std::span<std::int64_t> ids = ptcls._global_ids.data();
+    for (std::size_t i = 0; i < added.size(); ++i)
+    {
+      ids[added[i]] = (*global_ids)[i];
+      next_global_id = std::max(next_global_id, (*global_ids)[i] + 1);
+    }
+    MPI_Allreduce(&next_global_id, &ptcls._next_global_id, 1, MPI_INT64_T,
+                  MPI_MAX, ptcls.comm());
+  }
+
   ptcls.relocate_bbox(mesh, tree, global_tree);
   return ptcls;
 }

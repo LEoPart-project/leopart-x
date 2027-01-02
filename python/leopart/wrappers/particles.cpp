@@ -65,7 +65,8 @@ void declare_particles(nb::module_& m)
         [](const dolfinx::mesh::Mesh<T>& mesh,
            const dolfinx::geometry::BoundingBoxTree<T>& tree,
            const dolfinx::geometry::BoundingBoxTree<T>& global_tree,
-           array_view<T, 2> px, std::optional<nb::dict> properties)
+           array_view<T, 2> px, std::optional<nb::dict> properties,
+           std::optional<array_view<std::int64_t>> global_ids)
         {
           const std::size_t n = px.shape(0);
           const std::size_t xdim = px.shape(1);
@@ -114,11 +115,16 @@ void declare_particles(nb::module_& m)
                     .c_str());
             }
           }
+          std::optional<std::span<const std::int64_t>> ids;
+          if (global_ids)
+            ids = as_span(*global_ids);
           return Particles<T>::from_points(mesh, tree, global_tree,
-                                           as_span(px), xdim, new_properties);
+                                           as_span(px), xdim, new_properties,
+                                           ids);
         },
         nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"),
-        nb::arg("x").noconvert(), nb::arg("properties").none() = nb::none())
+        nb::arg("x").noconvert(), nb::arg("properties").none() = nb::none(),
+        nb::arg("global_ids").noconvert().none() = nb::none())
       .def_prop_ro("comm",
                    [](const Particles<T>& self)
                    { return dolfinx_wrappers::MPICommWrapper(self.comm()); },
