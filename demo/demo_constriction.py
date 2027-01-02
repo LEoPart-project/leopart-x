@@ -148,6 +148,8 @@ x = ufl.SpatialCoordinate(mesh)
 # and an equal share $V_p / m$ of its volume.
 subparticles = leopart.subparticles.SubParticles(ptcls, points_per_edge)
 points = subparticles.points
+edges_property = ptcls.add_property("edges", [2, 2])
+new_edges = expression(ufl.sqrt(volume) * F_p, ptcls)
 volume_q_property = points.add_property("volume", ())
 F_q_property = points.add_property("F", [2, 2])
 dq = leopart.forms.particle_measure(mesh, points)
@@ -226,8 +228,8 @@ def place_points():
     # They take their properties before they are relocated, since that
     # may move them to other processes than their particles. A point past
     # a wall stops at it.
-    edges = np.sqrt(volume_property.array)[:, None, None] * F_property.array
-    subparticles.place(edges)
+    edges_property.interpolate(new_edges)
+    subparticles.place(edges_property.array)
     parent = points.property("parent_index").array
     volume_q_property.array[:] = (
         volume_property.array[parent] / points_per_edge**2)
@@ -358,7 +360,7 @@ while centres[-1] < x_leave:
 
     times.append(t)
     centres.append(total(moment) / total(disc_volume))
-    det_F = np.linalg.det(F_property.array.reshape(-1, 2, 2))
+    det_F = np.linalg.det(F_property.array)
     largest_drift = max(largest_drift, np.abs(det_F - 1).max(initial=0.0))
     gap = wall(ptcls.x.array[:, 0]) - np.abs(ptcls.x.array[:, 1])
     smallest_gap = min(smallest_gap, gap.min(initial=np.inf))
