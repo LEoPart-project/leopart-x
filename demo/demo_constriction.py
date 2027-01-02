@@ -298,8 +298,7 @@ energy_density = G / 2 * (ufl.inner(F_p, F_p) - 2)
 elastic = form(volume * energy_density * dp)
 
 # The centre of the disc
-disc_volume = form(volume * dp)
-moment = form(volume * x[0] * dp)
+centre = form(volume * x[0] / (np.pi * radius**2) * dp)
 
 
 def total(M):
@@ -326,9 +325,8 @@ def snapshot(t):
 # The time step is set by the fastest fluid at the start, which is in
 # the throat, before the disc is there to hold it up
 solve_flow()
-V, V_to_W = W.sub(0).collapse()
 max_speed = mesh.comm.allreduce(np.linalg.norm(
-    w_h.x.array[V_to_W].reshape(-1, 2), axis=1).max(), op=MPI.MAX)
+    w_h.sub(0).collapse().x.array.reshape(-1, 2), axis=1).max(), op=MPI.MAX)
 dt = cfl * h / max_speed
 
 # The power of the pressure and that dissipated by viscosity at each stage
@@ -342,8 +340,8 @@ def update_stage(i, t):
     powers[i] = total(pressure_power), total(viscous_power)
 
 
-t, times, centres = 0.0, [0.0], [total(moment) / total(disc_volume)]
-work, dissipated = 0.0, 0.0
+t, times, centres = 0.0, [0.0], [total(centre)]
+energies = np.zeros(2)
 largest_drift, smallest_gap = 0.0, np.inf
 snapshot(t)
 while centres[-1] < x_leave:
@@ -353,13 +351,11 @@ while centres[-1] < x_leave:
         raise RuntimeError(msg)
     stepper.step(mesh, tree, global_tree, t, dt, update_stage)
     # The energies are integrated in time by the weights of the stages
-    work_step, dissipated_step = dt * tableau.b @ powers
-    work += work_step
-    dissipated += dissipated_step
+    energies += dt * tableau.b @ powers
     t += dt
 
     times.append(t)
-    centres.append(total(moment) / total(disc_volume))
+    centres.append(total(centre))
     det_F = np.linalg.det(F_property.array)
     largest_drift = max(largest_drift, np.abs(det_F - 1).max(initial=0.0))
     gap = wall(ptcls.x.array[:, 0]) - np.abs(ptcls.x.array[:, 1])
@@ -378,6 +374,7 @@ while centres[-1] < x_leave:
 # each particle in place of 2 x 2 gives 18.13, and 3 x 3 give 18.36.
 transit_time = np.interp(x_leave, centres, times) - np.interp(
     x_enter, centres, times)
+work, dissipated = energies
 imbalance = abs(work - dissipated - total(elastic)) / work
 largest_drift = mesh.comm.allreduce(largest_drift, op=MPI.MAX)
 smallest_gap = mesh.comm.allreduce(smallest_gap, op=MPI.MIN)
