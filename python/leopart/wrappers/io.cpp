@@ -12,7 +12,7 @@ using namespace leopart_wrappers;
 
 namespace
 {
-/// Bind the functions writing particles with positions of type T
+/// Bind the functions writing and reading particles with positions of type T
 template <std::floating_point T>
 void declare_io(nb::module_& m)
 {
@@ -27,6 +27,18 @@ void declare_io(nb::module_& m)
         },
         nb::arg("file"), nb::arg("group"), nb::arg("ptcls"),
         nb::arg("properties"));
+  m.def("read_particles_hdf5",
+        [](std::int64_t file, const std::string& group,
+           const std::vector<std::string>& properties,
+           const dolfinx::mesh::Mesh<T>& mesh,
+           const dolfinx::geometry::BoundingBoxTree<T>& tree,
+           const dolfinx::geometry::BoundingBoxTree<T>& global_tree)
+        {
+          return leopart::io::read_particles<T>(file, group, properties, mesh,
+                                                tree, global_tree);
+        },
+        nb::arg("file"), nb::arg("group"), nb::arg("properties"),
+        nb::arg("mesh"), nb::arg("tree"), nb::arg("global_tree"));
 }
 } // namespace
 

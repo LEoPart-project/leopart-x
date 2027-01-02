@@ -12,6 +12,7 @@ from mpi4py import MPI
 
 import numpy as np
 
+import dolfinx
 import leopart.cpp
 from leopart.particles import Particles
 
@@ -37,31 +38,53 @@ class XDMFParticlesFile:
         `filename` names the XDMF file, and the HDF5 file is beside it
         with the suffix `.h5`. Each write adds a group `/Step<n>`, n = 0,
         1, ..., to the HDF5 file, holding the datasets `x`, `global_ids`
-        and `properties/<name>`, with a row per particle.
+        and `properties/<name>`, with a row per particle, and what else
+        `read_particles` needs to create the particles again. So a
+        simulation restarts from a step to which every property it
+        needs was written:
+
+            with leopart.io.XDMFParticlesFile(comm, "p.xdmf", "r") as fi:
+                particles = fi.read_particles(mesh, tree, global_tree)
+                t = fi.times[-1]
+
+        The XDMF file lists a step once it is complete in the HDF5 file.
+        A step whose writing was interrupted is not listed, and is
+        replaced by the next step written with the mode "a".
 
         Collective. The file must be closed with `close`, on every
         process, or used as a context manager; it is not closed when
         garbage collected.
 
         Args:
-            comm: MPI communicator of the particles to be written
+            comm: MPI communicator of the particles
             filename: Path of the XDMF file
-            mode: "w", to create or replace the files
+            mode: "w" to create or replace the files, "a" to add steps
+                to existing files, or "r" to read them
+
+        Attributes:
+            times: The time of each step
+            step_count: The number of steps
         """
-        if mode != "w":
-            raise NotImplementedError
+        if mode not in ("r", "w", "a"):
+            msg = f'Mode must be "r", "w" or "a", not "{mode}"'
+            raise ValueError(msg)
         self.comm = comm
         self.filename = pathlib.Path(filename)
         self.h5_filename = self.filename.with_suffix(".h5")
-        self.step_count = 0
+        self.times: list[float] = []
 
-        self._xdmf = ET.Element("Xdmf")
-        self._xdmf.attrib["Version"] = "3.0"
-        domain = ET.SubElement(self._xdmf, "Domain")
-        self._temporal_grid = ET.SubElement(domain, "Grid")
-        self._temporal_grid.attrib["Name"] = "Particles"
-        self._temporal_grid.attrib["GridType"] = "Collection"
-        self._temporal_grid.attrib["CollectionType"] = "Temporal"
+        # The XDMF file's contents, kept up to date on process 0 only
+        if mode == "w":
+            self._xdmf = ET.Element("Xdmf")
+            self._xdmf.attrib["Version"] = "3.0"
+            domain = ET.SubElement(self._xdmf, "Domain")
+            self._temporal_grid = ET.SubElement(domain, "Grid")
+            self._temporal_grid.attrib["Name"] = "Particles"
+            self._temporal_grid.attrib["GridType"] = "Collection"
+            self._temporal_grid.attrib["CollectionType"] = "Temporal"
+        else:
+            self._read_xml()
+        self.step_count = len(self.times)
 
         self._h5 = leopart.cpp.open_hdf5_file(
             comm, str(self.h5_filename), mode)
@@ -82,13 +105,32 @@ class XDMFParticlesFile:
                  traceback: types.TracebackType | None) -> None:
         self.close()
 
+    def _read_xml(self) -> None:
+        error = None
+        if self.comm.rank == 0:
+            try:
+                self._xdmf = ET.parse(self.filename).getroot()
+                self._temporal_grid = self._xdmf.find("Domain/Grid")
+                self.times = [float(time.attrib["Value"]) for time
+                              in self._temporal_grid.findall("Grid/Time")]
+            except (OSError, ET.ParseError) as e:
+                error = e
+        # An error is raised on every process
+        error, self.times = self.comm.bcast((error, self.times))
+        if error is not None:
+            raise error
+
     def _write_xml(self) -> None:
         ET.indent(self._xdmf, space="\t", level=0)
-        with self.filename.open("w") as outfile:
+        # Written beside the file and moved over it, so that the file is
+        # whole if this is interrupted
+        new_filename = self.filename.with_name(self.filename.name + ".tmp")
+        with new_filename.open("w") as outfile:
             outfile.write(
                 '<?xml version="1.0"?>\n'
                 '<!DOCTYPE Xdmf SYSTEM "Xdmf.dtd" []>\n')
             outfile.write(ET.tostring(self._xdmf, encoding="unicode"))
+        new_filename.replace(self.filename)
 
     def write_particles(
             self,
@@ -99,7 +141,7 @@ class XDMFParticlesFile:
         Write the particles' positions and global IDs, and the named
         properties, as the next step. Collective.
 
-        An int8 property is written as int32.
+        An int8 property is written as int32, and read as int8.
 
         Args:
             particles: Particles to write
@@ -110,6 +152,7 @@ class XDMFParticlesFile:
         num_global = leopart.cpp.write_particles_hdf5(
             self._h5, group, particles._cpp_object, list(property_names))
         self.step_count += 1
+        self.times.append(float(t))
 
         if self.comm.rank != 0:
             return
@@ -151,3 +194,46 @@ class XDMFParticlesFile:
                           f"{h5_group}/properties/{name}")
 
         self._write_xml()
+
+    def read_particles(
+            self,
+            mesh: dolfinx.mesh.Mesh,
+            tree: dolfinx.geometry.BoundingBoxTree,
+            global_tree: dolfinx.geometry.BoundingBoxTree,
+            step: int = -1) -> Particles:
+        """
+        Create the particles written at a step, with their global IDs
+        and all the properties written, on any number of processes.
+        Particles added later are numbered as they would have been.
+        Collective.
+
+        Each particle is found in the mesh as `Particles.from_points`
+        finds it, and dropped if it is outside. The order of the
+        particles in a cell may differ from that written.
+
+        Args:
+            mesh: The mesh, of the geometry dtype of the positions
+                written
+            tree: The mesh's relocation tree of its owned cells
+                (`leopart.relocate.create_relocation_trees`)
+            global_tree: The mesh's global relocation tree
+            step: Index of the step, as of `times`; the last by default
+
+        Returns:
+            The particles
+        """
+        step = range(len(self.times))[step]
+        group = f"/Step{step}"
+        names = None
+        if self.comm.rank == 0:
+            grid = self._temporal_grid.findall("Grid")[step]
+            paths = [item.text.partition(f":{group}/properties/")[2]
+                     for item in grid.findall("Attribute/DataItem")]
+            names = [name for name in paths if name]
+        names = self.comm.bcast(names)
+
+        particles = Particles.__new__(Particles)
+        particles._cpp_object = leopart.cpp.read_particles_hdf5(
+            self._h5, group, names, mesh._cpp_object, tree._cpp_object,
+            global_tree._cpp_object)
+        return particles

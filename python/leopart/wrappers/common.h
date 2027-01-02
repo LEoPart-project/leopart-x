@@ -146,7 +146,7 @@ void particles(nb::module_& m);
 /// Generation of particles and balancing of their numbers per cell
 void generation(nb::module_& m);
 
-/// Output
+/// Input and output
 void io(nb::module_& m);
 
 /// Interpolation at particles and projection onto functions

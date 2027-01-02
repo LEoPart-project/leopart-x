@@ -692,6 +692,30 @@ def test_from_points_without_values():
         == 50 * mesh.comm.size
 
 
+def test_from_points_with_global_ids():
+    """The points keep the IDs given, and particles added later are
+    numbered from after the largest"""
+    comm = MPI.COMM_WORLD
+    mesh = dolfinx.mesh.create_unit_square(comm, 4, 4)
+    tree, global_tree = leopart.relocate.create_relocation_trees(mesh)
+    # Process 0 passes no points
+    n = 20 * comm.rank if comm.size > 1 else 20
+    x = np.random.default_rng(comm.rank).random((n, 2))
+    ids = 1000 * comm.rank + 7 * np.arange(n, dtype=np.int64)[::-1]
+    p = leopart.Particles.from_points(
+        mesh, tree, global_tree, x, {"id": ids}, global_ids=ids)
+    assert np.array_equal(p.global_ids, p.property("id").array)
+    assert comm.allreduce(p.num_particles) == comm.allreduce(n)
+
+    largest = comm.allreduce(int(ids.max(initial=-1)), op=MPI.MAX)
+    added = p.add_particles(np.full((1, 2), 0.5), np.zeros(1, dtype=np.int32))
+    assert p.global_ids[added[0]] == largest + 1 + comm.rank
+
+    with pytest.raises(ValueError, match="global IDs and points differ"):
+        leopart.Particles.from_points(
+            mesh, tree, global_tree, x, global_ids=np.zeros(n + 1, np.int64))
+
+
 def test_from_points_rejects_bad_values():
     mesh = dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, 4, 4)
     tree, global_tree = leopart.relocate.create_relocation_trees(mesh)

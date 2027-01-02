@@ -153,6 +153,7 @@ class Particles:
             global_tree: dolfinx.geometry.BoundingBoxTree,
             x: npt.NDArray[np.floating],
             properties: Mapping[str, npt.NDArray] | None = None,
+            global_ids: npt.NDArray[np.int64] | None = None,
     ) -> Particles:
         """Particles from points whose cells are not known, with
         properties of them.
@@ -183,6 +184,11 @@ class Particles:
                 (number of points, *value shape), whose dtype is the
                 property's. Every process passes the same properties,
                 in the same order, also a process without points.
+            global_ids: The global ID of each point, in place of new
+                ones, passed by every process or by none. They must be
+                unique over all processes, which is not checked.
+                Particles added later are numbered from after the
+                largest.
 
         Returns:
             The particles.
@@ -192,7 +198,7 @@ class Particles:
         particles = cls.__new__(cls)
         particles._cpp_object = cpp_cls.from_points(
             mesh._cpp_object, tree._cpp_object, global_tree._cpp_object, x,
-            properties)
+            properties, global_ids)
         return particles
 
     @property
